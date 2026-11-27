@@ -1,18 +1,19 @@
 # STATUS.md — peekbit-daemon
 
-> 本文件保持精简（不超过 80 行）；已完成里程碑归档至 `docs/archive/`。
+> 本文件保持精简（不超过 80 行）；已完成的历史阶段归档至 `docs/archive/`。
 
-## 当前状态（2026-11-27）
+## 当前状态（2026-11-28）
 
-- **所处阶段**：脚手架前准备阶段（已完成中文目录骨架、治理文档与跨仓契约引用）。
-- **代码状态**：尚未初始化具体构建工程与源码；契约对齐 `peekbit-spec v1.0-draft`。
+- **所处阶段**：M1 工程初始化前（已完成技术栈拍板、外部数据源边界收敛与固件 Agent Group v2 对齐）。
+- **已冻结选型**：`C# / .NET 10`、支持脱离 Studio 独立运行（托盘 + 浅色极简风轻量开关设置窗）、接入 `Agent_Status_Runtime` v0.3 SSE 与外部 PC 监控软件（LHM / AIDA64 / 通用 JSON HTTP）、纯净 `.ufs2`，对齐固件 Agent Group v2（`features=0x00003FFF`、`40 B GET_CAPS`、`0x60` TLV `0x01..0x05`、`Domain 0 schema 13`，已退役 `0x3D/0x3E`）。
 
-## 启动 M1 前待拍板项
+## 启动 M1 前待确认项
 
-1. 确定后台开发语言：**C# / .NET 10**（快速复用 `UFW1`/`Ufw.Link`/`StatusIngress` + `LibreHardwareMonitorLib` 温度采集）还是 **Rust**（极致轻量 + Win/macOS/Linux 原生统一）。
-2. 确定 `plugins/` 中 Claude Code、Cursor、OpenCode 采集器的开发优先级。
+1. 评审通过 `peekbit-studio/docs/DESIGN_SYSTEM.md` 中的浅色极简视觉基调（确保 Daemon 轻量设置窗与 Studio 保持同一家族审美）。
+2. 明确外部 PC 监控（LibreHardwareMonitor / AIDA64）字段映射默认模板。
 
 ## 后续里程碑
 
-- **M1**：USB 设备守护、自动连接/RTC 校时、Named Pipe/HTTP 上报、Codex 示例插件、IP/网速采集、极简托盘与 Local Bridge（`127.0.0.1:17307`）。
-- **M3**：CPU/GPU 温度采集、天气/粉丝采集、蜂鸣器状态事件联动及 Claude/Cursor/OpenCode 插件补齐。
+- **M1**：初始化 `.NET 10` 解决方案；实现 USB 自动连接/RTC 校时、`Agent_Status_Runtime` v0.3 SSE 客户端、Local Bridge（`127.0.0.1:17307`）、`.ufs2` 托管烧录/救砖引擎与极简系统托盘。
+- **M2**：落地浅色极简风原生轻量开关设置窗，实现脱离浏览器的基础调节能力。
+- **M3**：补齐 LHM / AIDA64 / 通用 JSON 适配器、天气/粉丝采集与蜂鸣器状态事件联动，完成安装包与长稳回归。

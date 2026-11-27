@@ -6,10 +6,6 @@ publish/
 *.suo
 .vs/
 
-# Rust
-target/
-Cargo.lock
-
 # Local & Secrets
 *.local
 .env
