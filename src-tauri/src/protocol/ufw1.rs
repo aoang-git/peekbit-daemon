@@ -436,6 +436,7 @@ pub fn build_set_tag_color_profile_payload(entries: &[(u8, u16, u16); 8]) -> [u8
     buf
 }
 
+/// 0x30 SET_TIME（8 B）：[year-2000, month, day, weekday(1..7), hour, minute, second, 0]
 pub fn build_set_time_payload(now: DateTime<Local>) -> [u8; 8] {
     let year = now.year().saturating_sub(2000).clamp(0, 99) as u8;
     let weekday = now.weekday().number_from_monday() as u8; // 1=Mon .. 7=Sun
@@ -443,10 +444,10 @@ pub fn build_set_time_payload(now: DateTime<Local>) -> [u8; 8] {
         year,
         now.month() as u8,
         now.day() as u8,
+        weekday,
         now.hour() as u8,
         now.minute() as u8,
         now.second() as u8,
-        weekday,
         0,
     ]
 }
@@ -638,5 +639,16 @@ mod tests {
         assert_eq!(resp.seq, 3);
         assert_eq!(resp.status, 0);
         assert!(resp.data.is_empty());
+    }
+
+    #[test]
+    fn set_time_payload_matches_firmware_layout() {
+        use chrono::TimeZone;
+        // 2026-12-02 02:10:32（周三，weekday=3）
+        let dt = Local.with_ymd_and_hms(2026, 12, 2, 2, 10, 32).unwrap();
+        assert_eq!(build_set_time_payload(dt), [26, 12, 2, 3, 2, 10, 32, 0]);
+        // 2026-12-06 23:59:58（周日，weekday=7）
+        let sun = Local.with_ymd_and_hms(2026, 12, 6, 23, 59, 58).unwrap();
+        assert_eq!(build_set_time_payload(sun), [26, 12, 6, 7, 23, 59, 58, 0]);
     }
 }
