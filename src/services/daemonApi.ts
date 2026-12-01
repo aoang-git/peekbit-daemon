@@ -4,6 +4,7 @@ import type {
   AgentSourceMode,
   DaemonConfig,
   DaemonRuntimeSummary,
+  SerialPortInfo,
 } from '../types/daemon';
 
 const isTauri = (): boolean =>
@@ -39,6 +40,7 @@ let mockConfig: DaemonConfig = {
     autoConnect: true,
     autoStart: true,
     autoTimeSync: true,
+    playConnectBeep: true,
     preferredUid: null,
   },
   agentRuntime: {
@@ -84,6 +86,8 @@ let mockConfig: DaemonConfig = {
 const mockSummary: DaemonRuntimeSummary = {
   daemonVersion: '0.1.0',
   deviceConnected: false,
+  manualDisconnectLatched: false,
+  deviceMode: null,
   boardName: 'PeekBit Bar 2.79"',
   boardResolution: '2.79 英寸 428x142',
   portName: null,
@@ -115,6 +119,26 @@ export async function saveDaemonConfig(config: DaemonConfig): Promise<DaemonConf
 export async function getRuntimeSummary(): Promise<DaemonRuntimeSummary> {
   if (!isTauri()) return { ...mockSummary };
   return invoke<DaemonRuntimeSummary>('get_runtime_summary');
+}
+
+export async function listSerialPorts(): Promise<SerialPortInfo[]> {
+  if (!isTauri()) return [];
+  return invoke<SerialPortInfo[]>('list_serial_ports');
+}
+
+export async function connectSerialPort(portName: string): Promise<DaemonRuntimeSummary> {
+  if (!isTauri()) return { ...mockSummary, deviceConnected: true, portName };
+  return invoke<DaemonRuntimeSummary>('connect_serial_port', { portName });
+}
+
+export async function disconnectDevice(): Promise<DaemonRuntimeSummary> {
+  if (!isTauri()) return { ...mockSummary, manualDisconnectLatched: true };
+  return invoke<DaemonRuntimeSummary>('disconnect_device');
+}
+
+export async function syncDeviceTime(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('sync_device_time');
 }
 
 export async function openStudioUrl(): Promise<void> {

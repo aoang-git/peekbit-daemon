@@ -1,15 +1,18 @@
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
+use crate::device::DeviceManager;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonRuntimeSummary {
     pub daemon_version: String,
     pub device_connected: bool,
+    pub manual_disconnect_latched: bool,
+    pub device_mode: Option<String>,
     pub board_name: String,
     pub board_resolution: String,
     pub port_name: Option<String>,
@@ -30,6 +33,8 @@ impl Default for DaemonRuntimeSummary {
         Self {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             device_connected: false,
+            manual_disconnect_latched: false,
+            device_mode: None,
             board_name: "PeekBit Bar 2.79\"".to_string(),
             board_resolution: "2.79 英寸 428x142".to_string(),
             port_name: None,
@@ -51,17 +56,19 @@ pub struct AppState {
     config_path: PathBuf,
     config: RwLock<DaemonConfig>,
     summary: RwLock<DaemonRuntimeSummary>,
+    pub device: Arc<DeviceManager>,
 }
 
 impl AppState {
-    pub fn init() -> Self {
+    pub fn init() -> Arc<Self> {
         let config_path = default_config_path().unwrap_or_else(|_| PathBuf::from("config.json"));
         let cfg = load_or_create(&config_path).unwrap_or_default();
-        Self {
+        Arc::new(Self {
             config_path,
             config: RwLock::new(cfg),
             summary: RwLock::new(DaemonRuntimeSummary::default()),
-        }
+            device: DeviceManager::new(),
+        })
     }
 
     pub fn get_config(&self) -> DaemonConfig {
@@ -80,9 +87,32 @@ impl AppState {
     }
 
     pub fn get_summary(&self) -> DaemonRuntimeSummary {
-        self.summary
+        let (snap, latched) = self.device.snapshot();
+        let mut s = self
+            .summary
             .read()
             .map(|g| g.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.manual_disconnect_latched = latched;
+        if let Some(dev) = snap {
+            s.device_connected = true;
+            s.device_mode = Some(dev.mode);
+            s.board_name = dev.board_name;
+            s.board_resolution = dev.board_resolution;
+            s.port_name = Some(dev.port_name);
+            s.uid = Some(dev.uid_hex);
+            s.firmware_label = Some(dev.firmware_label);
+        } else {
+            s.device_connected = false;
+            s.device_mode = None;
+            s.port_name = None;
+            s.uid = None;
+            s.firmware_label = Some(if latched {
+                "已手动断开（自动连接已锁存）".to_string()
+            } else {
+                "等待设备连接".to_string()
+            });
+        }
+        s
     }
 }

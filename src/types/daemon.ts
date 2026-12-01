@@ -31,6 +31,7 @@ export interface DaemonConfig {
     autoConnect: boolean;
     autoStart: boolean;
     autoTimeSync: boolean;
+    playConnectBeep: boolean;
     preferredUid: string | null;
   };
   agentRuntime: {
@@ -70,9 +71,21 @@ export interface DaemonConfig {
   };
 }
 
+export interface SerialPortInfo {
+  portName: string;
+  vid: number | null;
+  pid: number | null;
+  product: string | null;
+  serialNumber: string | null;
+  isPeekbit: boolean;
+  modeHint: 'app' | 'boot' | 'other' | string;
+}
+
 export interface DaemonRuntimeSummary {
   daemonVersion: string;
   deviceConnected: boolean;
+  manualDisconnectLatched: boolean;
+  deviceMode: string | null;
   boardName: string;
   boardResolution: string;
   portName: string | null;

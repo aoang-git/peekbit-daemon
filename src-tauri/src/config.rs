@@ -31,12 +31,18 @@ pub struct DaemonConfig {
     pub bridge: BridgeConfig,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceConfig {
     pub auto_connect: bool,
     pub auto_start: bool,
     pub auto_time_sync: bool,
+    #[serde(default = "default_true")]
+    pub play_connect_beep: bool,
     pub preferred_uid: Option<String>,
 }
 
@@ -277,6 +283,7 @@ impl Default for DaemonConfig {
                 auto_connect: true,
                 auto_start: true,
                 auto_time_sync: true,
+                play_connect_beep: true,
                 preferred_uid: None,
             },
             agent_runtime: AgentRuntimeConfig {

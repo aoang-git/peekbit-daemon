@@ -5,26 +5,33 @@ import {
   Bot,
   Clock,
   ExternalLink,
+  Link2,
   Minus,
   Monitor,
+  RefreshCw,
   Settings,
   SlidersHorizontal,
   Square,
+  Unlink,
   Upload,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
 import {
+  connectSerialPort,
+  disconnectDevice,
   getDaemonConfig,
   getRuntimeSummary,
+  listSerialPorts,
   openStudioUrl,
   saveDaemonConfig,
+  syncDeviceTime,
   windowCloseDestroy,
   windowMinimize,
   windowToggleMaximize,
 } from './services/daemonApi';
-import type { DaemonConfig, DaemonRuntimeSummary } from './types/daemon';
+import type { DaemonConfig, DaemonRuntimeSummary, SerialPortInfo } from './types/daemon';
 
 type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'maintenance';
 
@@ -46,6 +53,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('device');
   const [config, setConfig] = useState<DaemonConfig | null>(null);
   const [summary, setSummary] = useState<DaemonRuntimeSummary | null>(null);
+  const [ports, setPorts] = useState<SerialPortInfo[]>([]);
+  const [selectedPort, setSelectedPort] = useState<string>('');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [deviceFeedback, setDeviceFeedback] = useState<{ text: string; isError?: boolean } | null>(
+    null,
+  );
   const [nowText, setNowText] = useState(() => formatClock(new Date()));
   const [saveHint, setSaveHint] = useState<string>('');
 
@@ -57,20 +70,90 @@ export default function App() {
   const [minuteFace, setMinuteFace] = useState(true);
   const [bootBeep, setBootBeep] = useState(false);
 
+  const showFeedback = (text: string, isError = false) => {
+    setDeviceFeedback({ text, isError });
+    window.setTimeout(() => {
+      setDeviceFeedback((cur) => (cur?.text === text ? null : cur));
+    }, 3500);
+  };
+
+  const refreshPorts = async (silent = false) => {
+    try {
+      const list = await listSerialPorts();
+      setPorts(list);
+      setSelectedPort((prev) => {
+        if (prev && list.some((p) => p.portName === prev)) return prev;
+        return list[0]?.portName ?? '';
+      });
+      if (!silent) {
+        showFeedback(list.length > 0 ? `已扫描到 ${list.length} 个串口` : '未发现可用串口');
+      }
+    } catch (e) {
+      if (!silent) showFeedback(`扫描串口失败: ${String(e)}`, true);
+    }
+  };
+
   useEffect(() => {
-    void Promise.all([getDaemonConfig(), getRuntimeSummary()]).then(([cfg, sum]) => {
-      setConfig(cfg);
-      setSummary(sum);
-    });
+    void Promise.all([getDaemonConfig(), getRuntimeSummary(), listSerialPorts()]).then(
+      ([cfg, sum, portList]) => {
+        setConfig(cfg);
+        setSummary(sum);
+        setPorts(portList);
+        setSelectedPort(sum.portName ?? portList[0]?.portName ?? '');
+      },
+    );
     const clockTimer = window.setInterval(() => setNowText(formatClock(new Date())), 1000);
     const pollTimer = window.setInterval(() => {
       void getRuntimeSummary().then(setSummary);
-    }, 3000);
+    }, 2000);
     return () => {
       window.clearInterval(clockTimer);
       window.clearInterval(pollTimer);
     };
   }, []);
+
+  const handleManualConnect = async () => {
+    const targetPort = selectedPort || ports[0]?.portName;
+    if (!targetPort) {
+      await refreshPorts(false);
+      return;
+    }
+    setBusyAction('connect');
+    try {
+      const nextSum = await connectSerialPort(targetPort);
+      setSummary(nextSum);
+      showFeedback(`已连接 ${targetPort}`);
+    } catch (e) {
+      showFeedback(`连接失败: ${String(e)}`, true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleManualDisconnect = async () => {
+    setBusyAction('disconnect');
+    try {
+      const nextSum = await disconnectDevice();
+      setSummary(nextSum);
+      showFeedback('已手动断开（自动连接已锁存，手动连接后恢复）');
+    } catch (e) {
+      showFeedback(`断开失败: ${String(e)}`, true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSyncTime = async () => {
+    setBusyAction('sync');
+    try {
+      await syncDeviceTime();
+      showFeedback('设备时间已同步');
+    } catch (e) {
+      showFeedback(`校时失败: ${String(e)}`, true);
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const persistConfig = (updater: (prev: DaemonConfig) => DaemonConfig) => {
     if (!config) return;
@@ -220,32 +303,63 @@ export default function App() {
                   <div className="flex items-center gap-2 text-[13px]">
                     <span
                       className={`h-2.5 w-2.5 rounded-full ${
-                        summary.deviceConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
+                        summary.deviceConnected
+                          ? 'bg-[#2fbf71]'
+                          : summary.manualDisconnectLatched
+                            ? 'bg-slate-400'
+                            : 'bg-[#f5a524]'
                       }`}
                     />
                     <span className="font-medium text-slate-800">
                       {summary.deviceConnected
                         ? `已连接 · ${summary.portName ?? 'USB'}`
-                        : '等待设备插入'}
+                        : summary.manualDisconnectLatched
+                          ? '已手动断开（自动连接已锁存）'
+                          : '等待设备插入'}
                     </span>
                   </div>
                   <p className="font-mono-num text-[12px] text-slate-500">
-                    UID: {summary.uid ?? '未识别'} · 固件 {summary.firmwareLabel ?? '—'}
+                    UID: {summary.uid ? summary.uid.slice(0, 12) : '未识别'} ·{' '}
+                    {summary.firmwareLabel ?? '—'}
                   </p>
-                  <div className="mt-2 flex items-center gap-2.5">
+                  <div className="mt-2 flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
-                      className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium text-slate-800"
+                      disabled={!summary.deviceConnected || busyAction !== null}
+                      onClick={() => void handleSyncTime()}
+                      className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Clock className="h-3.5 w-3.5 text-slate-600" />
                       立即校时
                     </button>
-                    <button
-                      type="button"
-                      className="mica-btn-danger cursor-pointer rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium"
-                    >
-                      {summary.deviceConnected ? '断开连接' : '扫描串口'}
-                    </button>
+                    {summary.deviceConnected ? (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleManualDisconnect()}
+                        className="mica-btn-danger cursor-pointer rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50"
+                      >
+                        断开连接
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleManualConnect()}
+                        className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-[#e54f15] disabled:opacity-50"
+                      >
+                        {busyAction === 'connect' ? '连接中...' : '连接设备'}
+                      </button>
+                    )}
+                    {deviceFeedback && (
+                      <span
+                        className={`text-[12px] ${
+                          deviceFeedback.isError ? 'text-red-600' : 'text-emerald-700'
+                        }`}
+                      >
+                        {deviceFeedback.text}
+                      </span>
+                    )}
                   </div>
                 </div>
               </section>
@@ -278,11 +392,11 @@ export default function App() {
                 </section>
 
                 <section className="mica-card col-span-7 flex flex-col gap-3 rounded-[14px] p-4">
-                  <h3 className="text-[14px] font-semibold text-slate-900">基础守护</h3>
+                  <h3 className="text-[14px] font-semibold text-slate-900">基础守护与串口</h3>
                   <div className="grid grid-cols-12 gap-4">
-                    <div className="col-span-7 flex flex-col gap-3">
+                    <div className="col-span-6 flex flex-col gap-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] text-slate-800">开机自动启动</span>
+                        <span className="text-[12.5px] text-slate-800">开机自动启动</span>
                         <ToggleSwitch
                           checked={config.device.autoStart}
                           ariaLabel="开机自动启动"
@@ -292,7 +406,7 @@ export default function App() {
                         />
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] text-slate-800">插入设备自动连接</span>
+                        <span className="text-[12.5px] text-slate-800">插入设备自动连接</span>
                         <ToggleSwitch
                           checked={config.device.autoConnect}
                           ariaLabel="插入设备自动连接"
@@ -305,7 +419,7 @@ export default function App() {
                         />
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] text-slate-800">连接后自动同步时间</span>
+                        <span className="text-[12.5px] text-slate-800">连接后自动同步时间</span>
                         <ToggleSwitch
                           checked={config.device.autoTimeSync}
                           ariaLabel="连接后自动同步时间"
@@ -317,27 +431,113 @@ export default function App() {
                           }
                         />
                       </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-col">
+                          <span className="text-[12.5px] text-slate-800">连接成功提示音</span>
+                          <span className="text-[10.5px] text-slate-400">夜间静音时段不响</span>
+                        </div>
+                        <ToggleSwitch
+                          checked={config.device.playConnectBeep}
+                          ariaLabel="连接成功播放提示音"
+                          onChange={(val) =>
+                            persistConfig((c) => ({
+                              ...c,
+                              device: { ...c.device, playConnectBeep: val },
+                            }))
+                          }
+                        />
+                      </div>
                     </div>
 
-                    <div className="col-span-5 flex flex-col gap-1.5">
-                      <label className="text-[12.5px] font-medium text-slate-700">优先绑定设备</label>
-                      <select
-                        value={config.device.preferredUid ?? ''}
-                        onChange={(e) =>
-                          persistConfig((c) => ({
-                            ...c,
-                            device: { ...c.device, preferredUid: e.target.value || null },
-                          }))
-                        }
-                        className="mica-btn rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-800 outline-none font-mono-num"
-                      >
-                        <option value="">自动识别设备</option>
-                        {summary.uid && (
-                          <option value={summary.uid}>
-                            {summary.portName ?? 'USB'} ({summary.uid})
-                          </option>
-                        )}
-                      </select>
+                    <div className="col-span-6 flex flex-col gap-2.5 border-l border-black/[0.06] pl-4">
+                      {/* 手动串口扫描与选择 */}
+                      <div className="flex flex-col gap-1">
+                        <div className="flex items-center justify-between">
+                          <label className="text-[12px] font-medium text-slate-700">
+                            手动选择串口
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void refreshPorts(false)}
+                            className="flex cursor-pointer items-center gap-1 text-[11px] text-[#ff5b1c] hover:underline"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            扫描
+                          </button>
+                        </div>
+                        <select
+                          value={selectedPort}
+                          onChange={(e) => setSelectedPort(e.target.value)}
+                          className="mica-btn rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-800 outline-none"
+                        >
+                          {ports.length === 0 ? (
+                            <option value="">未发现串口（点击扫描）</option>
+                          ) : (
+                            ports.map((p) => (
+                              <option key={p.portName} value={p.portName}>
+                                {p.portName}
+                                {p.modeHint === 'app'
+                                  ? ' · PeekBit (应用)'
+                                  : p.modeHint === 'boot'
+                                    ? ' · PeekBit (Boot)'
+                                    : p.product
+                                      ? ` · ${p.product}`
+                                      : ''}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                      </div>
+
+                      {/* 设备 UID 绑定 */}
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[12px] font-medium text-slate-700">
+                          设备绑定（自动连接优先）
+                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="mica-pill truncate rounded-[7px] px-2 py-1 font-mono-num text-[11px] text-slate-700">
+                            {config.device.preferredUid
+                              ? config.device.preferredUid.slice(0, 12)
+                              : '未绑定'}
+                          </span>
+                          {config.device.preferredUid ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                persistConfig((c) => ({
+                                  ...c,
+                                  device: { ...c.device, preferredUid: null },
+                                }))
+                              }
+                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-700"
+                            >
+                              <Unlink className="h-3 w-3" />
+                              解绑
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!summary.uid}
+                              title={
+                                summary.uid
+                                  ? `绑定当前设备 (${summary.uid})`
+                                  : '连接设备后可绑定当前硬件 UID'
+                              }
+                              onClick={() => {
+                                if (!summary.uid) return;
+                                persistConfig((c) => ({
+                                  ...c,
+                                  device: { ...c.device, preferredUid: summary.uid },
+                                }));
+                              }}
+                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              <Link2 className="h-3 w-3" />
+                              绑定当前
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </section>

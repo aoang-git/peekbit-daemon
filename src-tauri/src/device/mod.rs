@@ -1,1 +1,538 @@
-//! USB 串口自动连接、休眠唤醒恢复与 0x71-0x73 事务互斥锁（M1 后续接入）
+//! USB 串口枚举、UFW1 握手连接、心跳守护、手动断开锁存与连接提示音
+
+use std::io::ErrorKind;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::{Local, Timelike};
+use serde::Serialize;
+use serialport::{SerialPort, SerialPortType};
+use thiserror::Error;
+use tracing::{info, warn};
+
+use crate::config::DaemonConfig;
+use crate::protocol::ufw1::{
+    self, build_hello_payload, build_set_time_payload, cmd, connect_success_beep_payload,
+    decode_response_frame, encode_wire_frame, parse_caps_response, parse_hello_response,
+    DeviceCaps, HelloInfo, ProtocolError, Ufw1Response,
+};
+
+pub const PEEKBIT_VID: u16 = 0x36B7;
+pub const PEEKBIT_PID_APP: u16 = 0xFF10;
+pub const PEEKBIT_PID_BOOT: u16 = 0xFF11;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialPortInfo {
+    pub port_name: String,
+    pub vid: Option<u16>,
+    pub pid: Option<u16>,
+    pub product: Option<String>,
+    pub serial_number: Option<String>,
+    pub is_peekbit: bool,
+    pub mode_hint: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConnectedDeviceSnapshot {
+    pub port_name: String,
+    pub uid_hex: String,
+    pub mode: String, // "app" | "boot"
+    pub board_name: String,
+    pub board_resolution: String,
+    pub firmware_label: String,
+    pub caps: Option<DeviceCaps>,
+}
+
+#[derive(Debug, Error)]
+pub enum DeviceError {
+    #[error("串口操作失败: {0}")]
+    Serial(#[from] serialport::Error),
+    #[error("串口通信错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("协议解析失败: {0}")]
+    Protocol(#[from] ProtocolError),
+    #[error("设备响应超时")]
+    Timeout,
+    #[error("设备返回错误状态码: {0}")]
+    DeviceStatus(u8),
+    #[error("当前未连接设备")]
+    NotConnected,
+    #[error("设备 UID ({actual}) 与已绑定 UID ({expected}) 不匹配")]
+    UidMismatch { expected: String, actual: String },
+    #[error("设备处于 Bootloader 模式，已发送 RUN_APP 等待切换至应用")]
+    InBootloaderRedirecting,
+}
+
+/// 判断当前小时是否处于夜间静音时段 [start, end)
+pub fn is_in_quiet_hours(hour: u8, start: u8, end: u8) -> bool {
+    if start == end {
+        return false;
+    }
+    if start < end {
+        hour >= start && hour < end
+    } else {
+        // 跨午夜，例如 22:00 - 08:00
+        hour >= start || hour < end
+    }
+}
+
+/// 枚举本机所有串口，PeekBit 设备优先排在前面
+pub fn scan_serial_ports() -> Vec<SerialPortInfo> {
+    let ports = serialport::available_ports().unwrap_or_default();
+    let mut list: Vec<SerialPortInfo> = ports
+        .into_iter()
+        .map(|p| match p.port_type {
+            SerialPortType::UsbPort(usb) => {
+                let is_peekbit = usb.vid == PEEKBIT_VID
+                    && matches!(usb.pid, PEEKBIT_PID_APP | PEEKBIT_PID_BOOT);
+                let mode_hint = if usb.vid == PEEKBIT_VID && usb.pid == PEEKBIT_PID_APP {
+                    "app".to_string()
+                } else if usb.vid == PEEKBIT_VID && usb.pid == PEEKBIT_PID_BOOT {
+                    "boot".to_string()
+                } else {
+                    "other".to_string()
+                };
+                SerialPortInfo {
+                    port_name: p.port_name,
+                    vid: Some(usb.vid),
+                    pid: Some(usb.pid),
+                    product: usb.product,
+                    serial_number: usb.serial_number,
+                    is_peekbit,
+                    mode_hint,
+                }
+            }
+            _ => SerialPortInfo {
+                port_name: p.port_name,
+                vid: None,
+                pid: None,
+                product: None,
+                serial_number: None,
+                is_peekbit: false,
+                mode_hint: "other".to_string(),
+            },
+        })
+        .collect();
+
+    list.sort_by(|a, b| {
+        let rank = |item: &SerialPortInfo| match item.mode_hint.as_str() {
+            "app" => 0,
+            "boot" => 1,
+            _ => 2,
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.port_name.cmp(&b.port_name))
+    });
+    list
+}
+
+struct DeviceInner {
+    port: Option<Box<dyn SerialPort>>,
+    snapshot: Option<ConnectedDeviceSnapshot>,
+    seq: u16,
+    /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
+    manual_disconnect_latched: bool,
+    last_ping: Instant,
+}
+
+impl Default for DeviceInner {
+    fn default() -> Self {
+        Self {
+            port: None,
+            snapshot: None,
+            seq: 1,
+            manual_disconnect_latched: false,
+            last_ping: Instant::now(),
+        }
+    }
+}
+
+pub struct DeviceManager {
+    inner: Mutex<DeviceInner>,
+}
+
+impl DeviceManager {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(DeviceInner::default()),
+        })
+    }
+
+    pub fn snapshot(&self) -> (Option<ConnectedDeviceSnapshot>, bool) {
+        let guard = self.inner.lock().unwrap();
+        (guard.snapshot.clone(), guard.manual_disconnect_latched)
+    }
+
+    /// 手动点击断开连接：关闭串口并置锁存（自动连接不对锁存生效）
+    pub fn manual_disconnect(&self) {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_some() {
+            let mut seq = guard.seq;
+            if let Some(ref mut port) = guard.port {
+                // 优雅退出前尝试清一次状态，不阻塞
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::STATUS_CLEAR, &[], 300);
+            }
+            guard.seq = seq;
+        }
+        guard.port = None;
+        guard.snapshot = None;
+        guard.manual_disconnect_latched = true;
+        info!("已手动断开设备连接（自动连接已锁存）");
+    }
+
+    /// 手动连接指定串口：连接成功后解除手动断开锁存
+    pub fn manual_connect(
+        &self,
+        port_name: &str,
+        config: &DaemonConfig,
+    ) -> Result<ConnectedDeviceSnapshot, DeviceError> {
+        self.connect_internal(port_name, config, false)
+    }
+
+    /// 立即向当前连接设备同步本地时间 (0x30 SET_TIME)
+    pub fn sync_time_now(&self) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let payload = build_set_time_payload(Local::now());
+        let mut seq = guard.seq;
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TIME, &payload, 1500)
+        };
+        guard.seq = seq;
+        match res {
+            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 后台守护周期调用：已连接则做心跳检测；未连接且未锁存且开启自动连接时自动扫描连接
+    /// 返回值表示连接状态是否发生变化（便于通知托盘与 UI 刷新）
+    pub fn daemon_tick(&self, config: &DaemonConfig) -> bool {
+        // 1. 已连接：每 3s 发一次 GET_STATUS（应用态）或 HELLO（Bootloader 态）保活
+        {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.port.is_some() {
+                if guard.last_ping.elapsed() < Duration::from_secs(3) {
+                    return false;
+                }
+                let is_boot = guard
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.mode == "boot")
+                    .unwrap_or(false);
+                let mut seq = guard.seq;
+                let ping_res = {
+                    let port = guard.port.as_mut().unwrap();
+                    if is_boot {
+                        exchange_on_port(
+                            port.as_mut(),
+                            &mut seq,
+                            cmd::HELLO,
+                            &build_hello_payload(0x5049_4E47),
+                            1200,
+                        )
+                    } else {
+                        exchange_on_port(port.as_mut(), &mut seq, cmd::GET_STATUS, &[], 1200)
+                    }
+                };
+                guard.seq = seq;
+                match ping_res {
+                    // 只要收到合法 UFW1 响应即代表链路存活
+                    Ok(_) => {
+                        guard.last_ping = Instant::now();
+                        return false;
+                    }
+                    err => {
+                        warn!("设备心跳超时或已拔出，自动断开: {:?}", err);
+                        guard.port = None;
+                        guard.snapshot = None;
+                        // 注意：非手动断开不置 manual_disconnect_latched！
+                        return true;
+                    }
+                }
+            }
+            // 未连接时检查是否被手动锁存或关闭了自动连接
+            if guard.manual_disconnect_latched || !config.device.auto_connect {
+                return false;
+            }
+        }
+
+        // 2. 自动扫描 PeekBit 应用态串口尝试连接
+        let candidates: Vec<SerialPortInfo> = scan_serial_ports()
+            .into_iter()
+            .filter(|p| p.mode_hint == "app")
+            .collect();
+
+        for cand in candidates {
+            match self.connect_internal(&cand.port_name, config, true) {
+                Ok(snap) => {
+                    info!(
+                        "自动连接成功: {} (UID={})",
+                        snap.port_name, snap.uid_hex
+                    );
+                    return true;
+                }
+                Err(DeviceError::UidMismatch { .. }) => {
+                    // 绑定了其他 UID，继续尝试下一个口
+                    continue;
+                }
+                Err(DeviceError::InBootloaderRedirecting) => {
+                    info!(
+                        "自动扫描在 {} 检测到 Bootloader，已发送 0x09 RUN_APP 等待跳转至应用",
+                        cand.port_name
+                    );
+                    return false;
+                }
+                Err(err) => {
+                    warn!("自动连接 {} 失败: {}", cand.port_name, err);
+                }
+            }
+        }
+
+        false
+    }
+
+    fn connect_internal(
+        &self,
+        port_name: &str,
+        config: &DaemonConfig,
+        enforce_preferred_uid: bool,
+    ) -> Result<ConnectedDeviceSnapshot, DeviceError> {
+        let mut port = serialport::new(port_name, 115_200)
+            .timeout(Duration::from_millis(80))
+            .open()?;
+
+        // USB CDC-ACM 必须拉高 DTR，否则 MCU 固件可能不回发数据
+        let _ = port.write_data_terminal_ready(true);
+        let _ = port.write_request_to_send(true);
+        let _ = port.clear(serialport::ClearBuffer::All);
+
+        let mut seq: u16 = 1;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0x1234_5678);
+
+        // 1. 握手 0x01 HELLO
+        let hello_resp = exchange_on_port(
+            port.as_mut(),
+            &mut seq,
+            cmd::HELLO,
+            &build_hello_payload(nonce),
+            1500,
+        )?;
+        if hello_resp.status != 0 {
+            return Err(DeviceError::DeviceStatus(hello_resp.status));
+        }
+        let hello = parse_hello_response(&hello_resp.data)?;
+
+        // 自动连接模式下如果绑定了 preferredUid，必须精确匹配
+        if enforce_preferred_uid {
+            if let Some(ref preferred) = config.device.preferred_uid {
+                if !preferred.is_empty() && !hello.uid_hex.eq_ignore_ascii_case(preferred) {
+                    return Err(DeviceError::UidMismatch {
+                        expected: preferred.clone(),
+                        actual: hello.uid_hex,
+                    });
+                }
+            }
+        }
+
+        let is_boot = hello.role == 0;
+        // 自动连接绝不占用 Bootloader 会话：若误触 2s 窗口期内的 Bootloader，
+        // 立刻发送 0x09 RUN_APP 让其直接跳转回应用固件，避免被 HELLO 锁死在 Bootloader
+        if enforce_preferred_uid && is_boot {
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::RUN_APP, &[], 800);
+            return Err(DeviceError::InBootloaderRedirecting);
+        }
+
+        let mode = if is_boot { "boot" } else { "app" }.to_string();
+
+        // 2. 应用模式下读取 0x20 GET_CAPS
+        let caps = if !is_boot {
+            match exchange_on_port(port.as_mut(), &mut seq, cmd::GET_CAPS, &[], 1500) {
+                Ok(resp) if resp.status == 0 => parse_caps_response(&resp.data).ok(),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        // 3. 若开启自动校时，发送 0x30 SET_TIME
+        if !is_boot && config.device.auto_time_sync {
+            let time_payload = build_set_time_payload(Local::now());
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TIME, &time_payload, 1200);
+        }
+
+        // 4. 若开启连接提示音，且当前不在夜间静音时段，发送 0x57 BUZZER_PLAY
+        if !is_boot && config.device.play_connect_beep {
+            let now_hour = Local::now().hour() as u8;
+            let quiet = is_in_quiet_hours(
+                now_hour,
+                config.alerts.quiet_start_hour,
+                config.alerts.quiet_end_hour,
+            );
+            if !quiet {
+                let beep_payload = connect_success_beep_payload();
+                let _ = exchange_on_port(
+                    port.as_mut(),
+                    &mut seq,
+                    cmd::BUZZER_PLAY,
+                    &beep_payload,
+                    1200,
+                );
+            }
+        }
+
+        let snapshot = build_snapshot(port_name, &hello, caps, mode);
+
+        let mut guard = self.inner.lock().unwrap();
+        guard.port = Some(port);
+        guard.snapshot = Some(snapshot.clone());
+        guard.seq = seq;
+        guard.last_ping = Instant::now();
+        // 无论是手动连接还是自动连接成功，锁存态此时必为 false
+        guard.manual_disconnect_latched = false;
+
+        Ok(snapshot)
+    }
+}
+
+fn build_snapshot(
+    port_name: &str,
+    hello: &HelloInfo,
+    caps: Option<DeviceCaps>,
+    mode: String,
+) -> ConnectedDeviceSnapshot {
+    let (board_name, board_resolution) = match &caps {
+        Some(c) if c.width == 428 && c.height == 142 => (
+            "PeekBit Bar 2.79\"".to_string(),
+            format!("2.79 英寸 {}x{}", c.width, c.height),
+        ),
+        Some(c) if c.width == 240 && c.height == 280 => (
+            "PeekBit Mini 1.69\"".to_string(),
+            format!("1.69 英寸 {}x{}", c.width, c.height),
+        ),
+        Some(c) => (
+            "PeekBit Device".to_string(),
+            format!("{}x{}", c.width, c.height),
+        ),
+        None => (
+            "PeekBit Device".to_string(),
+            if mode == "boot" {
+                "Bootloader 恢复模式".to_string()
+            } else {
+                "2.79 英寸 428x142".to_string()
+            },
+        ),
+    };
+
+    let fw_major = (hello.fw_ver >> 16) & 0xFF;
+    let fw_minor = (hello.fw_ver >> 8) & 0xFF;
+    let fw_patch = hello.fw_ver & 0xFF;
+    let firmware_label = if mode == "boot" {
+        format!("Bootloader v{fw_major}.{fw_minor}.{fw_patch}")
+    } else {
+        format!("clock-agent v{fw_major}.{fw_minor}.{fw_patch}")
+    };
+
+    ConnectedDeviceSnapshot {
+        port_name: port_name.to_string(),
+        uid_hex: hello.uid_hex.clone(),
+        mode,
+        board_name,
+        board_resolution,
+        firmware_label,
+        caps,
+    }
+}
+
+fn next_seq(seq: &mut u16) -> u16 {
+    let cur = *seq;
+    *seq = if *seq == u16::MAX { 1 } else { *seq + 1 };
+    cur
+}
+
+fn exchange_on_port(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    command: u8,
+    payload: &[u8],
+    timeout_ms: u64,
+) -> Result<Ufw1Response, DeviceError> {
+    let req_seq = next_seq(seq);
+    let wire = encode_wire_frame(command, req_seq, payload)?;
+
+    // 先清陈旧 RX 并前置 0x00 定界符
+    let _ = port.clear(serialport::ClearBuffer::Input);
+    let mut tx = Vec::with_capacity(1 + wire.len());
+    tx.push(0x00);
+    tx.extend_from_slice(&wire);
+    port.write_all(&tx)?;
+    port.flush()?;
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut rx_frame: Vec<u8> = Vec::with_capacity(128);
+    let mut buf = [0u8; 256];
+
+    while Instant::now() < deadline {
+        match port.read(&mut buf) {
+            Ok(0) => continue,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    if b == 0x00 {
+                        if !rx_frame.is_empty() {
+                            if let Ok(resp) = decode_response_frame(&rx_frame) {
+                                if resp.seq == req_seq && resp.request_cmd == command {
+                                    return Ok(resp);
+                                }
+                            }
+                            rx_frame.clear();
+                        }
+                    } else {
+                        rx_frame.push(b);
+                        if rx_frame.len() > ufw1::UFW1_MAX_PAYLOAD + 64 {
+                            rx_frame.clear();
+                        }
+                    }
+                }
+            }
+            Err(ref e) if e.kind() == ErrorKind::TimedOut => continue,
+            Err(e) => return Err(DeviceError::Io(e)),
+        }
+    }
+
+    Err(DeviceError::Timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_handles_overnight_and_daytime() {
+        // 跨午夜 22:00 - 08:00
+        assert!(is_in_quiet_hours(22, 22, 8));
+        assert!(is_in_quiet_hours(23, 22, 8));
+        assert!(is_in_quiet_hours(0, 22, 8));
+        assert!(is_in_quiet_hours(7, 22, 8));
+        assert!(!is_in_quiet_hours(8, 22, 8));
+        assert!(!is_in_quiet_hours(14, 22, 8));
+        assert!(!is_in_quiet_hours(21, 22, 8));
+
+        // 同日 01:00 - 06:00
+        assert!(is_in_quiet_hours(1, 1, 6));
+        assert!(is_in_quiet_hours(5, 1, 6));
+        assert!(!is_in_quiet_hours(6, 1, 6));
+        assert!(!is_in_quiet_hours(0, 1, 6));
+
+        // 起止相等表示不静音
+        assert!(!is_in_quiet_hours(22, 22, 22));
+    }
+}

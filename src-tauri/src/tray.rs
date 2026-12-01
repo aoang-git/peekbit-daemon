@@ -1,10 +1,13 @@
+use std::sync::Arc;
+
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle,
+    AppHandle, Manager,
 };
 
 use crate::open_or_focus_settings_window;
+use crate::state::AppState;
 
 pub const STUDIO_URL: &str = "https://peekbit.aoangen.top";
 
@@ -18,7 +21,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let open_item = MenuItem::with_id(app, "open", "打开控制面板", true, None::<&str>)?;
-    let studio_item = MenuItem::with_id(app, "studio", "打开 PeekBit Studio ↗", true, None::<&str>)?;
+    let sync_item = MenuItem::with_id(app, "sync_time", "立即校时", true, None::<&str>)?;
+    let studio_item =
+        MenuItem::with_id(app, "studio", "打开 PeekBit Studio ↗", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出 PeekBit Daemon", true, None::<&str>)?;
 
@@ -28,6 +33,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &status_item,
             &sep1,
             &open_item,
+            &sync_item,
             &studio_item,
             &sep2,
             &quit_item,
@@ -42,10 +48,16 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => {
                 let _ = open_or_focus_settings_window(app);
             }
+            "sync_time" => {
+                let state = app.state::<Arc<AppState>>();
+                let _ = state.device.sync_time_now();
+            }
             "studio" => {
                 let _ = open::that(STUDIO_URL);
             }
             "quit" => {
+                let state = app.state::<Arc<AppState>>();
+                state.device.manual_disconnect();
                 app.exit(0);
             }
             _ => {}

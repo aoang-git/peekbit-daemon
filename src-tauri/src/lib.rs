@@ -9,10 +9,14 @@ pub mod protocol;
 pub mod state;
 pub mod tray;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
 
 use crate::config::DaemonConfig;
+use crate::device::{scan_serial_ports, SerialPortInfo};
 use crate::state::{AppState, DaemonRuntimeSummary};
 use crate::tray::STUDIO_URL;
 
@@ -53,21 +57,50 @@ pub fn open_or_focus_settings_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-fn get_daemon_config(state: State<'_, AppState>) -> DaemonConfig {
+fn get_daemon_config(state: State<'_, Arc<AppState>>) -> DaemonConfig {
     state.get_config()
 }
 
 #[tauri::command]
 fn save_daemon_config(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     config: DaemonConfig,
 ) -> Result<DaemonConfig, String> {
     state.update_config(config).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn get_runtime_summary(state: State<'_, AppState>) -> DaemonRuntimeSummary {
+fn get_runtime_summary(state: State<'_, Arc<AppState>>) -> DaemonRuntimeSummary {
     state.get_summary()
+}
+
+#[tauri::command]
+fn list_serial_ports() -> Vec<SerialPortInfo> {
+    scan_serial_ports()
+}
+
+#[tauri::command]
+fn connect_serial_port(
+    state: State<'_, Arc<AppState>>,
+    port_name: String,
+) -> Result<DaemonRuntimeSummary, String> {
+    let cfg = state.get_config();
+    state
+        .device
+        .manual_connect(&port_name, &cfg)
+        .map_err(|e| e.to_string())?;
+    Ok(state.get_summary())
+}
+
+#[tauri::command]
+fn disconnect_device(state: State<'_, Arc<AppState>>) -> DaemonRuntimeSummary {
+    state.device.manual_disconnect();
+    state.get_summary()
+}
+
+#[tauri::command]
+fn sync_device_time(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.device.sync_time_now().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -105,21 +138,49 @@ pub fn run() {
         )
         .try_init();
 
+    let shared_state = AppState::init();
+    let daemon_state = Arc::clone(&shared_state);
+
     let app = tauri::Builder::default()
-        .manage(AppState::init())
+        .manage(shared_state)
         .invoke_handler(tauri::generate_handler![
             get_daemon_config,
             save_daemon_config,
             get_runtime_summary,
+            list_serial_ports,
+            connect_serial_port,
+            disconnect_device,
+            sync_device_time,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,
             window_close_destroy,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             tray::setup_tray(app.handle())?;
-            // 首次启动展示设置窗，关闭后自动销毁缩回系统托盘
             open_or_focus_settings_window(app.handle())?;
+
+            // 启动独立的设备守护线程（串口心跳 + 自动扫描连接）
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                let cfg = daemon_state.get_config();
+                let changed = daemon_state.device.daemon_tick(&cfg);
+                if changed {
+                    let sum = daemon_state.get_summary();
+                    if let Some(tray) = handle.tray_by_id("main-tray") {
+                        let tip = if let Some(ref port) = sum.port_name {
+                            format!("PeekBit Daemon · 已连接 ({port})")
+                        } else if sum.manual_disconnect_latched {
+                            "PeekBit Daemon · 已手动断开".to_string()
+                        } else {
+                            "PeekBit Daemon · 等待设备连接".to_string()
+                        };
+                        let _ = tray.set_tooltip(Some(tip));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            });
+
             info!("PeekBit Daemon 启动完成");
             Ok(())
         })
