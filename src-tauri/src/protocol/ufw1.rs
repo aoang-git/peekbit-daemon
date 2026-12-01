@@ -18,7 +18,14 @@ pub mod cmd {
     pub const GET_STATUS: u8 = 0x21;
     pub const PING: u8 = 0x25;
     pub const SET_TIME: u8 = 0x30;
+    pub const GET_DEVICE_SETTINGS: u8 = 0x37;
+    pub const SET_DEVICE_SETTINGS: u8 = 0x38;
+    pub const GET_BRIGHTNESS: u8 = 0x54;
+    pub const SET_BRIGHTNESS: u8 = 0x55;
+    pub const SET_BRIGHTNESS_PREVIEW: u8 = 0x56;
     pub const BUZZER_PLAY: u8 = 0x57;
+    pub const GET_FACE_EXT: u8 = 0x58;
+    pub const SET_FACE_EXT: u8 = 0x59;
     pub const STATUS_CLEAR: u8 = 0x61;
 }
 
@@ -74,6 +81,36 @@ pub struct DeviceCaps {
     pub lease_default_ms: u16,
     pub renew_default_ms: u16,
     pub status_mask: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceSettingsData {
+    pub minute_face_enabled: bool,
+    pub minute_trigger_second: u8,
+    pub color_rgb565: u16,
+    pub skin: u8,
+    pub animation: u8,
+    pub saved_orientation: u8,
+    pub duration_seconds: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct BrightnessData {
+    pub default_brightness: u8,
+    pub night_brightness: u8,
+    pub night_start_hour: u8,
+    pub night_end_hour: u8,
+    pub active_brightness: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceExtData {
+    pub face_fg_rgb565: u16,
+    pub face_eye_rgb565: u16,
+    pub face_badge_rgb565: u16,
+    pub badge_visible: bool,
+    pub badge_pos: u8,
+    pub startup_beep: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -222,6 +259,101 @@ pub fn build_set_time_payload(now: DateTime<Local>) -> [u8; 8] {
         weekday,
         0,
     ]
+}
+
+pub fn parse_device_settings_response(data: &[u8]) -> Result<DeviceSettingsData, ProtocolError> {
+    if data.len() < 15 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_DEVICE_SETTINGS 响应长度不足: {} B (期望 >= 15 B)",
+            data.len()
+        )));
+    }
+    Ok(DeviceSettingsData {
+        minute_face_enabled: data[2] != 0,
+        minute_trigger_second: data[3],
+        color_rgb565: u16::from_le_bytes([data[4], data[5]]),
+        skin: data[6],
+        animation: data[7],
+        saved_orientation: data[8],
+        duration_seconds: data[10],
+    })
+}
+
+pub fn build_set_device_settings_payload(s: &DeviceSettingsData) -> [u8; 13] {
+    let mut buf = [0u8; 13];
+    buf[0] = 4; // wire schema 4
+    buf[1] = if s.minute_face_enabled { 1 } else { 0 };
+    buf[2] = s.minute_trigger_second.min(59);
+    buf[3..5].copy_from_slice(&s.color_rgb565.to_le_bytes());
+    buf[5] = s.skin;
+    buf[6] = s.animation;
+    buf[7] = if s.saved_orientation != 0 { 1 } else { 0 };
+    buf[8] = s.duration_seconds.clamp(1, 60);
+    // bytes 9..13 fontCrc = 0
+    buf
+}
+
+pub fn parse_brightness_response(data: &[u8]) -> Result<BrightnessData, ProtocolError> {
+    if data.len() < 12 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_BRIGHTNESS 响应长度不足: {} B (期望 >= 12 B)",
+            data.len()
+        )));
+    }
+    Ok(BrightnessData {
+        default_brightness: data[2],
+        night_brightness: data[3],
+        night_start_hour: data[4],
+        night_end_hour: data[5],
+        active_brightness: data[6],
+    })
+}
+
+pub fn build_set_brightness_payload(b: &BrightnessData) -> [u8; 5] {
+    [
+        1, // schema 1
+        b.default_brightness.clamp(1, 100),
+        b.night_brightness.min(100),
+        b.night_start_hour.min(23),
+        b.night_end_hour.min(23),
+    ]
+}
+
+pub fn build_set_brightness_preview_payload(percent: u8, enabled: bool) -> [u8; 2] {
+    if !enabled {
+        [0, 0]
+    } else {
+        [1, percent.min(100)]
+    }
+}
+
+pub fn parse_face_ext_response(data: &[u8]) -> Result<FaceExtData, ProtocolError> {
+    if data.len() < 15 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_FACE_EXT 响应长度不足: {} B (期望 >= 15 B)",
+            data.len()
+        )));
+    }
+    Ok(FaceExtData {
+        face_fg_rgb565: u16::from_le_bytes([data[2], data[3]]),
+        face_eye_rgb565: u16::from_le_bytes([data[4], data[5]]),
+        face_badge_rgb565: u16::from_le_bytes([data[6], data[7]]),
+        badge_visible: data[8] != 0,
+        badge_pos: data[9],
+        startup_beep: data[10] != 0,
+    })
+}
+
+pub fn build_set_face_ext_payload(f: &FaceExtData) -> [u8; 10] {
+    let mut buf = [0u8; 10];
+    buf[0] = 1; // schema 1
+    buf[1..3].copy_from_slice(&f.face_fg_rgb565.to_le_bytes());
+    buf[3..5].copy_from_slice(&f.face_eye_rgb565.to_le_bytes());
+    buf[5..7].copy_from_slice(&f.face_badge_rgb565.to_le_bytes());
+    buf[7] = if f.badge_visible { 1 } else { 0 };
+    buf[8] = f.badge_pos;
+    buf[9] = if f.startup_beep { 1 } else { 0 };
+    buf
 }
 
 pub fn build_buzzer_play_payload(repeat: u8, steps: &[BuzzerStep]) -> Vec<u8> {

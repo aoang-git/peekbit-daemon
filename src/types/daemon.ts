@@ -71,6 +71,20 @@ export interface DaemonConfig {
   };
 }
 
+export interface HardwareDisplaySettings {
+  syncedFromDevice: boolean;
+  defaultBrightness: number;
+  nightBrightness: number;
+  nightStartHour: number;
+  nightEndHour: number;
+  nightDimEnabled: boolean;
+  skin: number;
+  animation: number;
+  orientation: number; // 0 = 0°, 1 = 180°
+  minuteFaceEnabled: boolean;
+  startupBeep: boolean;
+}
+
 export interface SerialPortInfo {
   portName: string;
   vid: number | null;

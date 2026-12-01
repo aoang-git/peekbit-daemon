@@ -19,19 +19,27 @@ import {
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
 import {
+  applyHardwareDisplaySettings,
   connectSerialPort,
   disconnectDevice,
   getDaemonConfig,
+  getHardwareDisplaySettings,
   getRuntimeSummary,
   listSerialPorts,
   openStudioUrl,
+  previewHardwareBrightness,
   saveDaemonConfig,
   syncDeviceTime,
   windowCloseDestroy,
   windowMinimize,
   windowToggleMaximize,
 } from './services/daemonApi';
-import type { DaemonConfig, DaemonRuntimeSummary, SerialPortInfo } from './types/daemon';
+import type {
+  DaemonConfig,
+  DaemonRuntimeSummary,
+  HardwareDisplaySettings,
+  SerialPortInfo,
+} from './types/daemon';
 
 type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'maintenance';
 
@@ -62,13 +70,22 @@ export default function App() {
   const [nowText, setNowText] = useState(() => formatClock(new Date()));
   const [saveHint, setSaveHint] = useState<string>('');
 
-  // 本地硬件快捷控制示例状态（后续 M2 接入实时 0x32/0x36 读取）
-  const [brightness, setBrightness] = useState(75);
-  const [nightDim, setNightDim] = useState(true);
-  const [nightBrightness, setNightBrightness] = useState(15);
-  const [rotation, setRotation] = useState<0 | 180>(0);
-  const [minuteFace, setMinuteFace] = useState(true);
-  const [bootBeep, setBootBeep] = useState(false);
+  // 硬件显示设置（连接设备后自动回读同步，支持实时预览与一键写入 Flash）
+  const [hwDisplay, setHwDisplay] = useState<HardwareDisplaySettings>({
+    syncedFromDevice: false,
+    defaultBrightness: 75,
+    nightBrightness: 15,
+    nightStartHour: 22,
+    nightEndHour: 7,
+    nightDimEnabled: true,
+    skin: 0,
+    animation: 0,
+    orientation: 0,
+    minuteFaceEnabled: true,
+    startupBeep: false,
+  });
+  const [hwDirty, setHwDirty] = useState(false);
+  const [hwFeedback, setHwFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
   const showFeedback = (text: string, isError = false) => {
     setDeviceFeedback({ text, isError });
@@ -111,6 +128,55 @@ export default function App() {
       window.clearInterval(pollTimer);
     };
   }, []);
+
+  // 设备连接成功后自动回读硬件显示配置
+  const isDeviceConnected = summary?.deviceConnected ?? false;
+  useEffect(() => {
+    if (!isDeviceConnected) return;
+    void getHardwareDisplaySettings(false).then((hw) => {
+      if (hw.syncedFromDevice) {
+        setHwDisplay(hw);
+        setHwDirty(false);
+      }
+    });
+  }, [isDeviceConnected]);
+
+  const updateHwDraft = (updater: (prev: HardwareDisplaySettings) => HardwareDisplaySettings) => {
+    setHwDisplay((prev) => updater(prev));
+    setHwDirty(true);
+  };
+
+  const handleRefreshHwDisplay = async () => {
+    setBusyAction('hw-read');
+    try {
+      const hw = await getHardwareDisplaySettings(true);
+      setHwDisplay(hw);
+      setHwDirty(false);
+      setHwFeedback({
+        text: hw.syncedFromDevice ? '已从设备回读最新配置' : '当前未连接设备或设备未返回配置',
+        isError: !hw.syncedFromDevice,
+      });
+    } catch (e) {
+      setHwFeedback({ text: `回读失败: ${String(e)}`, isError: true });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyHwDisplay = async () => {
+    setBusyAction('hw-save');
+    try {
+      const { syncedFromDevice: _ignored, ...patch } = hwDisplay;
+      const saved = await applyHardwareDisplaySettings(patch);
+      setHwDisplay(saved);
+      setHwDirty(false);
+      setHwFeedback({ text: '已写入设备 Flash（重启后保持生效）' });
+    } catch (e) {
+      setHwFeedback({ text: `写入失败: ${String(e)}`, isError: true });
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleManualConnect = async () => {
     const targetPort = selectedPort || ports[0]?.portName;
@@ -644,72 +710,237 @@ export default function App() {
 
           {activeTab === 'display' && (
             <div className="flex flex-col gap-3.5">
+              {/* 顶部同步状态与写入操作条 */}
+              <section className="mica-card flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-4 py-3">
+                <div className="flex items-center gap-2 text-[12.5px]">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      summary.deviceConnected && hwDisplay.syncedFromDevice
+                        ? 'bg-[#2fbf71]'
+                        : 'bg-[#f5a524]'
+                    }`}
+                  />
+                  <span className="font-medium text-slate-800">
+                    {!summary.deviceConnected
+                      ? '未连接设备（连接后自动回读硬件配置）'
+                      : hwDisplay.syncedFromDevice
+                        ? hwDirty
+                          ? '已回读设备配置 · 有未写入修改'
+                          : '已与设备硬件配置同步'
+                        : '已连接设备（点击回读获取当前硬件配置）'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!summary.deviceConnected || busyAction !== null}
+                    onClick={() => void handleRefreshHwDisplay()}
+                    className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-3 py-1.5 text-[12px] font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    重新回读
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!summary.deviceConnected || busyAction !== null}
+                    onClick={() => void handleApplyHwDisplay()}
+                    className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {busyAction === 'hw-save' ? '写入中...' : '写入设备 Flash'}
+                  </button>
+                </div>
+              </section>
+
+              {hwFeedback && (
+                <div
+                  className={`rounded-[10px] px-3.5 py-2 text-[12px] ${
+                    hwFeedback.isError
+                      ? 'bg-red-100/80 text-red-700'
+                      : 'bg-emerald-100/80 text-emerald-800'
+                  }`}
+                >
+                  {hwFeedback.text}
+                </div>
+              )}
+
+              {/* 亮度与夜间模式卡片 */}
               <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
                 <div className="flex items-center justify-between gap-4">
-                  <span className="font-medium text-slate-800">日常屏幕亮度</span>
+                  <div>
+                    <span className="font-medium text-slate-800">日常屏幕亮度</span>
+                    <span className="ml-2 text-[11px] text-slate-400">拖动时实时预览</span>
+                  </div>
                   <div className="flex items-center gap-3">
                     <input
                       type="range"
-                      min={0}
+                      min={1}
                       max={100}
-                      value={brightness}
-                      onChange={(e) => setBrightness(Number(e.target.value))}
+                      value={hwDisplay.defaultBrightness}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        updateHwDraft((d) => ({ ...d, defaultBrightness: val }));
+                        if (summary.deviceConnected) {
+                          void previewHardwareBrightness(val, true).catch(() => {});
+                        }
+                      }}
                       className="w-48 accent-[#ff5b1c]"
                     />
                     <span className="w-10 text-right font-mono-num text-[12.5px]">
-                      {brightness}%
+                      {hwDisplay.defaultBrightness}%
                     </span>
                   </div>
                 </div>
+
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-800">夜间分时调暗（22:00 – 07:00）</span>
-                  <ToggleSwitch checked={nightDim} onChange={setNightDim} ariaLabel="夜间分时调暗" />
+                  <span className="font-medium text-slate-800">启用夜间分时调暗</span>
+                  <ToggleSwitch
+                    checked={hwDisplay.nightDimEnabled}
+                    onChange={(val) =>
+                      updateHwDraft((d) => ({
+                        ...d,
+                        nightDimEnabled: val,
+                        nightStartHour: val && d.nightStartHour === d.nightEndHour ? 22 : d.nightStartHour,
+                        nightEndHour: val && d.nightStartHour === d.nightEndHour ? 7 : d.nightEndHour,
+                      }))
+                    }
+                    ariaLabel="夜间分时调暗"
+                  />
                 </div>
-                {nightDim && (
-                  <div className="flex items-center justify-between gap-4 pl-2 text-slate-600">
-                    <span>夜间亮度</span>
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="range"
-                        min={5}
-                        max={60}
-                        value={nightBrightness}
-                        onChange={(e) => setNightBrightness(Number(e.target.value))}
-                        className="w-48 accent-[#ff5b1c]"
-                      />
-                      <span className="w-10 text-right font-mono-num text-[12.5px]">
-                        {nightBrightness}%
-                      </span>
+
+                {hwDisplay.nightDimEnabled && (
+                  <div className="flex flex-col gap-2.5 rounded-[10px] bg-black/[0.03] px-3 py-2.5 text-slate-700">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[12.5px]">夜间时段</span>
+                      <div className="flex items-center gap-2 font-mono-num text-[12px]">
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={hwDisplay.nightStartHour}
+                          onChange={(e) =>
+                            updateHwDraft((d) => ({
+                              ...d,
+                              nightStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center outline-none"
+                        />
+                        <span>:00 至</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={23}
+                          value={hwDisplay.nightEndHour}
+                          onChange={(e) =>
+                            updateHwDraft((d) => ({
+                              ...d,
+                              nightEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                            }))
+                          }
+                          className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center outline-none"
+                        />
+                        <span>:00</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-4">
+                      <span className="text-[12.5px]">夜间亮度</span>
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={hwDisplay.nightBrightness}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            updateHwDraft((d) => ({ ...d, nightBrightness: val }));
+                            if (summary.deviceConnected) {
+                              void previewHardwareBrightness(val, true).catch(() => {});
+                            }
+                          }}
+                          className="w-48 accent-[#ff5b1c]"
+                        />
+                        <span className="w-10 text-right font-mono-num text-[12.5px]">
+                          {hwDisplay.nightBrightness}%
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
               </section>
 
+              {/* 界面与显示习惯卡片 */}
               <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                <div className="flex items-center justify-between">
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-800">数字时钟皮肤</span>
+                    <select
+                      value={hwDisplay.skin}
+                      onChange={(e) =>
+                        updateHwDraft((d) => ({ ...d, skin: Number(e.target.value) }))
+                      }
+                      className="mica-btn rounded-[8px] px-2.5 py-1 text-[12px] outline-none"
+                    >
+                      <option value={0}>内置皮肤 0</option>
+                      <option value={1}>内置皮肤 1</option>
+                      <option value={2}>自定义字库 槽 1</option>
+                      <option value={3}>自定义字库 槽 2</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-800">数字切换动画</span>
+                    <select
+                      value={hwDisplay.animation}
+                      onChange={(e) =>
+                        updateHwDraft((d) => ({ ...d, animation: Number(e.target.value) }))
+                      }
+                      className="mica-btn rounded-[8px] px-2.5 py-1 text-[12px] outline-none"
+                    >
+                      <option value={0}>无动画</option>
+                      <option value={1}>上下滚动</option>
+                      <option value={2}>水平擦除</option>
+                      <option value={3}>淡入淡出</option>
+                      <option value={4}>机械翻页</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-black/[0.05] pt-3">
                   <span className="font-medium text-slate-800">屏幕安装方向</span>
                   <div className="flex gap-1 rounded-[8px] bg-black/5 p-1">
-                    {([0, 180] as const).map((deg) => (
+                    {([0, 1] as const).map((ori) => (
                       <button
-                        key={deg}
+                        key={ori}
                         type="button"
-                        onClick={() => setRotation(deg)}
+                        onClick={() => updateHwDraft((d) => ({ ...d, orientation: ori }))}
                         className={`cursor-pointer rounded-[6px] px-3 py-1 text-[12px] font-medium ${
-                          rotation === deg ? 'bg-white text-[#ff5b1c] shadow-xs' : 'text-slate-600'
+                          hwDisplay.orientation === ori
+                            ? 'bg-white text-[#ff5b1c] shadow-xs'
+                            : 'text-slate-600'
                         }`}
                       >
-                        {deg === 0 ? '标准 0°' : '倒置 180°'}
+                        {ori === 0 ? '标准 0°' : '倒置 180°'}
                       </button>
                     ))}
                   </div>
                 </div>
+
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-800">每分钟触发随机表情</span>
-                  <ToggleSwitch checked={minuteFace} onChange={setMinuteFace} ariaLabel="每分钟随机表情" />
+                  <ToggleSwitch
+                    checked={hwDisplay.minuteFaceEnabled}
+                    onChange={(val) => updateHwDraft((d) => ({ ...d, minuteFaceEnabled: val }))}
+                    ariaLabel="每分钟随机表情"
+                  />
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-800">上电开机提示音</span>
-                  <ToggleSwitch checked={bootBeep} onChange={setBootBeep} ariaLabel="开机提示音" />
+                  <ToggleSwitch
+                    checked={hwDisplay.startupBeep}
+                    onChange={(val) => updateHwDraft((d) => ({ ...d, startupBeep: val }))}
+                    ariaLabel="开机提示音"
+                  />
                 </div>
               </section>
             </div>

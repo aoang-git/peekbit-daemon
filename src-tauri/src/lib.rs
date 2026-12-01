@@ -16,7 +16,9 @@ use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilde
 use tracing::info;
 
 use crate::config::DaemonConfig;
-use crate::device::{scan_serial_ports, SerialPortInfo};
+use crate::device::{
+    scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, SerialPortInfo,
+};
 use crate::state::{AppState, DaemonRuntimeSummary};
 use crate::tray::STUDIO_URL;
 
@@ -104,6 +106,39 @@ fn sync_device_time(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_hardware_display_settings(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> HardwareDisplaySettings {
+    state
+        .device
+        .get_hardware_display_settings(refresh.unwrap_or(false))
+}
+
+#[tauri::command]
+fn preview_hardware_brightness(
+    state: State<'_, Arc<AppState>>,
+    percent: u8,
+    enabled: bool,
+) -> Result<(), String> {
+    state
+        .device
+        .preview_brightness(percent, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn apply_hardware_display_settings(
+    state: State<'_, Arc<AppState>>,
+    patch: HardwareDisplayPatch,
+) -> Result<HardwareDisplaySettings, String> {
+    state
+        .device
+        .apply_hardware_display_settings(patch)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_studio_url() -> Result<(), String> {
     open::that(STUDIO_URL).map_err(|e| format!("无法打开浏览器: {e}"))
 }
@@ -151,6 +186,9 @@ pub fn run() {
             connect_serial_port,
             disconnect_device,
             sync_device_time,
+            get_hardware_display_settings,
+            preview_hardware_brightness,
+            apply_hardware_display_settings,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,

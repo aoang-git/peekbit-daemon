@@ -5,16 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, Timelike};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serialport::{SerialPort, SerialPortType};
 use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::config::DaemonConfig;
 use crate::protocol::ufw1::{
-    self, build_hello_payload, build_set_time_payload, cmd, connect_success_beep_payload,
-    decode_response_frame, encode_wire_frame, parse_caps_response, parse_hello_response,
-    DeviceCaps, HelloInfo, ProtocolError, Ufw1Response,
+    self, build_hello_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
+    build_set_device_settings_payload, build_set_face_ext_payload, build_set_time_payload, cmd,
+    connect_success_beep_payload, decode_response_frame, encode_wire_frame,
+    parse_brightness_response, parse_caps_response, parse_device_settings_response,
+    parse_face_ext_response, parse_hello_response, BrightnessData, DeviceCaps, DeviceSettingsData,
+    FaceExtData, HelloInfo, ProtocolError, Ufw1Response,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -128,9 +131,94 @@ pub fn scan_serial_ports() -> Vec<SerialPortInfo> {
     list
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareDisplaySettings {
+    pub synced_from_device: bool,
+    pub default_brightness: u8,
+    pub night_brightness: u8,
+    pub night_start_hour: u8,
+    pub night_end_hour: u8,
+    pub night_dim_enabled: bool,
+    pub skin: u8,
+    pub animation: u8,
+    pub orientation: u8, // 0 = 0°, 1 = 180°
+    pub minute_face_enabled: bool,
+    pub startup_beep: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareDisplayPatch {
+    pub default_brightness: u8,
+    pub night_brightness: u8,
+    pub night_start_hour: u8,
+    pub night_end_hour: u8,
+    pub night_dim_enabled: bool,
+    pub skin: u8,
+    pub animation: u8,
+    pub orientation: u8,
+    pub minute_face_enabled: bool,
+    pub startup_beep: bool,
+}
+
+impl Default for HardwareDisplaySettings {
+    fn default() -> Self {
+        Self {
+            synced_from_device: false,
+            default_brightness: 75,
+            night_brightness: 15,
+            night_start_hour: 22,
+            night_end_hour: 7,
+            night_dim_enabled: true,
+            skin: 0,
+            animation: 0,
+            orientation: 0,
+            minute_face_enabled: true,
+            startup_beep: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HardwareSettingsCache {
+    device_settings: Option<DeviceSettingsData>,
+    brightness: Option<BrightnessData>,
+    face_ext: Option<FaceExtData>,
+}
+
+impl HardwareSettingsCache {
+    fn to_view(&self) -> HardwareDisplaySettings {
+        let mut view = HardwareDisplaySettings::default();
+        let mut any = false;
+        if let Some(ref b) = self.brightness {
+            any = true;
+            view.default_brightness = b.default_brightness;
+            view.night_brightness = b.night_brightness;
+            view.night_start_hour = b.night_start_hour;
+            view.night_end_hour = b.night_end_hour;
+            view.night_dim_enabled = b.night_start_hour != b.night_end_hour;
+        }
+        if let Some(ref d) = self.device_settings {
+            any = true;
+            view.skin = d.skin;
+            view.animation = d.animation;
+            view.orientation = if d.saved_orientation != 0 { 1 } else { 0 };
+            view.minute_face_enabled = d.minute_face_enabled;
+        }
+        if let Some(ref f) = self.face_ext {
+            any = true;
+            view.startup_beep = f.startup_beep;
+        }
+        view.synced_from_device = any;
+        view
+    }
+}
+
 struct DeviceInner {
     port: Option<Box<dyn SerialPort>>,
     snapshot: Option<ConnectedDeviceSnapshot>,
+    hw_cache: Option<HardwareSettingsCache>,
     seq: u16,
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
@@ -142,6 +230,7 @@ impl Default for DeviceInner {
         Self {
             port: None,
             snapshot: None,
+            hw_cache: None,
             seq: 1,
             manual_disconnect_latched: false,
             last_ping: Instant::now(),
@@ -178,8 +267,180 @@ impl DeviceManager {
         }
         guard.port = None;
         guard.snapshot = None;
+        guard.hw_cache = None;
         guard.manual_disconnect_latched = true;
         info!("已手动断开设备连接（自动连接已锁存）");
+    }
+
+    /// 获取当前已回读的硬件显示设置（未连接时返回 syncedFromDevice=false 的默认值）
+    pub fn get_hardware_display_settings(&self, refresh: bool) -> HardwareDisplaySettings {
+        let mut guard = self.inner.lock().unwrap();
+        if refresh && guard.port.is_some() {
+            let is_boot = guard
+                .snapshot
+                .as_ref()
+                .map(|s| s.mode == "boot")
+                .unwrap_or(false);
+            if !is_boot {
+                let mut seq = guard.seq;
+                let cache = {
+                    let port = guard.port.as_mut().unwrap();
+                    read_all_hardware_settings(port.as_mut(), &mut seq)
+                };
+                guard.seq = seq;
+                guard.hw_cache = Some(cache);
+            }
+        }
+        guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::to_view)
+            .unwrap_or_default()
+    }
+
+    /// 拖动亮度滑块时实时预览（不写 Flash）
+    pub fn preview_brightness(&self, percent: u8, enabled: bool) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let payload = build_set_brightness_preview_payload(percent, enabled);
+        let mut seq = guard.seq;
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            exchange_on_port(
+                port.as_mut(),
+                &mut seq,
+                cmd::SET_BRIGHTNESS_PREVIEW,
+                &payload,
+                1000,
+            )
+        };
+        guard.seq = seq;
+        match res {
+            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 将「显示」页配置写入硬件 Flash（保留 Studio 调好的字体/表情配色不被覆盖）
+    pub fn apply_hardware_display_settings(
+        &self,
+        patch: HardwareDisplayPatch,
+    ) -> Result<HardwareDisplaySettings, DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let mut seq = guard.seq;
+        let mut cache = guard.hw_cache.clone().unwrap_or(HardwareSettingsCache {
+            device_settings: None,
+            brightness: None,
+            face_ext: None,
+        });
+
+        // 若尚未回读过，先回读一次以保护 Studio 颜色字段
+        if cache.device_settings.is_none() || cache.brightness.is_none() || cache.face_ext.is_none()
+        {
+            let port = guard.port.as_mut().unwrap();
+            let fresh = read_all_hardware_settings(port.as_mut(), &mut seq);
+            if cache.device_settings.is_none() {
+                cache.device_settings = fresh.device_settings;
+            }
+            if cache.brightness.is_none() {
+                cache.brightness = fresh.brightness;
+            }
+            if cache.face_ext.is_none() {
+                cache.face_ext = fresh.face_ext;
+            }
+        }
+
+        let port = guard.port.as_mut().unwrap();
+
+        // 1. 写入亮度 (0x55 SET_BRIGHTNESS) 并关闭预览
+        let next_brightness = BrightnessData {
+            default_brightness: patch.default_brightness.clamp(1, 100),
+            night_brightness: patch.night_brightness.min(100),
+            night_start_hour: if patch.night_dim_enabled {
+                patch.night_start_hour.min(23)
+            } else {
+                0
+            },
+            night_end_hour: if patch.night_dim_enabled {
+                patch.night_end_hour.min(23)
+            } else {
+                0
+            },
+            active_brightness: patch.default_brightness.clamp(1, 100),
+        };
+        let b_payload = build_set_brightness_payload(&next_brightness);
+        let b_resp = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_BRIGHTNESS, &b_payload, 1500)?;
+        if b_resp.status != 0 {
+            guard.seq = seq;
+            return Err(DeviceError::DeviceStatus(b_resp.status));
+        }
+        let _ = exchange_on_port(
+            port.as_mut(),
+            &mut seq,
+            cmd::SET_BRIGHTNESS_PREVIEW,
+            &build_set_brightness_preview_payload(0, false),
+            800,
+        );
+        cache.brightness = Some(next_brightness);
+
+        // 2. 写入基础设备设置 (0x38 SET_DEVICE_SETTINGS)，保留原主色与触发秒
+        let mut next_dev = cache.device_settings.clone().unwrap_or(DeviceSettingsData {
+            minute_face_enabled: true,
+            minute_trigger_second: 0,
+            color_rgb565: 0xFFFF,
+            skin: 0,
+            animation: 0,
+            saved_orientation: 0,
+            duration_seconds: 5,
+        });
+        next_dev.skin = patch.skin;
+        next_dev.animation = patch.animation;
+        next_dev.saved_orientation = if patch.orientation != 0 { 1 } else { 0 };
+        next_dev.minute_face_enabled = patch.minute_face_enabled;
+        let d_payload = build_set_device_settings_payload(&next_dev);
+        let d_resp = exchange_on_port(
+            port.as_mut(),
+            &mut seq,
+            cmd::SET_DEVICE_SETTINGS,
+            &d_payload,
+            1500,
+        )?;
+        if d_resp.status != 0 {
+            guard.seq = seq;
+            return Err(DeviceError::DeviceStatus(d_resp.status));
+        }
+        cache.device_settings = Some(next_dev);
+
+        // 3. 写入开机提示音 (0x59 SET_FACE_EXT)，保留原表情配色与角标位置
+        if let Some(mut next_face) = cache.face_ext.clone() {
+            if next_face.startup_beep != patch.startup_beep {
+                next_face.startup_beep = patch.startup_beep;
+                let f_payload = build_set_face_ext_payload(&next_face);
+                let f_resp = exchange_on_port(
+                    port.as_mut(),
+                    &mut seq,
+                    cmd::SET_FACE_EXT,
+                    &f_payload,
+                    1500,
+                )?;
+                if f_resp.status != 0 {
+                    guard.seq = seq;
+                    return Err(DeviceError::DeviceStatus(f_resp.status));
+                }
+                cache.face_ext = Some(next_face);
+            }
+        }
+
+        guard.seq = seq;
+        let view = cache.to_view();
+        guard.hw_cache = Some(cache);
+        Ok(view)
     }
 
     /// 手动连接指定串口：连接成功后解除手动断开锁存
@@ -252,6 +513,7 @@ impl DeviceManager {
                         warn!("设备心跳超时或已拔出，自动断开: {:?}", err);
                         guard.port = None;
                         guard.snapshot = None;
+                        guard.hw_cache = None;
                         // 注意：非手动断开不置 manual_disconnect_latched！
                         return true;
                     }
@@ -390,17 +652,49 @@ impl DeviceManager {
             }
         }
 
+        // 5. 应用模式下自动回读硬件持久化显示设置（单命令容错，不影响连接本身）
+        let hw_cache = if !is_boot {
+            Some(read_all_hardware_settings(port.as_mut(), &mut seq))
+        } else {
+            None
+        };
+
         let snapshot = build_snapshot(port_name, &hello, caps, mode);
 
         let mut guard = self.inner.lock().unwrap();
         guard.port = Some(port);
         guard.snapshot = Some(snapshot.clone());
+        guard.hw_cache = hw_cache;
         guard.seq = seq;
         guard.last_ping = Instant::now();
         // 无论是手动连接还是自动连接成功，锁存态此时必为 false
         guard.manual_disconnect_latched = false;
 
         Ok(snapshot)
+    }
+}
+
+fn read_all_hardware_settings(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+) -> HardwareSettingsCache {
+    let device_settings =
+        match exchange_on_port(port, seq, cmd::GET_DEVICE_SETTINGS, &[], 1200) {
+            Ok(resp) if resp.status == 0 => parse_device_settings_response(&resp.data).ok(),
+            _ => None,
+        };
+    let brightness = match exchange_on_port(port, seq, cmd::GET_BRIGHTNESS, &[], 1200) {
+        Ok(resp) if resp.status == 0 => parse_brightness_response(&resp.data).ok(),
+        _ => None,
+    };
+    let face_ext = match exchange_on_port(port, seq, cmd::GET_FACE_EXT, &[], 1200) {
+        Ok(resp) if resp.status == 0 => parse_face_ext_response(&resp.data).ok(),
+        _ => None,
+    };
+    HardwareSettingsCache {
+        device_settings,
+        brightness,
+        face_ext,
     }
 }
 

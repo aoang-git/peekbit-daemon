@@ -4,6 +4,7 @@ import type {
   AgentSourceMode,
   DaemonConfig,
   DaemonRuntimeSummary,
+  HardwareDisplaySettings,
   SerialPortInfo,
 } from '../types/daemon';
 
@@ -139,6 +140,42 @@ export async function disconnectDevice(): Promise<DaemonRuntimeSummary> {
 export async function syncDeviceTime(): Promise<void> {
   if (!isTauri()) return;
   await invoke('sync_device_time');
+}
+
+const defaultHwDisplay: HardwareDisplaySettings = {
+  syncedFromDevice: false,
+  defaultBrightness: 75,
+  nightBrightness: 15,
+  nightStartHour: 22,
+  nightEndHour: 7,
+  nightDimEnabled: true,
+  skin: 0,
+  animation: 0,
+  orientation: 0,
+  minuteFaceEnabled: true,
+  startupBeep: false,
+};
+
+export async function getHardwareDisplaySettings(
+  refresh = false,
+): Promise<HardwareDisplaySettings> {
+  if (!isTauri()) return { ...defaultHwDisplay };
+  return invoke<HardwareDisplaySettings>('get_hardware_display_settings', { refresh });
+}
+
+export async function previewHardwareBrightness(
+  percent: number,
+  enabled = true,
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('preview_hardware_brightness', { percent, enabled });
+}
+
+export async function applyHardwareDisplaySettings(
+  patch: Omit<HardwareDisplaySettings, 'syncedFromDevice'>,
+): Promise<HardwareDisplaySettings> {
+  if (!isTauri()) return { ...patch, syncedFromDevice: true };
+  return invoke<HardwareDisplaySettings>('apply_hardware_display_settings', { patch });
 }
 
 export async function openStudioUrl(): Promise<void> {
