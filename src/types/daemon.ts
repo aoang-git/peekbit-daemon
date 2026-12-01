@@ -1,0 +1,63 @@
+/** 严格对齐 peekbit-spec/schemas/daemon-config.schema.json */
+export interface DaemonConfig {
+  schemaVersion: 1;
+  device: {
+    autoConnect: boolean;
+    autoStart: boolean;
+    autoTimeSync: boolean;
+    preferredUid: string | null;
+  };
+  agentRuntime: {
+    enabled: boolean;
+    runtimeDir: string | null;
+    enabledAgents: string[];
+    standbyFaceIds?: number[];
+    stateRules?: Record<
+      string,
+      {
+        faceIds?: number[];
+        maxDisplaySeconds?: number;
+      }
+    >;
+  };
+  hardwareMetrics: {
+    provider: 'none' | 'librehardwaremonitor-http' | 'aida64-shm' | 'custom-json-http';
+    endpointUrl: string | null;
+    pollIntervalMs: number;
+    fieldMapping?: Record<string, string>;
+  };
+  collectors: {
+    selectedTags?: number[];
+    customAsciiTags?: string[];
+    weatherCity?: string | null;
+    fansSource?: string | null;
+  };
+  alerts: {
+    enabled: boolean;
+    quietStartHour: number;
+    quietEndHour: number;
+    eventPresets?: Record<string, string | null>;
+  };
+  bridge: {
+    port: 17307;
+    allowedOrigins: string[];
+  };
+}
+
+export interface DaemonRuntimeSummary {
+  daemonVersion: string;
+  deviceConnected: boolean;
+  boardName: string;
+  boardResolution: string;
+  portName: string | null;
+  uid: string | null;
+  firmwareLabel: string | null;
+  agentRuntimeConnected: boolean;
+  agentRuntimeEpoch: string | null;
+  activeAgentLabel: string | null;
+  activeAgentState: string | null;
+  activeAgentElapsedSec: number;
+  bridgeListening: boolean;
+  bridgePort: number;
+  pairedClientCount: number;
+}

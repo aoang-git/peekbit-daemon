@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "PeekBit Daemon 设置窗最小权限",
+  "windows": ["settings"],
+  "permissions": ["core:default"]
+}

@@ -1,6 +1,6 @@
 # AGENTS.md — peekbit-daemon
 
-PeekBit `C# / .NET 10` 轻量化常驻后台服务。跨仓契约位于 `../peekbit-spec/`。
+PeekBit `Rust + Tauri v2` 轻量化常驻后台服务。跨仓契约位于 `../peekbit-spec/`。
 
 **本项目暂未正式发布，无老用户，效率/功能易用性的考虑优先于兼容性，注意到的细节可以在任何时候提出修改建议，不需要因为历史包袱而选择补丁方式实现——这个要求只要存在则有效**
 
@@ -22,13 +22,13 @@ PeekBit `C# / .NET 10` 轻量化常驻后台服务。跨仓契约位于 `../peek
 
 ### Never（严禁）
 
-- 引入 Electron、WebView2 或将像素配色/渐变、TTF 字库工坊、32 槽 GIF 工坊、蜂鸣编曲等重型创作器塞入后台。
+- 引入 Electron、在托盘常驻隐藏 WebView2 渲染进程（设置窗关闭后必须销毁 WebView2 实例），或将像素配色/渐变、TTF 字库工坊、32 槽 GIF 工坊、蜂鸣编曲等重型创作器塞入后台。
 - 将 Local Bridge 绑定到 `0.0.0.0` 或对外网网卡暴露。
 - 把用户 Prompt、项目路径或工具输入输出透传发送给设备 MCU，或在本仓包含签名私钥/明文 `.ufw` 支持。
 
 ## 校验命令
 
-- 构建、静态检查与测试：`TBD`（M1 初始化 `.NET 10` 工程后接入 `dotnet test`）。
+- 构建、静态检查与测试：`npm run build` + `cargo test --manifest-path src-tauri/Cargo.toml`。
 
 ## 按需阅读索引（仅在触及对应领域时读取）
 

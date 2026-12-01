@@ -1,6 +1,6 @@
 # peekbit-daemon
 
-面向 PeekBit 全系列硬件（`bar-279`、`mini-169` 等）的 `C# / .NET 10` 轻量化常驻后台与系统托盘伴侣，支持脱离 `peekbit-studio` 独立运行，也可作为本地桥接代理与网页端无缝协同。
+面向 PeekBit 全系列硬件（`bar-279`、`mini-169` 等）的 `Rust + Tauri v2` 轻量化常驻后台与系统托盘伴侣，支持脱离 `peekbit-studio` 独立运行，也可作为本地桥接代理与网页端无缝协同。
 
 ## 核心职责
 

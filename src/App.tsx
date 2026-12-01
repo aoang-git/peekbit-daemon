@@ -1,0 +1,678 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  Bell,
+  Bot,
+  Clock,
+  ExternalLink,
+  Minus,
+  Monitor,
+  Settings,
+  SlidersHorizontal,
+  Square,
+  Upload,
+  X,
+} from 'lucide-react';
+import { ToggleSwitch } from './components/ToggleSwitch';
+import {
+  getDaemonConfig,
+  getRuntimeSummary,
+  openStudioUrl,
+  saveDaemonConfig,
+  windowCloseDestroy,
+  windowMinimize,
+  windowToggleMaximize,
+} from './services/daemonApi';
+import type { DaemonConfig, DaemonRuntimeSummary } from './types/daemon';
+
+type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'maintenance';
+
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
+  { id: 'device', label: '设备', icon: Monitor },
+  { id: 'agent', label: 'Agent', icon: Bot },
+  { id: 'monitor', label: '监控与标签', icon: Activity },
+  { id: 'display', label: '显示', icon: SlidersHorizontal },
+  { id: 'alerts', label: '提醒', icon: Bell },
+  { id: 'maintenance', label: '维护', icon: Settings },
+];
+
+const BUILTIN_AGENTS = [
+  { id: 'codex', name: 'Codex', dot: '#ff5b1c' },
+  { id: 'claude', name: 'Claude', dot: '#d97706' },
+  { id: 'cursor', name: 'Cursor', dot: '#2563eb' },
+  { id: 'opencode', name: 'OpenCode', dot: '#10b981' },
+  { id: 'deepseek', name: 'DeepSeek', dot: '#4f46e5' },
+  { id: 'pi', name: 'Pi', dot: '#ec4899' },
+];
+
+function formatClock(date: Date): string {
+  const pad = (v: number) => String(v).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('device');
+  const [config, setConfig] = useState<DaemonConfig | null>(null);
+  const [summary, setSummary] = useState<DaemonRuntimeSummary | null>(null);
+  const [nowText, setNowText] = useState(() => formatClock(new Date()));
+  const [saveHint, setSaveHint] = useState<string>('');
+
+  // 本地硬件快捷控制示例状态（后续 M2 接入实时 0x32/0x36 读取）
+  const [brightness, setBrightness] = useState(75);
+  const [nightDim, setNightDim] = useState(true);
+  const [nightBrightness, setNightBrightness] = useState(15);
+  const [rotation, setRotation] = useState<0 | 180>(0);
+  const [minuteFace, setMinuteFace] = useState(true);
+  const [bootBeep, setBootBeep] = useState(false);
+
+  useEffect(() => {
+    void Promise.all([getDaemonConfig(), getRuntimeSummary()]).then(([cfg, sum]) => {
+      setConfig(cfg);
+      setSummary(sum);
+    });
+    const clockTimer = window.setInterval(() => setNowText(formatClock(new Date())), 1000);
+    const pollTimer = window.setInterval(() => {
+      void getRuntimeSummary().then(setSummary);
+    }, 3000);
+    return () => {
+      window.clearInterval(clockTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, []);
+
+  const persistConfig = (updater: (prev: DaemonConfig) => DaemonConfig) => {
+    if (!config) return;
+    const next = updater(config);
+    setConfig(next);
+    void saveDaemonConfig(next)
+      .then((saved) => {
+        setConfig(saved);
+        setSaveHint('已保存');
+        window.setTimeout(() => setSaveHint(''), 1500);
+      })
+      .catch(() => setSaveHint('保存失败'));
+  };
+
+  const tabMeta = useMemo(() => {
+    switch (activeTab) {
+      case 'device':
+        return { title: '设备', desc: '管理硬件连接、固件信息及基础守护设置。' };
+      case 'agent':
+        return { title: 'Agent', desc: '接入 Agent_Status_Runtime，控制多会话裁决与来源开关。' };
+      case 'monitor':
+        return { title: '监控与标签', desc: '配置外部 PC 性能数据源及副屏底部轮播标签。' };
+      case 'display':
+        return { title: '显示', desc: '调整屏幕亮度、夜间分时调暗、时钟皮肤与方向。' };
+      case 'alerts':
+        return { title: '提醒', desc: '配置蜂鸣器状态跳变联动音效与夜间静音时段。' };
+      case 'maintenance':
+        return { title: '维护', desc: '管理本地桥接配对、离线 .ufs2 固件刷入与救砖。' };
+    }
+  }, [activeTab]);
+
+  if (!config || !summary) {
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-slate-500">
+        正在加载 PeekBit Daemon...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full overflow-hidden text-[13px] text-[#181a1f]">
+      {/* 左侧导航栏（对齐 Win11 Mica 视觉稿） */}
+      <aside className="mica-sidebar flex w-[200px] shrink-0 flex-col px-3 pb-4 pt-3">
+        <div
+          data-tauri-drag-region
+          className="mb-4 flex items-center gap-2.5 px-2.5 py-1.5"
+        >
+          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#ff5b1c] to-[#3b82f6] text-[10px] font-bold text-white shadow-xs">
+            PB
+          </span>
+          <span className="text-[14px] font-semibold tracking-tight text-slate-900">
+            PeekBit Daemon
+          </span>
+        </div>
+
+        <nav className="flex flex-1 flex-col gap-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`relative flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
+                  active
+                    ? 'mica-nav-active font-semibold text-slate-900'
+                    : 'font-medium text-slate-700 hover:bg-white/40'
+                }`}
+              >
+                {active && (
+                  <span className="absolute left-1 top-2.5 bottom-2.5 w-[3px] rounded-full bg-[#ff5b1c]" />
+                )}
+                <Icon className={`h-[17px] w-[17px] ${active ? 'text-slate-900' : 'text-slate-600'}`} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="px-2.5 pt-2 text-[11px] text-slate-500 font-mono-num">
+          v{summary.daemonVersion} {saveHint ? `· ${saveHint}` : ''}
+        </div>
+      </aside>
+
+      {/* 右侧主区：融合标题栏 + 内容流 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* 顶部融合拖拽标题栏 */}
+        <header
+          data-tauri-drag-region
+          className="flex h-10 shrink-0 items-center justify-end px-2"
+        >
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => void windowMinimize()}
+              title="最小化"
+              className="flex h-8 w-10 cursor-pointer items-center justify-center rounded-md text-slate-600 hover:bg-black/5"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void windowToggleMaximize()}
+              title="最大化 / 还原"
+              className="flex h-8 w-10 cursor-pointer items-center justify-center rounded-md text-slate-600 hover:bg-black/5"
+            >
+              <Square className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void windowCloseDestroy()}
+              title="关闭窗口并继续在托盘运行"
+              className="flex h-8 w-10 cursor-pointer items-center justify-center rounded-md text-slate-600 hover:bg-red-500 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* 主内容滚动区 */}
+        <main className="mica-scroll flex-1 overflow-y-auto px-7 pb-6 pt-1">
+          <div className="mb-4">
+            <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
+              {tabMeta.title}
+            </h1>
+            <p className="mt-0.5 text-[12.5px] text-slate-600">{tabMeta.desc}</p>
+          </div>
+
+          {activeTab === 'device' && (
+            <div className="flex flex-col gap-3.5">
+              {/* 设备状态大卡片 */}
+              <section className="mica-card flex items-center gap-6 rounded-[14px] p-5">
+                <div className="flex flex-col items-center gap-2">
+                  <div className="flex h-[84px] w-[224px] items-center justify-center rounded-[14px] border-[3px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] shadow-md">
+                    <span className="font-mono-num text-[34px] font-semibold tracking-wider text-[#62c8ff]">
+                      {nowText}
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-[11.5px] text-slate-500">
+                    {summary.boardResolution}
+                  </span>
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <h2 className="text-[18px] font-bold text-slate-900">{summary.boardName}</h2>
+                  <div className="flex items-center gap-2 text-[13px]">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        summary.deviceConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
+                      }`}
+                    />
+                    <span className="font-medium text-slate-800">
+                      {summary.deviceConnected
+                        ? `已连接 · ${summary.portName ?? 'USB'}`
+                        : '等待设备插入'}
+                    </span>
+                  </div>
+                  <p className="font-mono-num text-[12px] text-slate-500">
+                    UID: {summary.uid ?? '未识别'} · 固件 {summary.firmwareLabel ?? '—'}
+                  </p>
+                  <div className="mt-2 flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium text-slate-800"
+                    >
+                      <Clock className="h-3.5 w-3.5 text-slate-600" />
+                      立即校时
+                    </button>
+                    <button
+                      type="button"
+                      className="mica-btn-danger cursor-pointer rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium"
+                    >
+                      {summary.deviceConnected ? '断开连接' : '扫描串口'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* 双列：运行状态摘要 + 基础守护 */}
+              <div className="grid grid-cols-12 gap-3.5">
+                <section className="mica-card col-span-5 flex flex-col gap-2.5 rounded-[14px] p-4">
+                  <h3 className="text-[14px] font-semibold text-slate-900">运行状态摘要</h3>
+                  <div className="flex items-center gap-2 text-[12.5px]">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        summary.agentRuntimeConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
+                      }`}
+                    />
+                    <span className="font-medium text-slate-800">
+                      Agent 监测：{summary.agentRuntimeConnected ? '运行中' : '未检测到服务'}
+                    </span>
+                  </div>
+                  <div className="mica-pill inline-flex w-fit items-center rounded-md px-2.5 py-1 text-[12px] text-slate-700 font-mono-num">
+                    {summary.activeAgentLabel
+                      ? `当前 ${summary.activeAgentLabel} ${summary.activeAgentState ?? ''} ${summary.activeAgentElapsedSec}s`
+                      : '当前无活跃 Agent 会话'}
+                  </div>
+                  <div className="mt-1 text-[12.5px] text-slate-700 font-mono-num">
+                    本地桥接：127.0.0.1:{summary.bridgePort}
+                  </div>
+                  <div className="mica-pill inline-flex w-fit items-center rounded-md px-2.5 py-1 text-[12px] text-slate-700">
+                    已配对 {summary.pairedClientCount} 个网页
+                  </div>
+                </section>
+
+                <section className="mica-card col-span-7 flex flex-col gap-3 rounded-[14px] p-4">
+                  <h3 className="text-[14px] font-semibold text-slate-900">基础守护</h3>
+                  <div className="grid grid-cols-12 gap-4">
+                    <div className="col-span-7 flex flex-col gap-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] text-slate-800">开机自动启动</span>
+                        <ToggleSwitch
+                          checked={config.device.autoStart}
+                          ariaLabel="开机自动启动"
+                          onChange={(val) =>
+                            persistConfig((c) => ({ ...c, device: { ...c.device, autoStart: val } }))
+                          }
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] text-slate-800">插入设备自动连接</span>
+                        <ToggleSwitch
+                          checked={config.device.autoConnect}
+                          ariaLabel="插入设备自动连接"
+                          onChange={(val) =>
+                            persistConfig((c) => ({
+                              ...c,
+                              device: { ...c.device, autoConnect: val },
+                            }))
+                          }
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] text-slate-800">连接后自动同步时间</span>
+                        <ToggleSwitch
+                          checked={config.device.autoTimeSync}
+                          ariaLabel="连接后自动同步时间"
+                          onChange={(val) =>
+                            persistConfig((c) => ({
+                              ...c,
+                              device: { ...c.device, autoTimeSync: val },
+                            }))
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="col-span-5 flex flex-col gap-1.5">
+                      <label className="text-[12.5px] font-medium text-slate-700">优先绑定设备</label>
+                      <select
+                        value={config.device.preferredUid ?? ''}
+                        onChange={(e) =>
+                          persistConfig((c) => ({
+                            ...c,
+                            device: { ...c.device, preferredUid: e.target.value || null },
+                          }))
+                        }
+                        className="mica-btn rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-800 outline-none font-mono-num"
+                      >
+                        <option value="">自动识别设备</option>
+                        {summary.uid && (
+                          <option value={summary.uid}>
+                            {summary.portName ?? 'USB'} ({summary.uid})
+                          </option>
+                        )}
+                      </select>
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              {/* 底部 Studio 引导条 */}
+              <section className="mica-card flex items-center justify-between rounded-[14px] px-4 py-3">
+                <span className="text-[12.5px] text-slate-700">
+                  <strong className="font-semibold text-slate-900">高级定制：</strong>
+                  可前往网页版定制字库、GIF 表情与主题配色。
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void openStudioUrl()}
+                  className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-3.5 py-1.5 text-[12.5px] font-medium text-slate-900"
+                >
+                  打开 PeekBit Studio
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'agent' && (
+            <div className="flex flex-col gap-3.5">
+              <section className="mica-card flex items-center justify-between rounded-[14px] p-4">
+                <div>
+                  <div className="flex items-center gap-2 text-[14px] font-semibold">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        summary.agentRuntimeConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
+                      }`}
+                    />
+                    Agent_Status_Runtime {summary.agentRuntimeConnected ? '已连接' : '未连接'}
+                  </div>
+                  <p className="mt-1 font-mono-num text-[11.5px] text-slate-500">
+                    %APPDATA%\AgentStatusRuntime\private\connection.json
+                    {summary.agentRuntimeEpoch ? ` · Epoch ${summary.agentRuntimeEpoch}` : ''}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <ToggleSwitch
+                    checked={config.agentRuntime.enabled}
+                    ariaLabel="启用 Agent 联动"
+                    onChange={(val) =>
+                      persistConfig((c) => ({
+                        ...c,
+                        agentRuntime: { ...c.agentRuntime, enabled: val },
+                      }))
+                    }
+                  />
+                </div>
+              </section>
+
+              <section className="mica-card rounded-[14px] p-4">
+                <h3 className="mb-3 text-[14px] font-semibold text-slate-900">监测来源开关</h3>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {BUILTIN_AGENTS.map((agent) => {
+                    const enabled = config.agentRuntime.enabledAgents.includes(agent.id);
+                    return (
+                      <div
+                        key={agent.id}
+                        className="mica-pill flex items-center justify-between rounded-[10px] px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: agent.dot }}
+                          />
+                          <span className="font-medium text-slate-800">{agent.name}</span>
+                        </div>
+                        <ToggleSwitch
+                          checked={enabled}
+                          ariaLabel={`启用 ${agent.name}`}
+                          onChange={(val) =>
+                            persistConfig((c) => {
+                              const set = new Set(c.agentRuntime.enabledAgents);
+                              if (val) set.add(agent.id);
+                              else set.delete(agent.id);
+                              return {
+                                ...c,
+                                agentRuntime: { ...c.agentRuntime, enabledAgents: Array.from(set) },
+                              };
+                            })
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'monitor' && (
+            <div className="flex flex-col gap-3.5">
+              <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                <h3 className="text-[14px] font-semibold text-slate-900">外部 PC 硬件监控源</h3>
+                <div className="grid grid-cols-4 gap-1.5 rounded-[10px] bg-black/5 p-1">
+                  {(
+                    [
+                      ['none', '关闭'],
+                      ['librehardwaremonitor-http', 'LibreHardwareMonitor'],
+                      ['aida64-shm', 'AIDA64 共享内存'],
+                      ['custom-json-http', '自定义 JSON'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() =>
+                        persistConfig((c) => ({
+                          ...c,
+                          hardwareMetrics: { ...c.hardwareMetrics, provider: val },
+                        }))
+                      }
+                      className={`cursor-pointer rounded-[8px] px-2 py-1.5 text-[12px] font-medium transition ${
+                        config.hardwareMetrics.provider === val
+                          ? 'bg-white text-[#ff5b1c] shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {config.hardwareMetrics.provider !== 'none' &&
+                  config.hardwareMetrics.provider !== 'aida64-shm' && (
+                    <input
+                      type="text"
+                      value={config.hardwareMetrics.endpointUrl ?? ''}
+                      onChange={(e) =>
+                        persistConfig((c) => ({
+                          ...c,
+                          hardwareMetrics: {
+                            ...c.hardwareMetrics,
+                            endpointUrl: e.target.value || null,
+                          },
+                        }))
+                      }
+                      placeholder="http://127.0.0.1:8085/data.json"
+                      className="mica-btn rounded-[8px] px-3 py-1.5 font-mono-num text-[12.5px] outline-none"
+                    />
+                  )}
+              </section>
+
+              <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+                <h3 className="text-[14px] font-semibold text-slate-900">天气与自定义标签</h3>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-slate-700">天气城市</span>
+                  <input
+                    type="text"
+                    value={config.collectors.weatherCity ?? ''}
+                    onChange={(e) =>
+                      persistConfig((c) => ({
+                        ...c,
+                        collectors: { ...c.collectors, weatherCity: e.target.value || null },
+                      }))
+                    }
+                    placeholder="如：上海"
+                    className="mica-btn w-48 rounded-[8px] px-2.5 py-1 text-[12.5px] outline-none"
+                  />
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'display' && (
+            <div className="flex flex-col gap-3.5">
+              <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="font-medium text-slate-800">日常屏幕亮度</span>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={brightness}
+                      onChange={(e) => setBrightness(Number(e.target.value))}
+                      className="w-48 accent-[#ff5b1c]"
+                    />
+                    <span className="w-10 text-right font-mono-num text-[12.5px]">
+                      {brightness}%
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-800">夜间分时调暗（22:00 – 07:00）</span>
+                  <ToggleSwitch checked={nightDim} onChange={setNightDim} ariaLabel="夜间分时调暗" />
+                </div>
+                {nightDim && (
+                  <div className="flex items-center justify-between gap-4 pl-2 text-slate-600">
+                    <span>夜间亮度</span>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="range"
+                        min={5}
+                        max={60}
+                        value={nightBrightness}
+                        onChange={(e) => setNightBrightness(Number(e.target.value))}
+                        className="w-48 accent-[#ff5b1c]"
+                      />
+                      <span className="w-10 text-right font-mono-num text-[12.5px]">
+                        {nightBrightness}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-800">屏幕安装方向</span>
+                  <div className="flex gap-1 rounded-[8px] bg-black/5 p-1">
+                    {([0, 180] as const).map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => setRotation(deg)}
+                        className={`cursor-pointer rounded-[6px] px-3 py-1 text-[12px] font-medium ${
+                          rotation === deg ? 'bg-white text-[#ff5b1c] shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        {deg === 0 ? '标准 0°' : '倒置 180°'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-800">每分钟触发随机表情</span>
+                  <ToggleSwitch checked={minuteFace} onChange={setMinuteFace} ariaLabel="每分钟随机表情" />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-slate-800">上电开机提示音</span>
+                  <ToggleSwitch checked={bootBeep} onChange={setBootBeep} ariaLabel="开机提示音" />
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'alerts' && (
+            <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="font-semibold text-slate-900">启用蜂鸣器事件提醒</div>
+                  <p className="text-[12px] text-slate-500">
+                    在 Agent 等待确认、完成或失败时触发设备蜂鸣器
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={config.alerts.enabled}
+                  ariaLabel="启用蜂鸣器事件提醒"
+                  onChange={(val) =>
+                    persistConfig((c) => ({ ...c, alerts: { ...c.alerts, enabled: val } }))
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between border-t border-black/5 pt-3">
+                <span className="text-slate-800">夜间静音时段</span>
+                <div className="flex items-center gap-2 font-mono-num text-[12.5px]">
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={config.alerts.quietStartHour}
+                    onChange={(e) =>
+                      persistConfig((c) => ({
+                        ...c,
+                        alerts: {
+                          ...c.alerts,
+                          quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                        },
+                      }))
+                    }
+                    className="mica-btn w-16 rounded-[8px] px-2 py-1 text-center outline-none"
+                  />
+                  <span>:00 至</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={config.alerts.quietEndHour}
+                    onChange={(e) =>
+                      persistConfig((c) => ({
+                        ...c,
+                        alerts: {
+                          ...c.alerts,
+                          quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                        },
+                      }))
+                    }
+                    className="mica-btn w-16 rounded-[8px] px-2 py-1 text-center outline-none"
+                  />
+                  <span>:00</span>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'maintenance' && (
+            <div className="flex flex-col gap-3.5">
+              <section className="mica-card flex items-center justify-between rounded-[14px] p-4">
+                <div>
+                  <div className="font-semibold text-slate-900">本地桥接服务</div>
+                  <p className="mt-0.5 font-mono-num text-[12px] text-slate-500">
+                    http://127.0.0.1:{summary.bridgePort} · 已配对 {summary.pairedClientCount} 个网页
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="mica-btn-danger cursor-pointer rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
+                >
+                  撤销全部配对
+                </button>
+              </section>
+
+              <section className="mica-card flex flex-col items-center justify-center gap-2 rounded-[14px] border-dashed border-[#ff5b1c]/40 p-6 text-center">
+                <Upload className="h-6 w-6 text-[#ff5b1c]" />
+                <div className="font-medium text-slate-800">本地 .ufs2 固件刷入 / 救砖恢复</div>
+                <p className="text-[12px] text-slate-500">
+                  M1 后续接入 UFW1/UFS2 烧录管线后，可在此直接拖入签名 .ufs2 固件包
+                </p>
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,25 @@
+[package]
+name = "peekbit-daemon"
+version = "0.1.0"
+description = "PeekBit 轻量化常驻后台与系统托盘伴侣"
+authors = ["PeekBit"]
+edition = "2021"
+
+[lib]
+name = "peekbit_daemon_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+directories = "6"
+open = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+window-vibrancy = "0.6"
