@@ -124,7 +124,23 @@ pub struct HardwareMetricsConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct OnlineTagItem {
+    pub id: String,
+    pub kind: String, // date | week | lunar | ip | net | sys_load | weather | bilibili | github | custom
+    pub enabled: bool,
+    pub bg_color: String,
+    pub fg_color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct CollectorsConfig {
+    #[serde(default = "default_true")]
+    pub online_tags_enabled: bool,
+    #[serde(default = "default_online_tags")]
+    pub online_tags: Vec<OnlineTagItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_tags: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +149,43 @@ pub struct CollectorsConfig {
     pub weather_city: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fans_source: Option<String>,
+}
+
+pub fn default_online_tags() -> Vec<OnlineTagItem> {
+    vec![
+        OnlineTagItem {
+            id: "tag-date".into(),
+            kind: "date".into(),
+            enabled: true,
+            bg_color: "#E73831".into(),
+            fg_color: "#FFFFFF".into(),
+            param: None,
+        },
+        OnlineTagItem {
+            id: "tag-ip".into(),
+            kind: "ip".into(),
+            enabled: true,
+            bg_color: "#2B4C59".into(),
+            fg_color: "#E0F2FE".into(),
+            param: None,
+        },
+        OnlineTagItem {
+            id: "tag-net".into(),
+            kind: "net".into(),
+            enabled: true,
+            bg_color: "#1E3A5F".into(),
+            fg_color: "#BAE6FD".into(),
+            param: None,
+        },
+        OnlineTagItem {
+            id: "tag-sys".into(),
+            kind: "sys_load".into(),
+            enabled: true,
+            bg_color: "#7C2D12".into(),
+            fg_color: "#FFEDD5".into(),
+            param: None,
+        },
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -307,7 +360,9 @@ impl Default for DaemonConfig {
                 field_mapping: None,
             },
             collectors: CollectorsConfig {
-                selected_tags: Some(vec![1, 2, 3, 4]),
+                online_tags_enabled: true,
+                online_tags: default_online_tags(),
+                selected_tags: Some(vec![1, 7, 8, 6]),
                 custom_ascii_tags: Some(vec![]),
                 weather_city: None,
                 fans_source: None,
@@ -429,6 +484,37 @@ impl DaemonConfig {
             return Err(ConfigError::Validation(
                 "pollIntervalMs 必须在 500..=60000 毫秒之间".into(),
             ));
+        }
+        if self.collectors.online_tags.len() > 5 {
+            return Err(ConfigError::Validation(
+                "在线标签数量最多为 5 个".into(),
+            ));
+        }
+        for item in &self.collectors.online_tags {
+            if !matches!(
+                item.kind.as_str(),
+                "date"
+                    | "week"
+                    | "lunar"
+                    | "ip"
+                    | "net"
+                    | "sys_load"
+                    | "weather"
+                    | "bilibili"
+                    | "github"
+                    | "custom"
+            ) {
+                return Err(ConfigError::Validation(format!(
+                    "无效的在线标签类型: {}",
+                    item.kind
+                )));
+            }
+            if !is_hex_color(&item.bg_color) || !is_hex_color(&item.fg_color) {
+                return Err(ConfigError::Validation(format!(
+                    "在线标签 [{}] 颜色格式无效",
+                    item.id
+                )));
+            }
         }
         if self.alerts.quiet_start_hour > 23 || self.alerts.quiet_end_hour > 23 {
             return Err(ConfigError::Validation(

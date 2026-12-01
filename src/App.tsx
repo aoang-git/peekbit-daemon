@@ -12,12 +12,14 @@ import {
   Settings,
   SlidersHorizontal,
   Square,
+  Tag,
   Unlink,
   Upload,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
+import { OnlineTagsPanel } from './features/OnlineTagsPanel';
 import {
   applyHardwareDisplaySettings,
   connectSerialPort,
@@ -47,7 +49,7 @@ type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'maintenan
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'device', label: '设备', icon: Monitor },
   { id: 'agent', label: 'Agent', icon: Bot },
-  { id: 'monitor', label: '监控与标签', icon: Activity },
+  { id: 'monitor', label: '标签', icon: Tag },
   { id: 'display', label: '显示', icon: SlidersHorizontal },
   { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'maintenance', label: '维护', icon: Settings },
@@ -247,7 +249,7 @@ export default function App() {
       return true;
     }).map((item) =>
       item.id === 'monitor' && caps?.supportsHwMonitorStream && !caps.supportsOnlineTags
-        ? { ...item, label: '性能监控' }
+        ? { ...item, label: '性能监控', icon: Activity }
         : item,
     );
   }, [summary?.capabilities]);
@@ -267,8 +269,8 @@ export default function App() {
         return { title: 'Agent', desc: '接入 Agent_Status_Runtime，控制多会话裁决与来源开关。' };
       case 'monitor':
         return isHwMonitor
-          ? { title: '性能监控', desc: '高频 PC 硬件监视器固件数据源与刷新率配置（预留）。' }
-          : { title: '监控与标签', desc: '配置外部 PC 性能数据源及连接后在线接管的底部轮播标签。' };
+          ? { title: '性能监控', desc: '配置外部 PC 硬件监控数据源（仅性能监视器固件启用）。' }
+          : { title: '标签', desc: '管理连接后在线接管的底部轮播标签、排序与配色（最多 5 个）。' };
       case 'display':
         return { title: '显示', desc: '调整屏幕亮度、夜间分时调暗、时钟皮肤与方向。' };
       case 'alerts':
@@ -690,91 +692,77 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'monitor' && (
-            <div className="flex flex-col gap-3.5">
-              <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                <h3 className="text-[14px] font-semibold text-slate-900">外部 PC 硬件监控源</h3>
-                <div className="grid grid-cols-4 gap-1.5 rounded-[10px] bg-black/5 p-1">
-                  {(
-                    [
-                      ['none', '关闭'],
-                      ['librehardwaremonitor-http', 'LibreHardwareMonitor'],
-                      ['aida64-shm', 'AIDA64 共享内存'],
-                      ['custom-json-http', '自定义 JSON'],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() =>
-                        persistConfig((c) => ({
-                          ...c,
-                          hardwareMetrics: { ...c.hardwareMetrics, provider: val },
-                        }))
-                      }
-                      className={`cursor-pointer rounded-[8px] px-2 py-1.5 text-[12px] font-medium transition ${
-                        config.hardwareMetrics.provider === val
-                          ? 'bg-white text-[#ff5b1c] shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {config.hardwareMetrics.provider !== 'none' &&
-                  config.hardwareMetrics.provider !== 'aida64-shm' && (
-                    <input
-                      type="text"
-                      value={config.hardwareMetrics.endpointUrl ?? ''}
-                      onChange={(e) =>
-                        persistConfig((c) => ({
-                          ...c,
-                          hardwareMetrics: {
-                            ...c.hardwareMetrics,
-                            endpointUrl: e.target.value || null,
-                          },
-                        }))
-                      }
-                      placeholder="http://127.0.0.1:8085/data.json"
-                      className="mica-btn rounded-[8px] px-3 py-1.5 font-mono-num text-[12.5px] outline-none"
-                    />
-                  )}
-              </section>
-
-              {summary.capabilities.supportsOnlineTags ? (
-                <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+          {activeTab === 'monitor' &&
+            (summary.capabilities.supportsOnlineTags ? (
+              <OnlineTagsPanel
+                config={config}
+                summary={summary}
+                onUpdateConfig={persistConfig}
+              />
+            ) : (
+              <div className="flex flex-col gap-3.5">
+                <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
                   <h3 className="text-[14px] font-semibold text-slate-900">
-                    在线接管底部标签（天气与自定义）
+                    外部 PC 硬件监控数据源
                   </h3>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-slate-700">天气城市</span>
-                    <input
-                      type="text"
-                      value={config.collectors.weatherCity ?? ''}
-                      onChange={(e) =>
-                        persistConfig((c) => ({
-                          ...c,
-                          collectors: { ...c.collectors, weatherCity: e.target.value || null },
-                        }))
-                      }
-                      placeholder="如：上海"
-                      className="mica-btn w-48 rounded-[8px] px-2.5 py-1 text-[12.5px] outline-none"
-                    />
+                  <div className="grid grid-cols-4 gap-1.5 rounded-[10px] bg-black/5 p-1">
+                    {(
+                      [
+                        ['none', '关闭'],
+                        ['librehardwaremonitor-http', 'LibreHardwareMonitor'],
+                        ['aida64-shm', 'AIDA64 共享内存'],
+                        ['custom-json-http', '自定义 JSON'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() =>
+                          persistConfig((c) => ({
+                            ...c,
+                            hardwareMetrics: { ...c.hardwareMetrics, provider: val },
+                          }))
+                        }
+                        className={`cursor-pointer rounded-[8px] px-2 py-1.5 text-[12px] font-medium transition ${
+                          config.hardwareMetrics.provider === val
+                            ? 'bg-white text-[#ff5b1c] shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
+                  {config.hardwareMetrics.provider !== 'none' &&
+                    config.hardwareMetrics.provider !== 'aida64-shm' && (
+                      <input
+                        type="text"
+                        value={config.hardwareMetrics.endpointUrl ?? ''}
+                        onChange={(e) =>
+                          persistConfig((c) => ({
+                            ...c,
+                            hardwareMetrics: {
+                              ...c.hardwareMetrics,
+                              endpointUrl: e.target.value || null,
+                            },
+                          }))
+                        }
+                        placeholder="http://127.0.0.1:8085/data.json"
+                        className="mica-btn rounded-[8px] px-3 py-1.5 font-mono-num text-[12.5px] outline-none"
+                      />
+                    )}
                 </section>
-              ) : (
+
                 <section className="mica-card flex flex-col gap-1.5 rounded-[14px] p-4">
                   <h3 className="text-[14px] font-semibold text-slate-900">
                     高频性能监视器推送（预留）
                   </h3>
                   <p className="text-[12.5px] text-slate-500">
-                    当前处于「性能监视器固件」模式：已自动隐藏 Agent 与底部标签模块，仅保留高频硬件数据源采集与推送通道。
+                    当前处于「性能监视器固件」模式：外部 PC 监控源仅在此固件下启用，后续将通过 0x80 HWMON_PUSH 高频下发硬件遥测。
                   </p>
                 </section>
-              )}
-            </div>
-          )}
+              </div>
+            ))}
 
           {activeTab === 'display' && (
             <div className="flex flex-col gap-3.5">

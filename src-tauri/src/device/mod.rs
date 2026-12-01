@@ -13,11 +13,12 @@ use tracing::{info, warn};
 use crate::config::DaemonConfig;
 use crate::protocol::ufw1::{
     self, build_hello_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
-    build_set_device_settings_payload, build_set_face_ext_payload, build_set_time_payload, cmd,
-    connect_success_beep_payload, decode_response_frame, encode_wire_frame,
-    parse_brightness_response, parse_caps_response, parse_device_settings_response,
-    parse_face_ext_response, parse_hello_response, BrightnessData, DeviceCaps, DeviceSettingsData,
-    FaceExtData, HelloInfo, ProtocolError, Ufw1Response,
+    build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
+    build_set_styled_tag_payload, build_set_tag_color_profile_payload, build_set_tag_payload,
+    build_set_time_payload, cmd, connect_success_beep_payload, decode_response_frame,
+    encode_wire_frame, hex_to_rgb565, parse_brightness_response, parse_caps_response,
+    parse_device_settings_response, parse_face_ext_response, parse_hello_response, BrightnessData,
+    DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo, ProtocolError, Ufw1Response,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -268,6 +269,9 @@ struct DeviceInner {
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
     last_ping: Instant,
+    /// 记录上次在线接管推过的动态 tag_id 与配色表（避免重复写 Flash）
+    last_pushed_dynamic_ids: Vec<u8>,
+    last_tag_color_entries: Option<[(u8, u16, u16); 8]>,
 }
 
 impl Default for DeviceInner {
@@ -279,6 +283,8 @@ impl Default for DeviceInner {
             seq: 1,
             manual_disconnect_latched: false,
             last_ping: Instant::now(),
+            last_pushed_dynamic_ids: Vec::new(),
+            last_tag_color_entries: None,
         }
     }
 }
@@ -313,8 +319,110 @@ impl DeviceManager {
         guard.port = None;
         guard.snapshot = None;
         guard.hw_cache = None;
+        guard.last_pushed_dynamic_ids.clear();
+        guard.last_tag_color_entries = None;
         guard.manual_disconnect_latched = true;
         info!("已手动断开设备连接（自动连接已锁存）");
+    }
+
+    /// 在线接管底部标签推送（0x53 配色 + 0x32 顺序 + 0x33 动态文本 TTL=30s）；关闭接管时自动清除动态标签
+    pub fn push_online_tags(
+        &self,
+        assignments: &[(u8, Option<String>, String, String)],
+        active: bool,
+    ) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Ok(());
+        }
+        let is_boot = guard
+            .snapshot
+            .as_ref()
+            .map(|s| s.mode == "boot")
+            .unwrap_or(true);
+        if is_boot {
+            return Ok(());
+        }
+
+        let skin = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        let mut seq = guard.seq;
+        let prev_dynamic = guard.last_pushed_dynamic_ids.clone();
+        let prev_colors = guard.last_tag_color_entries;
+
+        let port = guard.port.as_mut().unwrap();
+
+        if !active {
+            // 关闭在线接管：立即向之前推过的动态 tag_id 发 ttl=0 清除，硬件回落显示离线 Flash 标签
+            for id in prev_dynamic {
+                let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            }
+            guard.seq = seq;
+            guard.last_pushed_dynamic_ids.clear();
+            return Ok(());
+        }
+
+        // 1. 若原生日期/星期/农历 (1..=3) 配色有变化，下发 0x53 SET_TAG_COLOR_PROFILE
+        let mut color_entries: [(u8, u16, u16); 8] = [(0, 0, 0); 8];
+        let mut has_native_color = false;
+        for (tag_id, _, bg_hex, fg_hex) in assignments {
+            if (1..=3).contains(tag_id) {
+                let idx = (*tag_id - 1) as usize;
+                color_entries[idx] = (1, hex_to_rgb565(bg_hex), hex_to_rgb565(fg_hex));
+                has_native_color = true;
+            }
+        }
+        let mut updated_colors: Option<[(u8, u16, u16); 8]> = None;
+        if has_native_color && prev_colors != Some(color_entries) {
+            let color_payload = build_set_tag_color_profile_payload(&color_entries);
+            let _ = exchange_on_port(
+                port.as_mut(),
+                &mut seq,
+                cmd::SET_TAG_COLOR_PROFILE,
+                &color_payload,
+                1200,
+            );
+            updated_colors = Some(color_entries);
+        }
+
+        // 2. 先通过 0x33 SET_TAG (type=0x11 ASCII_STYLED) 填充动态槽 9..=13 的文本与配色（纯 RAM，零 Flash 擦写）
+        let mut next_dynamic = Vec::new();
+        for (tag_id, text_opt, bg_hex, fg_hex) in assignments {
+            if let Some(text) = text_opt {
+                let payload = build_set_styled_tag_payload(
+                    *tag_id,
+                    30,
+                    hex_to_rgb565(bg_hex),
+                    hex_to_rgb565(fg_hex),
+                    text,
+                );
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &payload, 1000);
+                next_dynamic.push(*tag_id);
+            }
+        }
+        for old_id in prev_dynamic {
+            if !next_dynamic.contains(&old_id) {
+                let clear_payload = build_set_tag_payload(old_id, 0x10, 0, "");
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            }
+        }
+
+        // 3. 下发 0x32 SET_HOME 指定在线标签列表与轮播顺序
+        let tag_ids: Vec<u8> = assignments.iter().map(|(id, _, _, _)| *id).collect();
+        let home_payload = build_set_home_payload(skin, &tag_ids);
+        let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+
+        guard.seq = seq;
+        if let Some(colors) = updated_colors {
+            guard.last_tag_color_entries = Some(colors);
+        }
+        guard.last_pushed_dynamic_ids = next_dynamic;
+        Ok(())
     }
 
     /// 获取当前已回读的硬件显示设置（未连接时返回 syncedFromDevice=false 的默认值）

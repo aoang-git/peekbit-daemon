@@ -10,6 +10,27 @@ export interface FirmwareCapabilities {
   supportsBuzzer: boolean;
 }
 
+export type OnlineTagKind =
+  | 'date'
+  | 'week'
+  | 'lunar'
+  | 'ip'
+  | 'net'
+  | 'sys_load'
+  | 'weather'
+  | 'bilibili'
+  | 'github'
+  | 'custom';
+
+export interface OnlineTagItem {
+  id: string;
+  kind: OnlineTagKind;
+  enabled: boolean;
+  bgColor: string;
+  fgColor: string;
+  param?: string;
+}
+
 export type AgentSourceMode = 'off' | 'file' | 'plugin' | 'hybrid';
 
 export type AgentVisualStateKey =
@@ -67,6 +88,8 @@ export interface DaemonConfig {
     fieldMapping?: Record<string, string>;
   };
   collectors: {
+    onlineTagsEnabled: boolean;
+    onlineTags: OnlineTagItem[];
     selectedTags?: number[];
     customAsciiTags?: string[];
     weatherCity?: string | null;

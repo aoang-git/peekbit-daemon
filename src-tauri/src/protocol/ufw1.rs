@@ -18,8 +18,12 @@ pub mod cmd {
     pub const GET_STATUS: u8 = 0x21;
     pub const PING: u8 = 0x25;
     pub const SET_TIME: u8 = 0x30;
+    pub const SET_HOME: u8 = 0x32;
+    pub const SET_TAG: u8 = 0x33;
     pub const GET_DEVICE_SETTINGS: u8 = 0x37;
     pub const SET_DEVICE_SETTINGS: u8 = 0x38;
+    pub const GET_TAG_COLOR_PROFILE: u8 = 0x52;
+    pub const SET_TAG_COLOR_PROFILE: u8 = 0x53;
     pub const GET_BRIGHTNESS: u8 = 0x54;
     pub const SET_BRIGHTNESS: u8 = 0x55;
     pub const SET_BRIGHTNESS_PREVIEW: u8 = 0x56;
@@ -244,6 +248,86 @@ pub fn parse_caps_response(data: &[u8]) -> Result<DeviceCaps, ProtocolError> {
         renew_default_ms: rd_u16(36, 4000),
         status_mask: rd_u16(38, 0),
     })
+}
+
+pub fn hex_to_rgb565(hex: &str) -> u16 {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return 0xFFFF;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(255) as u16;
+    let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255) as u16;
+    let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255) as u16;
+    ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+}
+
+/// 0x32 SET_HOME：skin(u8) + count(u8, 0..5) + tags[count]
+pub fn build_set_home_payload(skin: u8, tag_ids: &[u8]) -> Vec<u8> {
+    let mut unique: Vec<u8> = Vec::with_capacity(5);
+    for &id in tag_ids {
+        if !unique.contains(&id) && unique.len() < 5 {
+            unique.push(id);
+        }
+    }
+    let mut buf = Vec::with_capacity(2 + unique.len());
+    buf.push(skin);
+    buf.push(unique.len() as u8);
+    buf.extend_from_slice(&unique);
+    buf
+}
+
+/// 0x33 SET_TAG（纯 ASCII）：tag_id(u8) + type(u8, 0x10=ASCII) + ttl_s(u16 LE) + text_ascii
+pub fn build_set_tag_payload(tag_id: u8, tag_type: u8, ttl_sec: u16, text_ascii: &str) -> Vec<u8> {
+    let ascii: Vec<u8> = text_ascii
+        .bytes()
+        .filter(|&b| (0x20..=0x7E).contains(&b))
+        .take(40)
+        .collect();
+    let mut buf = Vec::with_capacity(4 + ascii.len());
+    buf.push(tag_id);
+    buf.push(tag_type);
+    buf.extend_from_slice(&ttl_sec.to_le_bytes());
+    buf.extend_from_slice(&ascii);
+    buf
+}
+
+/// 0x33 SET_TAG（带配色 ASCII_STYLED = 0x11，适用于 tag_id 9..=13，纯 RAM 零 Flash 写入）：
+/// tag_id(u8) + 0x11(u8) + ttl_s(u16 LE) + bg_rgb565(u16 LE) + fg_rgb565(u16 LE) + text_ascii
+pub fn build_set_styled_tag_payload(
+    tag_id: u8,
+    ttl_sec: u16,
+    bg_rgb565: u16,
+    fg_rgb565: u16,
+    text_ascii: &str,
+) -> Vec<u8> {
+    let ascii: Vec<u8> = text_ascii
+        .bytes()
+        .filter(|&b| (0x20..=0x7E).contains(&b))
+        .take(40)
+        .collect();
+    let mut buf = Vec::with_capacity(8 + ascii.len());
+    buf.push(tag_id);
+    buf.push(0x11);
+    buf.extend_from_slice(&ttl_sec.to_le_bytes());
+    buf.extend_from_slice(&bg_rgb565.to_le_bytes());
+    buf.extend_from_slice(&fg_rgb565.to_le_bytes());
+    buf.extend_from_slice(&ascii);
+    buf
+}
+
+/// 0x53 SET_TAG_COLOR_PROFILE（41 B，schema 1 + 8 × (mode:u8, bg:u16 LE, fg:u16 LE)）
+pub fn build_set_tag_color_profile_payload(entries: &[(u8, u16, u16); 8]) -> [u8; 41] {
+    let mut buf = [0u8; 41];
+    buf[0] = 1;
+    for (i, &(mode, bg, fg)) in entries.iter().enumerate() {
+        let base = 1 + i * 5;
+        buf[base] = if mode != 0 { 1 } else { 0 };
+        if mode != 0 {
+            buf[base + 1..base + 3].copy_from_slice(&bg.to_le_bytes());
+            buf[base + 3..base + 5].copy_from_slice(&fg.to_le_bytes());
+        }
+    }
+    buf
 }
 
 pub fn build_set_time_payload(now: DateTime<Local>) -> [u8; 8] {

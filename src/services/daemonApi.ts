@@ -64,7 +64,14 @@ let mockConfig: DaemonConfig = {
     pollIntervalMs: 2000,
   },
   collectors: {
-    selectedTags: [1, 2, 3, 4],
+    onlineTagsEnabled: true,
+    onlineTags: [
+      { id: 'tag-date', kind: 'date', enabled: true, bgColor: '#E73831', fgColor: '#FFFFFF' },
+      { id: 'tag-ip', kind: 'ip', enabled: true, bgColor: '#2B4C59', fgColor: '#E0F2FE' },
+      { id: 'tag-net', kind: 'net', enabled: true, bgColor: '#1E3A5F', fgColor: '#BAE6FD' },
+      { id: 'tag-sys', kind: 'sys_load', enabled: true, bgColor: '#7C2D12', fgColor: '#FFEDD5' },
+    ],
+    selectedTags: [1, 7, 8, 6],
     customAsciiTags: ['KEEP SHIPPING'],
     weatherCity: '上海',
     fansSource: null,
@@ -188,6 +195,23 @@ export async function applyHardwareDisplaySettings(
 ): Promise<HardwareDisplaySettings> {
   if (!isTauri()) return { ...patch, syncedFromDevice: true };
   return invoke<HardwareDisplaySettings>('apply_hardware_display_settings', { patch });
+}
+
+export async function getOnlineTagPreviews(): Promise<Record<string, string>> {
+  if (!isTauri()) {
+    return {
+      'tag-date': '12/02',
+      'tag-ip': 'IP 192.168.1.24',
+      'tag-net': 'D1.2M U240K',
+      'tag-sys': 'CPU 24% RAM 61%',
+    };
+  }
+  return invoke<Record<string, string>>('get_online_tag_previews');
+}
+
+export async function pushOnlineTagsNow(): Promise<Record<string, string>> {
+  if (!isTauri()) return getOnlineTagPreviews();
+  return invoke<Record<string, string>>('push_online_tags_now');
 }
 
 export async function openStudioUrl(): Promise<void> {

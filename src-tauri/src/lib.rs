@@ -9,12 +9,14 @@ pub mod protocol;
 pub mod state;
 pub mod tray;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
 
+use crate::collectors::resolve_tag_assignments;
 use crate::config::DaemonConfig;
 use crate::device::{
     scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, SerialPortInfo,
@@ -139,6 +141,27 @@ fn apply_hardware_display_settings(
 }
 
 #[tauri::command]
+fn get_online_tag_previews(state: State<'_, Arc<AppState>>) -> BTreeMap<String, String> {
+    let cfg = state.get_config();
+    state.collector.collect_all(&cfg.collectors.online_tags)
+}
+
+#[tauri::command]
+fn push_online_tags_now(state: State<'_, Arc<AppState>>) -> Result<BTreeMap<String, String>, String> {
+    let cfg = state.get_config();
+    let sum = state.get_summary();
+    let previews = state.collector.collect_all(&cfg.collectors.online_tags);
+    if sum.device_connected && sum.capabilities.supports_online_tags {
+        let assignments = resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
+        state
+            .device
+            .push_online_tags(&assignments, cfg.collectors.online_tags_enabled)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(previews)
+}
+
+#[tauri::command]
 fn open_studio_url() -> Result<(), String> {
     open::that(STUDIO_URL).map_err(|e| format!("无法打开浏览器: {e}"))
 }
@@ -189,6 +212,8 @@ pub fn run() {
             get_hardware_display_settings,
             preview_hardware_brightness,
             apply_hardware_display_settings,
+            get_online_tag_previews,
+            push_online_tags_now,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,
@@ -198,25 +223,45 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
             open_or_focus_settings_window(app.handle())?;
 
-            // 启动独立的设备守护线程（串口心跳 + 自动扫描连接）
+            // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 5s 在线标签接管推送）
             let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                let cfg = daemon_state.get_config();
-                let changed = daemon_state.device.daemon_tick(&cfg);
-                if changed {
+            std::thread::spawn(move || {
+                let mut last_tag_push = Instant::now() - Duration::from_secs(10);
+                loop {
+                    let cfg = daemon_state.get_config();
+                    let changed = daemon_state.device.daemon_tick(&cfg);
                     let sum = daemon_state.get_summary();
-                    if let Some(tray) = handle.tray_by_id("main-tray") {
-                        let tip = if let Some(ref port) = sum.port_name {
-                            format!("PeekBit Daemon · 已连接 ({port})")
-                        } else if sum.manual_disconnect_latched {
-                            "PeekBit Daemon · 已手动断开".to_string()
-                        } else {
-                            "PeekBit Daemon · 等待设备连接".to_string()
-                        };
-                        let _ = tray.set_tooltip(Some(tip));
+                    if changed {
+                        if let Some(tray) = handle.tray_by_id("main-tray") {
+                            let tip = if let Some(ref port) = sum.port_name {
+                                format!("PeekBit Daemon · 已连接 ({port})")
+                            } else if sum.manual_disconnect_latched {
+                                "PeekBit Daemon · 已手动断开".to_string()
+                            } else {
+                                "PeekBit Daemon · 等待设备连接".to_string()
+                            };
+                            let _ = tray.set_tooltip(Some(tip));
+                        }
                     }
+
+                    // 仅在 Clock + Agent 固件在线且已连接时执行 5s 周期在线标签接管推送
+                    if sum.device_connected
+                        && sum.capabilities.supports_online_tags
+                        && (changed || last_tag_push.elapsed() >= Duration::from_secs(5))
+                    {
+                        let previews = daemon_state
+                            .collector
+                            .collect_all(&cfg.collectors.online_tags);
+                        let assignments =
+                            resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
+                        let _ = daemon_state
+                            .device
+                            .push_online_tags(&assignments, cfg.collectors.online_tags_enabled);
+                        last_tag_push = Instant::now();
+                    }
+
+                    std::thread::sleep(Duration::from_millis(1500));
                 }
-                std::thread::sleep(Duration::from_millis(1500));
             });
 
             info!("PeekBit Daemon 启动完成");

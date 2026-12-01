@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 
+use crate::collectors::TagCollectorEngine;
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 
@@ -63,6 +64,7 @@ pub struct AppState {
     config: RwLock<DaemonConfig>,
     summary: RwLock<DaemonRuntimeSummary>,
     pub device: Arc<DeviceManager>,
+    pub collector: Arc<TagCollectorEngine>,
 }
 
 impl AppState {
@@ -74,6 +76,7 @@ impl AppState {
             config: RwLock::new(cfg),
             summary: RwLock::new(DaemonRuntimeSummary::default()),
             device: DeviceManager::new(),
+            collector: Arc::new(TagCollectorEngine::new()),
         })
     }
 
