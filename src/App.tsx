@@ -62,6 +62,7 @@ function formatClock(date: Date): string {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('device');
+  const [tagViewMode, setTagViewMode] = useState<'offline' | 'online'>('online');
   const [config, setConfig] = useState<DaemonConfig | null>(null);
   const [summary, setSummary] = useState<DaemonRuntimeSummary | null>(null);
   const [ports, setPorts] = useState<SerialPortInfo[]>([]);
@@ -404,6 +405,37 @@ export default function App() {
                 </select>
               </div>
             )}
+
+            {activeTab === 'monitor' && summary.capabilities.supportsOnlineTags && (
+              <div
+                role="tablist"
+                aria-label="切换离线与在线标签"
+                className="inline-flex shrink-0 rounded-[9px] bg-black/[0.06] p-0.5 pt-0.5"
+              >
+                {(
+                  [
+                    ['offline', '离线标签'],
+                    ['online', '在线标签'],
+                  ] as const
+                ).map(([mode, label]) => {
+                  const selected = tagViewMode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setTagViewMode(mode)}
+                      className={`cursor-pointer rounded-[7px] px-3 py-1 text-[12px] font-medium transition-all ${
+                        selected
+                          ? 'bg-white text-[#ff5b1c] shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {activeTab === 'device' && (
@@ -695,6 +727,7 @@ export default function App() {
           {activeTab === 'monitor' &&
             (summary.capabilities.supportsOnlineTags ? (
               <OnlineTagsPanel
+                viewMode={tagViewMode}
                 config={config}
                 summary={summary}
                 onUpdateConfig={persistConfig}

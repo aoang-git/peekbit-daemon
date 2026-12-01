@@ -2,9 +2,9 @@
 
 > 本文件保持精简（不超过 80 行）；已完成的历史阶段归档至 `docs/archive/`。
 
-## 当前状态（2026-12-01）
+## 当前状态（2026-12-02）
 
-- **所处阶段**：M1 骨架已完成（`Rust + Tauri v2` 工程初始化、Win11 Mica 6 模块设置窗 UI、系统托盘 + 关闭销毁 WebView2、`daemon-config` 校验与原子读写均已编译测试通过）。
+- **所处阶段**：M1/M2 核心本地控制已完成（`Rust + Tauri v2` Win11 Mica 托盘守护、UFW1 基础连接/自动重连/手动断开锁存/连接提示音、固件能力画像自动识别与切换、显示页自动回读与实时亮度预览写入、离线/在线双套底部标签接管与全量本机+在线采集器均已实机验收通过）。
 - **已冻结选型（ADR-013）**：`Rust + Tauri v2`（纯 Rust 后台常驻 `<= 20 MB` + 关闭即销毁 WebView2 的 Win11 Mica 浅色极简设置窗）、接入 `Agent_Status_Runtime` v0.3 SSE 与外部 PC 监控软件（LHM / AIDA64 / 通用 JSON HTTP）、纯净 `.ufs2`，对齐固件 Agent Group v2（`features=0x00003FFF`、`40 B GET_CAPS`、`0x60` TLV `0x01..0x05`、`Domain 0 schema 13`）。
 
 ## 启动 M1 前待完成项

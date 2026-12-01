@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
 
-use crate::collectors::resolve_tag_assignments;
+use crate::collectors::{resolve_tag_assignments, TagPreviewResult};
 use crate::config::DaemonConfig;
 use crate::device::{
-    scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, SerialPortInfo,
+    scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, OfflineTagsSettings,
+    SerialPortInfo,
 };
 use crate::state::{AppState, DaemonRuntimeSummary};
 use crate::tray::STUDIO_URL;
@@ -70,7 +71,29 @@ fn save_daemon_config(
     state: State<'_, Arc<AppState>>,
     config: DaemonConfig,
 ) -> Result<DaemonConfig, String> {
-    state.update_config(config).map_err(|e| e.to_string())
+    let saved = state.update_config(config).map_err(|e| e.to_string())?;
+    let state_bg = Arc::clone(state.inner());
+    let saved_bg = saved.clone();
+    // 异步在后台线程同步在线标签，绝不阻塞 UI 输入与配置保存
+    std::thread::spawn(move || {
+        let sum = state_bg.get_summary();
+        if sum.device_connected
+            && sum.capabilities.supports_online_tags
+            && !state_bg.device.is_offline_preview_hold()
+        {
+            if saved_bg.collectors.online_tags_enabled {
+                let previews = state_bg
+                    .collector
+                    .collect_all(&saved_bg.collectors.online_tags);
+                let assignments =
+                    resolve_tag_assignments(&saved_bg.collectors.online_tags, &previews);
+                let _ = state_bg.device.push_online_tags(&assignments, true);
+            } else {
+                let _ = state_bg.device.push_online_tags(&[], false);
+            }
+        }
+    });
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -141,24 +164,76 @@ fn apply_hardware_display_settings(
 }
 
 #[tauri::command]
-fn get_online_tag_previews(state: State<'_, Arc<AppState>>) -> BTreeMap<String, String> {
-    let cfg = state.get_config();
-    state.collector.collect_all(&cfg.collectors.online_tags)
+fn get_offline_tags_settings(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> OfflineTagsSettings {
+    state
+        .device
+        .get_offline_tags_settings(refresh.unwrap_or(false))
 }
 
 #[tauri::command]
-fn push_online_tags_now(state: State<'_, Arc<AppState>>) -> Result<BTreeMap<String, String>, String> {
-    let cfg = state.get_config();
-    let sum = state.get_summary();
-    let previews = state.collector.collect_all(&cfg.collectors.online_tags);
-    if sum.device_connected && sum.capabilities.supports_online_tags {
-        let assignments = resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
-        state
-            .device
-            .push_online_tags(&assignments, cfg.collectors.online_tags_enabled)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(previews)
+fn preview_offline_tags_now(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state
+        .device
+        .preview_offline_tags_now()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_offline_tags_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: OfflineTagsSettings,
+) -> Result<OfflineTagsSettings, String> {
+    state
+        .device
+        .save_offline_tags_settings(settings)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_online_tag_previews(
+    state: State<'_, Arc<AppState>>,
+) -> Result<BTreeMap<String, TagPreviewResult>, String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let cfg = state_bg.get_config();
+        state_bg
+            .collector
+            .collect_with_status(&cfg.collectors.online_tags)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn push_online_tags_now(
+    state: State<'_, Arc<AppState>>,
+) -> Result<BTreeMap<String, TagPreviewResult>, String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        state_bg.device.set_offline_preview_hold(false);
+        let cfg = state_bg.get_config();
+        let sum = state_bg.get_summary();
+        let results = state_bg
+            .collector
+            .collect_with_status(&cfg.collectors.online_tags);
+        if sum.device_connected && sum.capabilities.supports_online_tags {
+            let texts: BTreeMap<String, String> = results
+                .iter()
+                .map(|(k, v)| (k.clone(), v.text.clone()))
+                .collect();
+            let assignments = resolve_tag_assignments(&cfg.collectors.online_tags, &texts);
+            state_bg
+                .device
+                .push_online_tags(&assignments, cfg.collectors.online_tags_enabled)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -182,7 +257,11 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn window_close_destroy(window: tauri::WebviewWindow) -> Result<(), String> {
+fn window_close_destroy(
+    state: State<'_, Arc<AppState>>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    state.device.set_offline_preview_hold(false);
     // 真正销毁设置窗以释放 WebView2 渲染进程，后台纯 Rust 继续常驻托盘
     window.destroy().map_err(|e| e.to_string())
 }
@@ -212,6 +291,9 @@ pub fn run() {
             get_hardware_display_settings,
             preview_hardware_brightness,
             apply_hardware_display_settings,
+            get_offline_tags_settings,
+            preview_offline_tags_now,
+            save_offline_tags_settings,
             get_online_tag_previews,
             push_online_tags_now,
             open_studio_url,
@@ -223,13 +305,18 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
             open_or_focus_settings_window(app.handle())?;
 
-            // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 5s 在线标签接管推送）
+            // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 按 fastRefreshMs 周期推送在线标签）
             let handle = app.handle().clone();
             std::thread::spawn(move || {
+                let mut last_device_tick = Instant::now() - Duration::from_secs(10);
                 let mut last_tag_push = Instant::now() - Duration::from_secs(10);
                 loop {
                     let cfg = daemon_state.get_config();
-                    let changed = daemon_state.device.daemon_tick(&cfg);
+                    let mut changed = false;
+                    if last_device_tick.elapsed() >= Duration::from_millis(1500) {
+                        changed = daemon_state.device.daemon_tick(&cfg);
+                        last_device_tick = Instant::now();
+                    }
                     let sum = daemon_state.get_summary();
                     if changed {
                         if let Some(tray) = handle.tray_by_id("main-tray") {
@@ -244,23 +331,46 @@ pub fn run() {
                         }
                     }
 
-                    // 仅在 Clock + Agent 固件在线且已连接时执行 5s 周期在线标签接管推送
+                    // 仅在 Clock + Agent 固件在线且已连接且未停留在离线预览页时推送在线标签
+                    let has_fast_tag = cfg
+                        .collectors
+                        .online_tags
+                        .iter()
+                        .any(|t| t.enabled && matches!(t.kind.as_str(), "net" | "sys_load"));
+                    let push_interval = if has_fast_tag {
+                        Duration::from_millis(cfg.collectors.fast_refresh_ms.clamp(100, 10000) as u64)
+                    } else {
+                        Duration::from_secs(5)
+                    };
+
                     if sum.device_connected
                         && sum.capabilities.supports_online_tags
-                        && (changed || last_tag_push.elapsed() >= Duration::from_secs(5))
+                        && !daemon_state.device.is_offline_preview_hold()
+                        && (changed || last_tag_push.elapsed() >= push_interval)
                     {
-                        let previews = daemon_state
-                            .collector
-                            .collect_all(&cfg.collectors.online_tags);
-                        let assignments =
-                            resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
-                        let _ = daemon_state
-                            .device
-                            .push_online_tags(&assignments, cfg.collectors.online_tags_enabled);
+                        if cfg.collectors.online_tags_enabled {
+                            let previews = daemon_state
+                                .collector
+                                .collect_all(&cfg.collectors.online_tags);
+                            let assignments =
+                                resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
+                            let _ = daemon_state.device.push_online_tags(&assignments, true);
+                        } else {
+                            let _ = daemon_state.device.push_online_tags(&[], false);
+                        }
                         last_tag_push = Instant::now();
                     }
 
-                    std::thread::sleep(Duration::from_millis(1500));
+                    let sleep_ms = if sum.device_connected
+                        && cfg.collectors.online_tags_enabled
+                        && has_fast_tag
+                        && !daemon_state.device.is_offline_preview_hold()
+                    {
+                        (cfg.collectors.fast_refresh_ms.clamp(100, 10000) as u64).min(250)
+                    } else {
+                        500
+                    };
+                    std::thread::sleep(Duration::from_millis(sleep_ms));
                 }
             });
 

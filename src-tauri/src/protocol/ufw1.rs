@@ -30,6 +30,8 @@ pub mod cmd {
     pub const BUZZER_PLAY: u8 = 0x57;
     pub const GET_FACE_EXT: u8 = 0x58;
     pub const SET_FACE_EXT: u8 = 0x59;
+    pub const GET_PERSIST_TAGS: u8 = 0x5C;
+    pub const SET_PERSIST_TAGS: u8 = 0x5D;
     pub const STATUS_CLEAR: u8 = 0x61;
 }
 
@@ -115,6 +117,21 @@ pub struct FaceExtData {
     pub badge_visible: bool,
     pub badge_pos: u8,
     pub startup_beep: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistTagSlot {
+    pub slot_index: u8, // 0 -> tag_id 14, 1 -> tag_id 15
+    pub enabled: bool,
+    pub bg_rgb565: u16,
+    pub fg_rgb565: u16,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistTagsData {
+    pub offline_local_mask: u8, // bit0=日期(1), bit1=星期(2), bit2=农历(3)
+    pub slots: [PersistTagSlot; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -259,6 +276,95 @@ pub fn hex_to_rgb565(hex: &str) -> u16 {
     let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(255) as u16;
     let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255) as u16;
     ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+}
+
+pub fn rgb565_to_hex(v: u16) -> String {
+    let r5 = (v >> 11) & 0x1F;
+    let g6 = (v >> 5) & 0x3F;
+    let b5 = v & 0x1F;
+    let r = (r5 << 3) | (r5 >> 2);
+    let g = (g6 << 2) | (g6 >> 4);
+    let b = (b5 << 3) | (b5 >> 2);
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// 0x52 GET_TAG_COLOR_PROFILE（46 B -> 8 项 (mode, bg_rgb565, fg_rgb565)）
+pub fn parse_tag_color_profile_response(data: &[u8]) -> Result<[(u8, u16, u16); 8], ProtocolError> {
+    if data.len() < 42 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_TAG_COLOR_PROFILE 响应长度不足: {} B",
+            data.len()
+        )));
+    }
+    let mut entries = [(0u8, 0u16, 0u16); 8];
+    for (i, item) in entries.iter_mut().enumerate() {
+        let base = 2 + i * 5;
+        let mode = if data[base] != 0 { 1 } else { 0 };
+        let bg = u16::from_le_bytes([data[base + 1], data[base + 2]]);
+        let fg = u16::from_le_bytes([data[base + 3], data[base + 4]]);
+        *item = (mode, bg, fg);
+    }
+    Ok(entries)
+}
+
+/// 0x5C GET_PERSIST_TAGS（102 B）
+pub fn parse_persist_tags_response(data: &[u8]) -> Result<PersistTagsData, ProtocolError> {
+    if data.len() < 102 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_PERSIST_TAGS 响应长度不足: {} B (期望 >= 102 B)",
+            data.len()
+        )));
+    }
+    let mask = data[6] & 0x07;
+    let mut slots: Vec<PersistTagSlot> = Vec::with_capacity(2);
+    for i in 0..2usize {
+        let base = 8 + i * 47;
+        let enabled = data[base] != 0;
+        let bg_rgb565 = u16::from_le_bytes([data[base + 1], data[base + 2]]);
+        let fg_rgb565 = u16::from_le_bytes([data[base + 3], data[base + 4]]);
+        let text_len = (data[base + 5] as usize).min(40);
+        let text = String::from_utf8_lossy(&data[base + 6..base + 6 + text_len]).to_string();
+        slots.push(PersistTagSlot {
+            slot_index: i as u8,
+            enabled,
+            bg_rgb565,
+            fg_rgb565,
+            text,
+        });
+    }
+    Ok(PersistTagsData {
+        offline_local_mask: mask,
+        slots: [slots[0].clone(), slots[1].clone()],
+    })
+}
+
+/// 0x5D SET_PERSIST_TAGS（9 + text_len B）
+pub fn build_set_persist_tag_payload(
+    slot_index: u8,
+    enabled: bool,
+    bg_rgb565: u16,
+    fg_rgb565: u16,
+    offline_local_mask: Option<u8>,
+    text: &str,
+) -> Vec<u8> {
+    let ascii: Vec<u8> = if slot_index == 0xFF {
+        Vec::new()
+    } else {
+        text.bytes()
+            .filter(|&b| (0x20..=0x7E).contains(&b))
+            .take(40)
+            .collect()
+    };
+    let mut buf = Vec::with_capacity(9 + ascii.len());
+    buf.push(1); // wire schema 1
+    buf.push(slot_index);
+    buf.push(if enabled { 1 } else { 0 });
+    buf.extend_from_slice(&bg_rgb565.to_le_bytes());
+    buf.extend_from_slice(&fg_rgb565.to_le_bytes());
+    buf.push(offline_local_mask.map(|m| m & 0x07).unwrap_or(0xFF));
+    buf.push(ascii.len() as u8);
+    buf.extend_from_slice(&ascii);
+    buf
 }
 
 /// 0x32 SET_HOME：skin(u8) + count(u8, 0..5) + tags[count]

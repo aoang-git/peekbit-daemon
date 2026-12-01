@@ -122,6 +122,45 @@ pub struct HardwareMetricsConfig {
     pub field_mapping: Option<BTreeMap<String, String>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineTagFormat {
+    /// sys_load: "both" | "cpu" | "ram" | "rotate"; net: "both" | "down" | "up" | "auto"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// sys_load 自动轮换间隔（1..=60 秒，默认 3 秒）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotate_sec: Option<u32>,
+    /// sys_load: 是否显示 % 符号
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_percent: Option<bool>,
+    /// 是否显示前缀字符（关闭时隐藏 CPU/RAM 或 D/U 前缀）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_prefix: Option<bool>,
+    /// sys_load=CPU 前缀（默认 "CPU "）; net=下载前缀（默认 "D"）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_prefix: Option<String>,
+    /// sys_load=RAM 前缀（默认 "RAM "）; net=上传前缀（默认 "U"）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_prefix: Option<String>,
+    /// 可选自定义后缀（可打印 ASCII，最多 12 字符）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    /// 网速基准："byte"（字节每秒）| "bit"（比特每秒）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_basis: Option<String>,
+    /// 网速换算模式："auto" | "k" | "m" | "g"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net_scale: Option<String>,
+    /// 自定义 K/M/G 单位文本（如 KB/s、MB/s、GB/s 或 Kb、Mb、Gb）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_k: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_m: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_g: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineTagItem {
@@ -132,6 +171,12 @@ pub struct OnlineTagItem {
     pub fg_color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub param: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<OnlineTagFormat>,
+}
+
+fn default_fast_refresh_ms() -> u32 {
+    2000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -139,6 +184,9 @@ pub struct OnlineTagItem {
 pub struct CollectorsConfig {
     #[serde(default = "default_true")]
     pub online_tags_enabled: bool,
+    /// 网速与硬件性能标签刷新间隔（100..=10000 ms，默认 2000 ms）
+    #[serde(default = "default_fast_refresh_ms")]
+    pub fast_refresh_ms: u32,
     #[serde(default = "default_online_tags")]
     pub online_tags: Vec<OnlineTagItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,33 +205,37 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             id: "tag-date".into(),
             kind: "date".into(),
             enabled: true,
-            bg_color: "#E73831".into(),
+            bg_color: "#FF4D4F".into(),
             fg_color: "#FFFFFF".into(),
             param: None,
+            format: None,
         },
         OnlineTagItem {
             id: "tag-ip".into(),
             kind: "ip".into(),
             enabled: true,
-            bg_color: "#2B4C59".into(),
-            fg_color: "#E0F2FE".into(),
+            bg_color: "#1890FF".into(),
+            fg_color: "#FFFFFF".into(),
             param: None,
+            format: None,
         },
         OnlineTagItem {
             id: "tag-net".into(),
             kind: "net".into(),
             enabled: true,
-            bg_color: "#1E3A5F".into(),
-            fg_color: "#BAE6FD".into(),
+            bg_color: "#16B364".into(),
+            fg_color: "#FFFFFF".into(),
             param: None,
+            format: None,
         },
         OnlineTagItem {
             id: "tag-sys".into(),
             kind: "sys_load".into(),
             enabled: true,
-            bg_color: "#7C2D12".into(),
-            fg_color: "#FFEDD5".into(),
+            bg_color: "#FF6B2B".into(),
+            fg_color: "#FFFFFF".into(),
             param: None,
+            format: None,
         },
     ]
 }
@@ -361,6 +413,7 @@ impl Default for DaemonConfig {
             },
             collectors: CollectorsConfig {
                 online_tags_enabled: true,
+                fast_refresh_ms: 2000,
                 online_tags: default_online_tags(),
                 selected_tags: Some(vec![1, 7, 8, 6]),
                 custom_ascii_tags: Some(vec![]),
@@ -398,6 +451,11 @@ fn is_valid_ascii_label(label: &str) -> bool {
         && bytes.len() <= 16
         && bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
         && bytes.iter().any(|&b| b != 0x20)
+}
+
+fn is_valid_ascii_affix(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() <= 12 && bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
 }
 
 impl DaemonConfig {
@@ -485,6 +543,11 @@ impl DaemonConfig {
                 "pollIntervalMs 必须在 500..=60000 毫秒之间".into(),
             ));
         }
+        if !(100..=10000).contains(&self.collectors.fast_refresh_ms) {
+            return Err(ConfigError::Validation(
+                "网速与硬件性能刷新率必须在 100..=10000 ms 之间".into(),
+            ));
+        }
         if self.collectors.online_tags.len() > 5 {
             return Err(ConfigError::Validation(
                 "在线标签数量最多为 5 个".into(),
@@ -514,6 +577,25 @@ impl DaemonConfig {
                     "在线标签 [{}] 颜色格式无效",
                     item.id
                 )));
+            }
+            if let Some(ref fmt) = item.format {
+                for (field, val) in [
+                    ("primaryPrefix", fmt.primary_prefix.as_deref()),
+                    ("secondaryPrefix", fmt.secondary_prefix.as_deref()),
+                    ("suffix", fmt.suffix.as_deref()),
+                    ("unitK", fmt.unit_k.as_deref()),
+                    ("unitM", fmt.unit_m.as_deref()),
+                    ("unitG", fmt.unit_g.as_deref()),
+                ] {
+                    if let Some(s) = val {
+                        if !is_valid_ascii_affix(s) {
+                            return Err(ConfigError::Validation(format!(
+                                "在线标签 [{}] 的 {field} 必须为不超过 12 字符的可打印 ASCII",
+                                item.id
+                            )));
+                        }
+                    }
+                }
             }
         }
         if self.alerts.quiet_start_hour > 23 || self.alerts.quiet_end_hour > 23 {

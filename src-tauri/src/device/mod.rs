@@ -14,11 +14,14 @@ use crate::config::DaemonConfig;
 use crate::protocol::ufw1::{
     self, build_hello_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
     build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
-    build_set_styled_tag_payload, build_set_tag_color_profile_payload, build_set_tag_payload,
-    build_set_time_payload, cmd, connect_success_beep_payload, decode_response_frame,
-    encode_wire_frame, hex_to_rgb565, parse_brightness_response, parse_caps_response,
-    parse_device_settings_response, parse_face_ext_response, parse_hello_response, BrightnessData,
-    DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo, ProtocolError, Ufw1Response,
+    build_set_persist_tag_payload, build_set_styled_tag_payload,
+    build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload, cmd,
+    connect_success_beep_payload, decode_response_frame, encode_wire_frame, hex_to_rgb565,
+    parse_brightness_response, parse_caps_response, parse_device_settings_response,
+    parse_face_ext_response, parse_hello_response, parse_persist_tags_response,
+    parse_tag_color_profile_response, rgb565_to_hex, BrightnessData, DeviceCaps,
+    DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot, PersistTagsData, ProtocolError,
+    Ufw1Response,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -226,14 +229,148 @@ impl Default for HardwareDisplaySettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineLocalTagView {
+    pub tag_id: u8, // 1=日期, 2=星期, 3=农历
+    pub enabled: bool,
+    pub custom_color: bool,
+    pub bg_color: String,
+    pub fg_color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflinePersistSlotView {
+    pub slot_index: u8, // 0 -> 14, 1 -> 15
+    pub tag_id: u8,
+    pub enabled: bool,
+    pub bg_color: String,
+    pub fg_color: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineTagsSettings {
+    pub synced_from_device: bool,
+    pub local_tags: Vec<OfflineLocalTagView>,
+    pub persist_slots: Vec<OfflinePersistSlotView>,
+}
+
+impl Default for OfflineTagsSettings {
+    fn default() -> Self {
+        Self {
+            synced_from_device: false,
+            local_tags: vec![
+                OfflineLocalTagView {
+                    tag_id: 1,
+                    enabled: true,
+                    custom_color: false,
+                    bg_color: "#E73831".into(),
+                    fg_color: "#FFFFFF".into(),
+                },
+                OfflineLocalTagView {
+                    tag_id: 2,
+                    enabled: true,
+                    custom_color: false,
+                    bg_color: "#18AA5A".into(),
+                    fg_color: "#FFFFFF".into(),
+                },
+                OfflineLocalTagView {
+                    tag_id: 3,
+                    enabled: true,
+                    custom_color: false,
+                    bg_color: "#219AFF".into(),
+                    fg_color: "#FFFFFF".into(),
+                },
+            ],
+            persist_slots: vec![
+                OfflinePersistSlotView {
+                    slot_index: 0,
+                    tag_id: 14,
+                    enabled: false,
+                    bg_color: "#425963".into(),
+                    fg_color: "#FFFFFF".into(),
+                    text: String::new(),
+                },
+                OfflinePersistSlotView {
+                    slot_index: 1,
+                    tag_id: 15,
+                    enabled: false,
+                    bg_color: "#425963".into(),
+                    fg_color: "#FFFFFF".into(),
+                    text: String::new(),
+                },
+            ],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct HardwareSettingsCache {
     device_settings: Option<DeviceSettingsData>,
     brightness: Option<BrightnessData>,
     face_ext: Option<FaceExtData>,
+    persist_tags: Option<PersistTagsData>,
+    tag_colors: Option<[(u8, u16, u16); 8]>,
 }
 
 impl HardwareSettingsCache {
+    fn offline_home_tag_ids(&self) -> Vec<u8> {
+        let mut ids = Vec::with_capacity(5);
+        if let Some(ref p) = self.persist_tags {
+            if (p.offline_local_mask & 0x01) != 0 {
+                ids.push(1);
+            }
+            if (p.offline_local_mask & 0x02) != 0 {
+                ids.push(2);
+            }
+            if (p.offline_local_mask & 0x04) != 0 {
+                ids.push(3);
+            }
+            for slot in &p.slots {
+                if slot.enabled && !slot.text.is_empty() && ids.len() < 5 {
+                    ids.push(14 + slot.slot_index);
+                }
+            }
+        } else {
+            ids.extend_from_slice(&[1, 2, 3]);
+        }
+        ids
+    }
+
+    fn to_offline_tags_view(&self) -> OfflineTagsSettings {
+        let mut view = OfflineTagsSettings::default();
+        let factory_colors = [("#E73831", "#FFFFFF"), ("#18AA5A", "#FFFFFF"), ("#219AFF", "#FFFFFF")];
+        if let Some(ref colors) = self.tag_colors {
+            for i in 0..3 {
+                let (mode, bg, fg) = colors[i];
+                view.local_tags[i].custom_color = mode != 0;
+                if mode != 0 {
+                    view.local_tags[i].bg_color = rgb565_to_hex(bg);
+                    view.local_tags[i].fg_color = rgb565_to_hex(fg);
+                } else {
+                    view.local_tags[i].bg_color = factory_colors[i].0.into();
+                    view.local_tags[i].fg_color = factory_colors[i].1.into();
+                }
+            }
+        }
+        if let Some(ref p) = self.persist_tags {
+            view.synced_from_device = true;
+            view.local_tags[0].enabled = (p.offline_local_mask & 0x01) != 0;
+            view.local_tags[1].enabled = (p.offline_local_mask & 0x02) != 0;
+            view.local_tags[2].enabled = (p.offline_local_mask & 0x04) != 0;
+            for i in 0..2 {
+                view.persist_slots[i].enabled = p.slots[i].enabled;
+                view.persist_slots[i].bg_color = rgb565_to_hex(p.slots[i].bg_rgb565);
+                view.persist_slots[i].fg_color = rgb565_to_hex(p.slots[i].fg_rgb565);
+                view.persist_slots[i].text = p.slots[i].text.clone();
+            }
+        }
+        view
+    }
+
     fn to_view(&self) -> HardwareDisplaySettings {
         let mut view = HardwareDisplaySettings::default();
         let mut any = false;
@@ -272,6 +409,10 @@ struct DeviceInner {
     /// 记录上次在线接管推过的动态 tag_id 与配色表（避免重复写 Flash）
     last_pushed_dynamic_ids: Vec<u8>,
     last_tag_color_entries: Option<[(u8, u16, u16); 8]>,
+    /// 本次连接是否已进入在线接管态（关闭接管时仅当为 true 才恢复离线，避免初始未开启时多余覆盖）
+    online_takeover_active: bool,
+    /// 用户正在查看「离线标签」子页时暂停 5s 自动在线覆盖，切回在线标签或关窗后自动恢复
+    offline_preview_hold: bool,
 }
 
 impl Default for DeviceInner {
@@ -285,6 +426,8 @@ impl Default for DeviceInner {
             last_ping: Instant::now(),
             last_pushed_dynamic_ids: Vec::new(),
             last_tag_color_entries: None,
+            online_takeover_active: false,
+            offline_preview_hold: false,
         }
     }
 }
@@ -321,11 +464,261 @@ impl DeviceManager {
         guard.hw_cache = None;
         guard.last_pushed_dynamic_ids.clear();
         guard.last_tag_color_entries = None;
+        guard.online_takeover_active = false;
         guard.manual_disconnect_latched = true;
         info!("已手动断开设备连接（自动连接已锁存）");
     }
 
-    /// 在线接管底部标签推送（0x53 配色 + 0x32 顺序 + 0x33 动态文本 TTL=30s）；关闭接管时自动清除动态标签
+    /// 读取当前缓存或实时回读设备 Flash 中的离线持久化标签设置（0x5C + 0x52）
+    pub fn get_offline_tags_settings(&self, refresh: bool) -> OfflineTagsSettings {
+        let mut guard = self.inner.lock().unwrap();
+        if refresh && guard.port.is_some() {
+            let is_boot = guard
+                .snapshot
+                .as_ref()
+                .map(|s| s.mode == "boot")
+                .unwrap_or(true);
+            if !is_boot {
+                let mut seq = guard.seq;
+                let cache = {
+                    let port = guard.port.as_mut().unwrap();
+                    read_all_hardware_settings(port.as_mut(), &mut seq)
+                };
+                guard.seq = seq;
+                guard.hw_cache = Some(cache);
+            }
+        }
+        guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::to_offline_tags_view)
+            .unwrap_or_default()
+    }
+
+    /// 立即在副屏恢复显示离线持久化标签（不写 Flash：清除动态槽 9..=13 并恢复离线 SET_HOME）
+    pub fn preview_offline_tags_now(&self) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Ok(());
+        }
+        let is_boot = guard
+            .snapshot
+            .as_ref()
+            .map(|s| s.mode == "boot")
+            .unwrap_or(true);
+        if is_boot {
+            return Ok(());
+        }
+        let skin = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        let offline_ids = guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::offline_home_tag_ids)
+            .unwrap_or_else(|| vec![1, 2, 3]);
+        let mut seq = guard.seq;
+        {
+            let port = guard.port.as_mut().unwrap();
+            for id in 9u8..=13u8 {
+                let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            }
+            let home_payload = build_set_home_payload(skin, &offline_ids);
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+        }
+        guard.seq = seq;
+        guard.last_pushed_dynamic_ids.clear();
+        guard.online_takeover_active = false;
+        guard.offline_preview_hold = true;
+        Ok(())
+    }
+
+    pub fn set_offline_preview_hold(&self, hold: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.offline_preview_hold = hold;
+        }
+    }
+
+    pub fn is_offline_preview_hold(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.offline_preview_hold)
+            .unwrap_or(false)
+    }
+
+    /// 将离线标签配置写入设备 Flash（0x5D SET_PERSIST_TAGS + 0x53 SET_TAG_COLOR_PROFILE）并立即刷新副屏
+    pub fn save_offline_tags_settings(
+        &self,
+        settings: OfflineTagsSettings,
+    ) -> Result<OfflineTagsSettings, DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let mut seq = guard.seq;
+        let skin = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        let mut color_entries = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.tag_colors)
+            .unwrap_or([(0, 0, 0); 8]);
+
+        let mut mask: u8 = 0;
+        for local in &settings.local_tags {
+            match local.tag_id {
+                1 => {
+                    if local.enabled {
+                        mask |= 0x01;
+                    }
+                    color_entries[0] = if local.custom_color {
+                        (1, hex_to_rgb565(&local.bg_color), hex_to_rgb565(&local.fg_color))
+                    } else {
+                        (0, 0, 0)
+                    };
+                }
+                2 => {
+                    if local.enabled {
+                        mask |= 0x02;
+                    }
+                    color_entries[1] = if local.custom_color {
+                        (1, hex_to_rgb565(&local.bg_color), hex_to_rgb565(&local.fg_color))
+                    } else {
+                        (0, 0, 0)
+                    };
+                }
+                3 => {
+                    if local.enabled {
+                        mask |= 0x04;
+                    }
+                    color_entries[2] = if local.custom_color {
+                        (1, hex_to_rgb565(&local.bg_color), hex_to_rgb565(&local.fg_color))
+                    } else {
+                        (0, 0, 0)
+                    };
+                }
+                _ => {}
+            }
+        }
+
+        let mut saved_slots: [PersistTagSlot; 2] = [
+            PersistTagSlot {
+                slot_index: 0,
+                enabled: false,
+                bg_rgb565: hex_to_rgb565("#425963"),
+                fg_rgb565: hex_to_rgb565("#FFFFFF"),
+                text: String::new(),
+            },
+            PersistTagSlot {
+                slot_index: 1,
+                enabled: false,
+                bg_rgb565: hex_to_rgb565("#425963"),
+                fg_rgb565: hex_to_rgb565("#FFFFFF"),
+                text: String::new(),
+            },
+        ];
+
+        {
+            let port = guard.port.as_mut().unwrap();
+
+            // 1. 写入 0x53 本地标签配色
+            let color_payload = build_set_tag_color_profile_payload(&color_entries);
+            let c_resp = exchange_on_port(
+                port.as_mut(),
+                &mut seq,
+                cmd::SET_TAG_COLOR_PROFILE,
+                &color_payload,
+                1500,
+            )?;
+            if c_resp.status != 0 {
+                guard.seq = seq;
+                return Err(DeviceError::DeviceStatus(c_resp.status));
+            }
+
+            // 2. 写入 2 个离线持久槽 (0x5D SET_PERSIST_TAGS) 及 offline_local_mask
+            for slot in settings.persist_slots.iter().take(2) {
+                let idx = (slot.slot_index as usize).min(1);
+                let bg = hex_to_rgb565(&slot.bg_color);
+                let fg = hex_to_rgb565(&slot.fg_color);
+                let clean_text: String = slot
+                    .text
+                    .chars()
+                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
+                    .take(40)
+                    .collect();
+                let payload = build_set_persist_tag_payload(
+                    idx as u8,
+                    slot.enabled,
+                    bg,
+                    fg,
+                    Some(mask),
+                    &clean_text,
+                );
+                let p_resp = exchange_on_port(
+                    port.as_mut(),
+                    &mut seq,
+                    cmd::SET_PERSIST_TAGS,
+                    &payload,
+                    1500,
+                )?;
+                if p_resp.status != 0 {
+                    guard.seq = seq;
+                    return Err(DeviceError::DeviceStatus(p_resp.status));
+                }
+                saved_slots[idx] = PersistTagSlot {
+                    slot_index: idx as u8,
+                    enabled: slot.enabled,
+                    bg_rgb565: bg,
+                    fg_rgb565: fg,
+                    text: clean_text,
+                };
+            }
+        }
+
+        // 更新缓存并立即刷新副屏离线布局
+        let persist_data = PersistTagsData {
+            offline_local_mask: mask,
+            slots: saved_slots,
+        };
+        if let Some(ref mut cache) = guard.hw_cache {
+            cache.persist_tags = Some(persist_data);
+            cache.tag_colors = Some(color_entries);
+        }
+        let offline_ids = guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::offline_home_tag_ids)
+            .unwrap_or_else(|| vec![1, 2, 3]);
+        {
+            let port = guard.port.as_mut().unwrap();
+            for id in 9u8..=13u8 {
+                let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
+                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            }
+            let home_payload = build_set_home_payload(skin, &offline_ids);
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+        }
+        guard.seq = seq;
+        guard.last_pushed_dynamic_ids.clear();
+        guard.online_takeover_active = false;
+
+        Ok(guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::to_offline_tags_view)
+            .unwrap_or(settings))
+    }
+
+    /// 在线接管底部标签推送（0x53 配色 + 0x33 动态文本 TTL=30s + 0x32 顺序）；
+    /// 关闭接管时：若此前接管过则自动恢复离线 SET_HOME + 清动态槽；若从未接管则不发送任何覆盖命令！
     pub fn push_online_tags(
         &self,
         assignments: &[(u8, Option<String>, String, String)],
@@ -350,22 +743,38 @@ impl DeviceManager {
             .and_then(|c| c.device_settings.as_ref())
             .map(|d| d.skin)
             .unwrap_or(0);
+        let offline_ids = guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::offline_home_tag_ids)
+            .unwrap_or_else(|| vec![1, 2, 3]);
         let mut seq = guard.seq;
         let prev_dynamic = guard.last_pushed_dynamic_ids.clone();
         let prev_colors = guard.last_tag_color_entries;
 
-        let port = guard.port.as_mut().unwrap();
-
         if !active {
-            // 关闭在线接管：立即向之前推过的动态 tag_id 发 ttl=0 清除，硬件回落显示离线 Flash 标签
-            for id in prev_dynamic {
-                let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
-                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            // 未曾接管过时什么都不发，完全保持设备自身 Flash 离线状态！
+            if !guard.online_takeover_active {
+                return Ok(());
+            }
+            {
+                let port = guard.port.as_mut().unwrap();
+                for id in prev_dynamic {
+                    let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
+                    let _ =
+                        exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+                }
+                let home_payload = build_set_home_payload(skin, &offline_ids);
+                let _ =
+                    exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
             }
             guard.seq = seq;
             guard.last_pushed_dynamic_ids.clear();
+            guard.online_takeover_active = false;
             return Ok(());
         }
+
+        let port = guard.port.as_mut().unwrap();
 
         // 1. 若原生日期/星期/农历 (1..=3) 配色有变化，下发 0x53 SET_TAG_COLOR_PROFILE
         let mut color_entries: [(u8, u16, u16); 8] = [(0, 0, 0); 8];
@@ -422,6 +831,7 @@ impl DeviceManager {
             guard.last_tag_color_entries = Some(colors);
         }
         guard.last_pushed_dynamic_ids = next_dynamic;
+        guard.online_takeover_active = true;
         Ok(())
     }
 
@@ -491,6 +901,8 @@ impl DeviceManager {
             device_settings: None,
             brightness: None,
             face_ext: None,
+            persist_tags: None,
+            tag_colors: None,
         });
 
         // 若尚未回读过，先回读一次以保护 Studio 颜色字段
@@ -844,10 +1256,20 @@ fn read_all_hardware_settings(
         Ok(resp) if resp.status == 0 => parse_face_ext_response(&resp.data).ok(),
         _ => None,
     };
+    let persist_tags = match exchange_on_port(port, seq, cmd::GET_PERSIST_TAGS, &[], 1200) {
+        Ok(resp) if resp.status == 0 => parse_persist_tags_response(&resp.data).ok(),
+        _ => None,
+    };
+    let tag_colors = match exchange_on_port(port, seq, cmd::GET_TAG_COLOR_PROFILE, &[], 1200) {
+        Ok(resp) if resp.status == 0 => parse_tag_color_profile_response(&resp.data).ok(),
+        _ => None,
+    };
     HardwareSettingsCache {
         device_settings,
         brightness,
         face_ext,
+        persist_tags,
+        tag_colors,
     }
 }
 

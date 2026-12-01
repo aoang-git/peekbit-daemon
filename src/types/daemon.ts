@@ -22,6 +22,41 @@ export type OnlineTagKind =
   | 'github'
   | 'custom';
 
+export interface OnlineTagFormat {
+  mode?:
+    | 'both'
+    | 'cpu'
+    | 'ram'
+    | 'rotate'
+    | 'down'
+    | 'up'
+    | 'auto'
+    | 'full'
+    | 'compact'
+    | 'temp_cond'
+    | 'temp_only'
+    | 'k'
+    | 'w'
+    | 'raw';
+  rotateSec?: number;
+  showPercent?: boolean;
+  showPrefix?: boolean;
+  primaryPrefix?: string;
+  secondaryPrefix?: string;
+  suffix?: string;
+  netBasis?: 'byte' | 'bit';
+  netScale?: 'auto' | 'k' | 'm' | 'g';
+  unitK?: string;
+  unitM?: string;
+  unitG?: string;
+}
+
+export interface TagPreviewResult {
+  text: string;
+  statusText?: string;
+  statusTone?: 'ok' | 'warn' | 'error';
+}
+
 export interface OnlineTagItem {
   id: string;
   kind: OnlineTagKind;
@@ -29,6 +64,30 @@ export interface OnlineTagItem {
   bgColor: string;
   fgColor: string;
   param?: string;
+  format?: OnlineTagFormat;
+}
+
+export interface OfflineLocalTagView {
+  tagId: number; // 1=日期, 2=星期, 3=农历
+  enabled: boolean;
+  customColor: boolean;
+  bgColor: string;
+  fgColor: string;
+}
+
+export interface OfflinePersistSlotView {
+  slotIndex: number; // 0 -> 14, 1 -> 15
+  tagId: number;
+  enabled: boolean;
+  bgColor: string;
+  fgColor: string;
+  text: string;
+}
+
+export interface OfflineTagsSettings {
+  syncedFromDevice: boolean;
+  localTags: OfflineLocalTagView[];
+  persistSlots: OfflinePersistSlotView[];
 }
 
 export type AgentSourceMode = 'off' | 'file' | 'plugin' | 'hybrid';
@@ -89,6 +148,7 @@ export interface DaemonConfig {
   };
   collectors: {
     onlineTagsEnabled: boolean;
+    fastRefreshMs: number;
     onlineTags: OnlineTagItem[];
     selectedTags?: number[];
     customAsciiTags?: string[];

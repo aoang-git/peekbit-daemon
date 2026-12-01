@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -6,27 +6,52 @@ import {
   ChevronUp,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
-import { getOnlineTagPreviews, pushOnlineTagsNow } from '../services/daemonApi';
+import {
+  getOfflineTagsSettings,
+  getOnlineTagPreviews,
+  previewOfflineTagsNow,
+  pushOnlineTagsNow,
+  saveOfflineTagsSettings,
+} from '../services/daemonApi';
 import type {
   DaemonConfig,
   DaemonRuntimeSummary,
+  OfflineTagsSettings,
+  OnlineTagFormat,
   OnlineTagItem,
   OnlineTagKind,
+  TagPreviewResult,
 } from '../types/daemon';
 
-/** 高对比自动分配配色池（添加新标签时按未使用优先自动分配） */
+/** 明快活泼高饱和配色池（添加新标签时按未使用优先自动分配） */
 const TAG_COLOR_PALETTE: Array<{ name: string; bg: string; fg: string }> = [
-  { name: '珊瑚红', bg: '#E73831', fg: '#FFFFFF' },
-  { name: '深海青', bg: '#164E63', fg: '#CFFAFE' },
-  { name: '暗夜蓝', bg: '#1E3A5F', fg: '#DBEAFE' },
-  { name: '焦糖橙', bg: '#9A3412', fg: '#FFEDD5' },
-  { name: '森林绿', bg: '#14532D', fg: '#DCFCE7' },
-  { name: '靛蓝紫', bg: '#4C1D95', fg: '#EDE9FE' },
-  { name: '玫瑰莓', bg: '#831843', fg: '#FCE7F3' },
-  { name: '石墨灰', bg: '#334155', fg: '#F1F5F9' },
+  { name: '珊瑚红', bg: '#FF4D4F', fg: '#FFFFFF' },
+  { name: '活力橙', bg: '#FF6B2B', fg: '#FFFFFF' },
+  { name: '晴空蓝', bg: '#1890FF', fg: '#FFFFFF' },
+  { name: '翡翠绿', bg: '#16B364', fg: '#FFFFFF' },
+  { name: '紫罗兰', bg: '#7C4DFF', fg: '#FFFFFF' },
+  { name: '湖水青', bg: '#00B4D8', fg: '#FFFFFF' },
+  { name: '樱花粉', bg: '#F43F8E', fg: '#FFFFFF' },
+  { name: '柠檬黄', bg: '#FACC15', fg: '#18181B' },
+];
+
+const FAST_REFRESH_PRESETS = [
+  { label: '100ms', ms: 100 },
+  { label: '500ms', ms: 500 },
+  { label: '1s', ms: 1000 },
+  { label: '2s', ms: 2000 },
+  { label: '5s', ms: 5000 },
+  { label: '10s', ms: 10000 },
+];
+
+const LOCAL_OFFLINE_META = [
+  { tagId: 1, name: '日期', sample: '12/02', factoryBg: '#E73831', factoryFg: '#FFFFFF' },
+  { tagId: 2, name: '星期', sample: '周二', factoryBg: '#18AA5A', factoryFg: '#FFFFFF' },
+  { tagId: 3, name: '农历', sample: '农历十月', factoryBg: '#219AFF', factoryFg: '#FFFFFF' },
 ];
 
 const TAG_KIND_META: Record<
@@ -43,9 +68,17 @@ const TAG_KIND_META: Record<
   date: { label: '日期', group: '固件原生', hint: '设备本地渲染（如 12/02）' },
   week: { label: '星期', group: '固件原生', hint: '设备本地渲染（如 周二）' },
   lunar: { label: '农历', group: '固件原生', hint: '设备本地渲染中文农历' },
-  ip: { label: '局域网 IP', group: '本机零依赖', hint: '自动读取当前活动网卡 IPv4' },
-  net: { label: '实时网速', group: '本机零依赖', hint: '自动采样上下行网速（零驱动）' },
-  sys_load: { label: 'CPU / 内存', group: '本机零依赖', hint: '本机 CPU 占用率与内存占用率' },
+  ip: { label: '局域网 IP', group: '本机零依赖', hint: '自动读取真实局域网 IPv4（跳过代理 TUN）' },
+  net: {
+    label: '实时网速',
+    group: '本机零依赖',
+    hint: '支持下载/上传单独显示或自动切换最快项，并自定义前后缀',
+  },
+  sys_load: {
+    label: '硬件性能',
+    group: '本机零依赖',
+    hint: '支持 CPU / RAM 单独或组合显示，并自定义 % 与前后缀',
+  },
   weather: {
     label: '城市天气',
     group: '在线数据',
@@ -65,10 +98,10 @@ const TAG_KIND_META: Record<
   github: {
     label: 'GitHub',
     group: '在线数据',
-    paramLabel: '用户名 或 owner/repo',
-    paramPlaceholder: '如：torvalds 或 tauri-apps/tauri',
+    paramLabel: '仓库链接 / 用户名',
+    paramPlaceholder: '如：https://github.com/tauri-apps/tauri 或 torvalds',
     defaultParam: '',
-    hint: '填用户名显示 Followers，填 owner/repo 显示 Stars',
+    hint: '粘贴完整仓库链接或 owner/repo 获取 Stars，填用户名获取 Followers',
   },
   custom: {
     label: '自定义文本',
@@ -95,26 +128,86 @@ const ADDABLE_KINDS: OnlineTagKind[] = [
 
 const MAX_ONLINE_TAGS = 5;
 
+function validateAsciiAffix(value: string): string | null {
+  if (value.length > 12) return '最多 12 个字符';
+  if (/[^\x20-\x7E]/.test(value)) return '仅支持英文/数字/常用符号（ASCII）';
+  return null;
+}
+
 interface OnlineTagsPanelProps {
+  viewMode: 'offline' | 'online';
   config: DaemonConfig;
   summary: DaemonRuntimeSummary;
   onUpdateConfig: (updater: (prev: DaemonConfig) => DaemonConfig) => void;
 }
 
 export function OnlineTagsPanel({
+  viewMode,
   config,
   summary,
   onUpdateConfig,
 }: OnlineTagsPanelProps) {
   const tags = config.collectors.onlineTags ?? [];
   const enabled = config.collectors.onlineTagsEnabled ?? true;
+  const fastRefreshMs = config.collectors.fastRefreshMs ?? 2000;
 
   const [expandedId, setExpandedId] = useState<string | null>(() => tags[0]?.id ?? null);
   const [addKind, setAddKind] = useState<OnlineTagKind>('weather');
-  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [previews, setPreviews] = useState<Record<string, TagPreviewResult>>({});
   const [pushing, setPushing] = useState(false);
+  const [affixError, setAffixError] = useState<Record<string, string>>({});
+  // 在线参数输入框本地草稿 + 600ms 防抖（打字零卡顿，停止输入或回车/失焦后才查询）
+  const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
+  const paramTimersRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
+    return () => {
+      Object.values(paramTimersRef.current).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  // 离线标签（Flash Domain 1）状态
+  const [offlineData, setOfflineData] = useState<OfflineTagsSettings>({
+    syncedFromDevice: false,
+    localTags: LOCAL_OFFLINE_META.map((m) => ({
+      tagId: m.tagId,
+      enabled: true,
+      customColor: false,
+      bgColor: m.factoryBg,
+      fgColor: m.factoryFg,
+    })),
+    persistSlots: [
+      { slotIndex: 0, tagId: 14, enabled: false, bgColor: '#425963', fgColor: '#FFFFFF', text: '' },
+      { slotIndex: 1, tagId: 15, enabled: false, bgColor: '#425963', fgColor: '#FFFFFF', text: '' },
+    ],
+  });
+  const [offlineDirty, setOfflineDirty] = useState(false);
+  const [offlineBusy, setOfflineBusy] = useState(false);
+  const [offlineFeedback, setOfflineFeedback] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
+
+  // 切到离线/在线子页时：立刻推送刷新硬件，且离线页自动从缓存回读真实配置
+  useEffect(() => {
+    if (viewMode === 'offline') {
+      void getOfflineTagsSettings(false).then((data) => {
+        setOfflineData(data);
+        setOfflineDirty(false);
+      });
+      if (summary.deviceConnected) {
+        void previewOfflineTagsNow().catch(() => {});
+      }
+    } else if (summary.deviceConnected) {
+      void pushOnlineTagsNow()
+        .then(setPreviews)
+        .catch(() => {});
+    }
+  }, [viewMode, summary.deviceConnected]);
+
+  // 在线标签每 5s 拉取实时预览文本
+  useEffect(() => {
+    if (viewMode !== 'online') return;
     let active = true;
     const pull = () => {
       void getOnlineTagPreviews().then((map) => {
@@ -127,7 +220,7 @@ export function OnlineTagsPanel({
       active = false;
       window.clearInterval(timer);
     };
-  }, [tags.length]);
+  }, [viewMode, tags]);
 
   const pickAutoColor = (existing: OnlineTagItem[]): { bg: string; fg: string } => {
     const usedBgs = new Set(existing.map((t) => t.bgColor.toUpperCase()));
@@ -145,6 +238,64 @@ export function OnlineTagsPanel({
         onlineTags: updater(c.collectors.onlineTags ?? []),
       },
     }));
+  };
+
+  const updateTagFormat = (
+    id: string,
+    updater: (prev: OnlineTagFormat) => OnlineTagFormat,
+  ) => {
+    updateTags((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, format: updater(t.format ?? {}) } : t)),
+    );
+  };
+
+  const handleAffixChange = (
+    itemId: string,
+    field: 'primaryPrefix' | 'secondaryPrefix' | 'suffix' | 'unitK' | 'unitM' | 'unitG',
+    raw: string,
+  ) => {
+    const errKey = `${itemId}:${field}`;
+    const maxLen = field.startsWith('unit') ? 8 : 12;
+    const err = raw.length > maxLen ? `最多 ${maxLen} 个字符` : validateAsciiAffix(raw);
+    if (err) {
+      setAffixError((prev) => ({ ...prev, [errKey]: err }));
+      return;
+    }
+    setAffixError((prev) => {
+      if (!(errKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[errKey];
+      return next;
+    });
+    updateTagFormat(itemId, (f) => ({ ...f, [field]: raw }));
+  };
+
+  const commitParamNow = (itemId: string, value: string) => {
+    const existingTimer = paramTimersRef.current[itemId];
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+      delete paramTimersRef.current[itemId];
+    }
+    updateTags((prev) => prev.map((t) => (t.id === itemId ? { ...t, param: value } : t)));
+    setParamDrafts((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  };
+
+  const handleParamInput = (itemId: string, kind: OnlineTagKind, rawInput: string) => {
+    const cleaned =
+      kind === 'custom'
+        ? rawInput.replace(/[^\x20-\x7E]/g, '').slice(0, 40)
+        : rawInput.slice(0, 120);
+    setParamDrafts((prev) => ({ ...prev, [itemId]: cleaned }));
+    const existingTimer = paramTimersRef.current[itemId];
+    if (existingTimer) window.clearTimeout(existingTimer);
+    paramTimersRef.current[itemId] = window.setTimeout(() => {
+      commitParamNow(itemId, cleaned);
+    }, 600);
   };
 
   const handleAddTag = () => {
@@ -190,46 +341,399 @@ export function OnlineTagsPanel({
     }
   };
 
-  return (
-    <div className="flex flex-col gap-3.5">
-      {/* 顶部双套标签说明与总接管开关 */}
-      <section className="mica-card flex flex-wrap items-center justify-between gap-3 rounded-[14px] px-4 py-3.5">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-900">
-            <span>连接后在线接管底部标签</span>
-            <span className="rounded-full bg-black/[0.06] px-2 py-0.5 font-mono-num text-[11px] font-medium text-slate-600">
-              {tags.length} / {MAX_ONLINE_TAGS}
+  const handleRefreshOffline = async () => {
+    setOfflineBusy(true);
+    try {
+      const fresh = await getOfflineTagsSettings(true);
+      setOfflineData(fresh);
+      setOfflineDirty(false);
+      setOfflineFeedback({
+        text: fresh.syncedFromDevice ? '已从设备 Flash 回读离线标签配置' : '当前未连接设备',
+        isError: !fresh.syncedFromDevice,
+      });
+    } finally {
+      setOfflineBusy(false);
+    }
+  };
+
+  const handleSaveOffline = async () => {
+    setOfflineBusy(true);
+    try {
+      const saved = await saveOfflineTagsSettings(offlineData);
+      setOfflineData(saved);
+      setOfflineDirty(false);
+      setOfflineFeedback({ text: '离线标签已写入设备 Flash 并刷新显示' });
+    } catch (e) {
+      setOfflineFeedback({ text: `写入失败: ${String(e)}`, isError: true });
+    } finally {
+      setOfflineBusy(false);
+    }
+  };
+
+  // ==================== 视图 A：离线标签（设备 Flash Domain 1） ====================
+  if (viewMode === 'offline') {
+    return (
+      <div className="flex flex-col gap-3.5">
+        <section className="mica-card flex flex-wrap items-center justify-between gap-3 rounded-[14px] px-4 py-3">
+          <div className="flex items-center gap-2 text-[12.5px]">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                summary.deviceConnected && offlineData.syncedFromDevice
+                  ? 'bg-[#2fbf71]'
+                  : 'bg-[#f5a524]'
+              }`}
+            />
+            <span className="font-medium text-slate-800">
+              {!summary.deviceConnected
+                ? '未连接设备（连接后自动回读 Flash 离线标签）'
+                : offlineDirty
+                  ? '已切至离线标签预览 · 有未写入修改'
+                  : '已与设备 Flash 离线标签同步'}
             </span>
           </div>
-          <p className="mt-0.5 text-[11.5px] text-slate-500">
-            设备独立运行时显示 Flash 离线标签；连接上位机后按下方顺序与配色自动接管推送，断开后自动恢复。
-          </p>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!summary.deviceConnected || offlineBusy}
+              onClick={() => void handleRefreshOffline()}
+              className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-3 py-1.5 text-[12px] font-medium text-slate-700 disabled:opacity-45"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重新回读
+            </button>
+            <button
+              type="button"
+              disabled={!summary.deviceConnected || offlineBusy || !offlineDirty}
+              onClick={() => void handleSaveOffline()}
+              className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {offlineBusy ? '写入中...' : '保存至设备 Flash'}
+            </button>
+          </div>
+        </section>
+
+        {offlineFeedback && (
+          <div
+            className={`rounded-[10px] px-3.5 py-2 text-[12px] ${
+              offlineFeedback.isError
+                ? 'bg-red-100/80 text-red-700'
+                : 'bg-emerald-100/80 text-emerald-800'
+            }`}
+          >
+            {offlineFeedback.text}
+          </div>
+        )}
+
+        {/* 1. 离线原生标签（日期 / 星期 / 农历） */}
+        <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+          <div>
+            <h3 className="text-[14px] font-semibold text-slate-900">
+              设备原生离线标签（独立运行时显示）
+            </h3>
+            <p className="text-[11.5px] text-slate-500">
+              对齐 PeekBit Studio 离线逻辑，脱机或未开启在线接管时直接由固件本地渲染。
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {offlineData.localTags.map((local, idx) => {
+              const meta = LOCAL_OFFLINE_META[idx];
+              return (
+                <div
+                  key={local.tagId}
+                  className="mica-pill flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] px-3 py-2"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="inline-flex items-center rounded-full px-2.5 py-0.5 font-mono-num text-[11.5px] font-semibold"
+                      style={{ backgroundColor: local.bgColor, color: local.fgColor }}
+                    >
+                      {meta.sample}
+                    </span>
+                    <span className="text-[13px] font-medium text-slate-800">{meta.name}</span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                      <span>底</span>
+                      <input
+                        type="color"
+                        value={local.bgColor}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          setOfflineData((prev) => ({
+                            ...prev,
+                            localTags: prev.localTags.map((t) =>
+                              t.tagId === local.tagId
+                                ? { ...t, customColor: true, bgColor: val }
+                                : t,
+                            ),
+                          }));
+                          setOfflineDirty(true);
+                        }}
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </label>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                      <span>字</span>
+                      <input
+                        type="color"
+                        value={local.fgColor}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          setOfflineData((prev) => ({
+                            ...prev,
+                            localTags: prev.localTags.map((t) =>
+                              t.tagId === local.tagId
+                                ? { ...t, customColor: true, fgColor: val }
+                                : t,
+                            ),
+                          }));
+                          setOfflineDirty(true);
+                        }}
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                    </label>
+                    {local.customColor && (
+                      <button
+                        type="button"
+                        title="恢复出厂默认色"
+                        onClick={() => {
+                          setOfflineData((prev) => ({
+                            ...prev,
+                            localTags: prev.localTags.map((t) =>
+                              t.tagId === local.tagId
+                                ? {
+                                    ...t,
+                                    customColor: false,
+                                    bgColor: meta.factoryBg,
+                                    fgColor: meta.factoryFg,
+                                  }
+                                : t,
+                            ),
+                          }));
+                          setOfflineDirty(true);
+                        }}
+                        className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <ToggleSwitch
+                      checked={local.enabled}
+                      ariaLabel={`离线显示${meta.name}`}
+                      onChange={(val) => {
+                        setOfflineData((prev) => ({
+                          ...prev,
+                          localTags: prev.localTags.map((t) =>
+                            t.tagId === local.tagId ? { ...t, enabled: val } : t,
+                          ),
+                        }));
+                        setOfflineDirty(true);
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 2. 离线持久化自定义槽 × 2（tag_id 14 / 15） */}
+        <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+          <div>
+            <h3 className="text-[14px] font-semibold text-slate-900">
+              离线持久化自定义字符槽（× 2）
+            </h3>
+            <p className="text-[11.5px] text-slate-500">
+              保存在设备 Flash（Domain 1），仅支持 1–40 位可打印 ASCII 字符，脱机断电不丢失。
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2.5">
+            {offlineData.persistSlots.map((slot) => (
+              <div
+                key={slot.slotIndex}
+                className="mica-pill flex flex-col gap-2.5 rounded-[10px] p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-num text-[12px] font-semibold text-slate-700">
+                      离线槽 {slot.slotIndex + 1}
+                    </span>
+                    <span
+                      className="inline-flex max-w-[180px] truncate rounded-full px-2.5 py-0.5 font-mono-num text-[11px] font-semibold"
+                      style={{ backgroundColor: slot.bgColor, color: slot.fgColor }}
+                    >
+                      {slot.text || 'EMPTY'}
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={slot.enabled}
+                    ariaLabel={`启用离线槽 ${slot.slotIndex + 1}`}
+                    onChange={(val) => {
+                      setOfflineData((prev) => ({
+                        ...prev,
+                        persistSlots: prev.persistSlots.map((s) =>
+                          s.slotIndex === slot.slotIndex ? { ...s, enabled: val } : s,
+                        ),
+                      }));
+                      setOfflineDirty(true);
+                    }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <input
+                    type="text"
+                    value={slot.text}
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/[^\x20-\x7E]/g, '').slice(0, 40);
+                      setOfflineData((prev) => ({
+                        ...prev,
+                        persistSlots: prev.persistSlots.map((s) =>
+                          s.slotIndex === slot.slotIndex ? { ...s, text: clean } : s,
+                        ),
+                      }));
+                      setOfflineDirty(true);
+                    }}
+                    placeholder="输入 1–40 位 ASCII 字符"
+                    className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+                  />
+                  <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    <span>底</span>
+                    <input
+                      type="color"
+                      value={slot.bgColor}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setOfflineData((prev) => ({
+                          ...prev,
+                          persistSlots: prev.persistSlots.map((s) =>
+                            s.slotIndex === slot.slotIndex ? { ...s, bgColor: val } : s,
+                          ),
+                        }));
+                        setOfflineDirty(true);
+                      }}
+                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                  </label>
+                  <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    <span>字</span>
+                    <input
+                      type="color"
+                      value={slot.fgColor}
+                      onChange={(e) => {
+                        const val = e.target.value.toUpperCase();
+                        setOfflineData((prev) => ({
+                          ...prev,
+                          persistSlots: prev.persistSlots.map((s) =>
+                            s.slotIndex === slot.slotIndex ? { ...s, fgColor: val } : s,
+                          ),
+                        }));
+                        setOfflineDirty(true);
+                      }}
+                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ==================== 视图 B：在线标签（手风琴列表，最多 5 项） ====================
+  return (
+    <div className="flex flex-col gap-3.5">
+      {/* 顶部在线接管总开关 + 网速/硬件性能刷新率 */}
+      <section className="mica-card flex flex-col gap-3 rounded-[14px] px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 text-[14px] font-semibold text-slate-900">
+              <span>连接后在线接管底部标签</span>
+              <span className="rounded-full bg-black/[0.06] px-2 py-0.5 font-mono-num text-[11px] font-medium text-slate-600">
+                {tags.length} / {MAX_ONLINE_TAGS}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11.5px] text-slate-500">
+              开启后连接成功直接覆盖并持续续租；关闭后连接时不接管，设备保持离线标签显示。
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              disabled={pushing}
+              onClick={() => void handlePushNow()}
+              className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-slate-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${pushing ? 'animate-spin' : ''}`} />
+              {summary.deviceConnected ? '立即推送' : '刷新预览'}
+            </button>
+            <ToggleSwitch
+              checked={enabled}
+              ariaLabel="连接后在线接管底部标签"
+              onChange={(val) =>
+                onUpdateConfig((c) => ({
+                  ...c,
+                  collectors: { ...c.collectors, onlineTagsEnabled: val },
+                }))
+              }
+            />
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2.5">
-          <button
-            type="button"
-            disabled={pushing}
-            onClick={() => void handlePushNow()}
-            className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-slate-700 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${pushing ? 'animate-spin' : ''}`} />
-            {summary.deviceConnected ? '立即推送' : '刷新预览'}
-          </button>
-          <ToggleSwitch
-            checked={enabled}
-            ariaLabel="连接后在线接管底部标签"
-            onChange={(val) =>
-              onUpdateConfig((c) => ({
-                ...c,
-                collectors: { ...c.collectors, onlineTagsEnabled: val },
-              }))
-            }
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
+          <span className="text-[12px] font-medium text-slate-700">
+            网速 / 硬件性能刷新率
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+              {FAST_REFRESH_PRESETS.map((p) => (
+                <button
+                  key={p.ms}
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      collectors: { ...c.collectors, fastRefreshMs: p.ms },
+                    }))
+                  }
+                  className={`cursor-pointer rounded-[6px] px-2 py-0.5 font-mono-num text-[11px] font-medium transition ${
+                    fastRefreshMs === p.ms
+                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              min={100}
+              max={10000}
+              step={100}
+              value={fastRefreshMs}
+              onChange={(e) => {
+                const v = Math.max(100, Math.min(10000, Number(e.target.value) || 100));
+                onUpdateConfig((c) => ({
+                  ...c,
+                  collectors: { ...c.collectors, fastRefreshMs: v },
+                }));
+              }}
+              className="mica-btn w-18 rounded-[7px] px-2 py-0.5 text-center font-mono-num text-[11.5px] outline-none"
+            />
+            <span className="font-mono-num text-[11px] text-slate-500">ms</span>
+          </div>
         </div>
       </section>
 
-      {/* 手风琴菜单列表（最多 5 项，支持排序、开关、自动/手动配色、参数设置） */}
+      {/* 手风琴列表（最多 5 个） */}
       <section
         className={`flex flex-col gap-2 transition-opacity ${!enabled ? 'opacity-60' : ''}`}
       >
@@ -241,14 +745,16 @@ export function OnlineTagsPanel({
           tags.map((item, idx) => {
             const meta = TAG_KIND_META[item.kind] ?? TAG_KIND_META.custom;
             const isExpanded = expandedId === item.id;
-            const liveText = previews[item.id] ?? (item.param || meta.label);
+            const previewObj = previews[item.id];
+            const liveText = previewObj?.text ?? (item.param || meta.label);
+            const fmt = item.format ?? {};
 
             return (
               <div
                 key={item.id}
                 className="mica-card overflow-hidden rounded-[13px] transition-all"
               >
-                {/* 手风琴折叠头部 */}
+                {/* 折叠头部 */}
                 <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5">
                   <button
                     type="button"
@@ -259,7 +765,6 @@ export function OnlineTagsPanel({
                       {idx + 1}
                     </span>
 
-                    {/* 副屏真实风格胶囊预览 */}
                     <span
                       className="inline-flex max-w-[190px] shrink-0 items-center truncate rounded-full px-2.5 py-0.5 font-mono-num text-[11.5px] font-semibold shadow-xs"
                       style={{
@@ -278,7 +783,6 @@ export function OnlineTagsPanel({
                     </div>
                   </button>
 
-                  {/* 右侧操作：上下调序 + 启用开关 + 删除 + 展开箭头 */}
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
@@ -339,10 +843,592 @@ export function OnlineTagsPanel({
                   <div className="flex flex-col gap-3 border-t border-black/[0.06] bg-white/45 px-4 pb-3.5 pt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500">
                       <span>{meta.hint}</span>
-                      <span className="font-mono-num text-slate-600">当前预览：{liveText}</span>
+                      <span className="font-mono-num text-slate-600">实时输出：{liveText}</span>
                     </div>
 
-                    {/* 参数输入框（仅需要参数的标签展示） */}
+                    {/* 在线数据源中文状态反馈（城市天气 / B站 / GitHub） */}
+                    {previewObj?.statusText && (
+                      <div
+                        className={`rounded-[8px] px-3 py-1.5 text-[12px] font-medium ${
+                          previewObj.statusTone === 'ok'
+                            ? 'bg-emerald-100/80 text-emerald-800'
+                            : previewObj.statusTone === 'error'
+                              ? 'bg-red-100/80 text-red-700'
+                              : 'bg-amber-100/85 text-amber-800'
+                        }`}
+                      >
+                        {previewObj.statusText}
+                      </div>
+                    )}
+
+                    {/* 局域网 IP（ip）专属配置：前缀留空仅显数字 + 精简模式 */}
+                    {item.kind === 'ip' && (
+                      <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] font-medium text-slate-700">
+                              精简模式（不显示 192.168.）
+                            </span>
+                            <ToggleSwitch
+                              checked={(fmt.mode ?? 'full') === 'compact'}
+                              ariaLabel="IP 精简模式"
+                              onChange={(v) =>
+                                updateTagFormat(item.id, (f) => ({
+                                  ...f,
+                                  mode: v ? 'compact' : 'full',
+                                }))
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">
+                              自定义前缀（留空仅显示 IP 数字）
+                            </label>
+                            <input
+                              type="text"
+                              value={fmt.primaryPrefix ?? 'IP '}
+                              onChange={(e) =>
+                                handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                              }
+                              placeholder="留空不显示前缀"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:primaryPrefix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:primaryPrefix`]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">自定义后缀（可选）</label>
+                            <input
+                              type="text"
+                              value={fmt.suffix ?? ''}
+                              onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
+                              placeholder="留空"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:suffix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:suffix`]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 城市天气（weather）专属配置：查询城市与显示前缀/单位分离 */}
+                    {item.kind === 'weather' && (
+                      <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-slate-700">显示内容</span>
+                          <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                            {(
+                              [
+                                ['temp_cond', '温度 + 天气'],
+                                ['temp_only', '仅温度'],
+                              ] as const
+                            ).map(([m, label]) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => updateTagFormat(item.id, (f) => ({ ...f, mode: m }))}
+                                className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                  (fmt.mode ?? 'temp_cond') === m
+                                    ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">
+                              显示前缀（ASCII，与查询城市独立）
+                            </label>
+                            <input
+                              type="text"
+                              value={fmt.primaryPrefix ?? ''}
+                              onChange={(e) =>
+                                handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                              }
+                              placeholder="如 SH 或留空"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:primaryPrefix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:primaryPrefix`]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">
+                              温度单位（ASCII，默认 C）
+                            </label>
+                            <input
+                              type="text"
+                              value={fmt.suffix ?? 'C'}
+                              onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
+                              placeholder="C"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:suffix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:suffix`]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[10.5px] text-slate-400">
+                          注：固件自定义动态槽（9–13）严格校验 ASCII，暂不支持直接下发 UTF-8「℃」，默认使用「C」。
+                        </p>
+                      </div>
+                    )}
+
+                    {/* B站粉丝数 / GitHub 专属配置：前缀 + K/W/完整数字单位 + 后缀 */}
+                    {(item.kind === 'bilibili' || item.kind === 'github') && (
+                      <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-slate-700">数字单位</span>
+                          <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                            {(
+                              [
+                                ['k', 'K 千'],
+                                ['w', 'W 万'],
+                                ['raw', '完整数字'],
+                              ] as const
+                            ).map(([m, label]) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => updateTagFormat(item.id, (f) => ({ ...f, mode: m }))}
+                                className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                  (fmt.mode ?? 'k') === m
+                                    ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">
+                              自定义前缀（留空仅显示数字）
+                            </label>
+                            <input
+                              type="text"
+                              value={
+                                fmt.primaryPrefix ?? (item.kind === 'bilibili' ? 'BILI ' : 'GH ')
+                              }
+                              onChange={(e) =>
+                                handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                              }
+                              placeholder="留空不显示前缀"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:primaryPrefix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:primaryPrefix`]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">
+                              自定义后缀（如 * 或留空）
+                            </label>
+                            <input
+                              type="text"
+                              value={fmt.suffix ?? ''}
+                              onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
+                              placeholder="留空"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:suffix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:suffix`]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 硬件性能（sys_load）专属精细配置 */}
+                    {item.kind === 'sys_load' && (
+                      <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12px] font-medium text-slate-700">显示内容</span>
+                          <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                            {(
+                              [
+                                ['both', 'CPU + RAM'],
+                                ['cpu', '仅 CPU'],
+                                ['ram', '仅 RAM'],
+                                ['rotate', '自动轮换'],
+                              ] as const
+                            ).map(([m, label]) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => updateTagFormat(item.id, (f) => ({ ...f, mode: m }))}
+                                className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                  (fmt.mode ?? 'both') === m
+                                    ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {(fmt.mode ?? 'both') === 'rotate' && (
+                          <div className="flex items-center justify-between gap-2 rounded-[8px] bg-black/[0.03] px-2.5 py-1.5">
+                            <span className="text-[12px] text-slate-700">
+                              CPU / RAM 自动轮换间隔
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={1}
+                                max={60}
+                                value={fmt.rotateSec ?? 3}
+                                onChange={(e) => {
+                                  const sec = Math.max(
+                                    1,
+                                    Math.min(60, Number(e.target.value) || 1),
+                                  );
+                                  updateTagFormat(item.id, (f) => ({ ...f, rotateSec: sec }));
+                                }}
+                                className="mica-btn w-16 rounded-[7px] px-2 py-0.5 text-center font-mono-num text-[12px] outline-none"
+                              />
+                              <span className="text-[11.5px] text-slate-500">秒</span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] text-slate-700">显示 % 符号</span>
+                            <ToggleSwitch
+                              checked={fmt.showPercent ?? true}
+                              ariaLabel="显示百分号"
+                              onChange={(v) =>
+                                updateTagFormat(item.id, (f) => ({ ...f, showPercent: v }))
+                              }
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] text-slate-700">显示前缀字符</span>
+                            <ToggleSwitch
+                              checked={fmt.showPrefix ?? true}
+                              ariaLabel="显示前缀字符"
+                              onChange={(v) =>
+                                updateTagFormat(item.id, (f) => ({ ...f, showPrefix: v }))
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">CPU 前缀（ASCII）</label>
+                            <input
+                              type="text"
+                              disabled={!(fmt.showPrefix ?? true)}
+                              value={fmt.primaryPrefix ?? 'CPU '}
+                              onChange={(e) =>
+                                handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                              }
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none disabled:opacity-45"
+                            />
+                            {affixError[`${item.id}:primaryPrefix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:primaryPrefix`]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">RAM 前缀（ASCII）</label>
+                            <input
+                              type="text"
+                              disabled={!(fmt.showPrefix ?? true)}
+                              value={fmt.secondaryPrefix ?? 'RAM '}
+                              onChange={(e) =>
+                                handleAffixChange(item.id, 'secondaryPrefix', e.target.value)
+                              }
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none disabled:opacity-45"
+                            />
+                            {affixError[`${item.id}:secondaryPrefix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:secondaryPrefix`]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <label className="text-[11px] text-slate-500">自定义后缀（可选）</label>
+                            <input
+                              type="text"
+                              value={fmt.suffix ?? ''}
+                              onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
+                              placeholder="如空"
+                              className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                            />
+                            {affixError[`${item.id}:suffix`] && (
+                              <span className="text-[10.5px] text-red-600">
+                                {affixError[`${item.id}:suffix`]}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 实时网速（net）专属精细配置：显示方向 + 字节/比特 + 自动/固定单位 + 3档自定义单位 */}
+                    {item.kind === 'net' && (() => {
+                      const netBasis = fmt.netBasis ?? 'byte';
+                      const netScale = fmt.netScale ?? 'auto';
+                      const isFixed = netScale !== 'auto';
+                      const defK = netBasis === 'bit' ? 'Kb' : 'KB/s';
+                      const defM = netBasis === 'bit' ? 'Mb' : 'MB/s';
+                      const defG = netBasis === 'bit' ? 'Gb' : 'GB/s';
+
+                      return (
+                        <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[12px] font-medium text-slate-700">显示方向</span>
+                            <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                              {(
+                                [
+                                  ['both', '下载 + 上传'],
+                                  ['down', '仅下载'],
+                                  ['up', '仅上传'],
+                                  ['auto', '自动最快'],
+                                ] as const
+                              ).map(([m, label]) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => updateTagFormat(item.id, (f) => ({ ...f, mode: m }))}
+                                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                    (fmt.mode ?? 'both') === m
+                                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* 单位制（字节每秒 vs 比特每秒） + 自动/固定换算模式 */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12px] font-medium text-slate-700">单位制</span>
+                              <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                                {(
+                                  [
+                                    ['byte', '字节 (KB/s)'],
+                                    ['bit', '比特 (Kb/Mb)'],
+                                  ] as const
+                                ).map(([basis, label]) => (
+                                  <button
+                                    key={basis}
+                                    type="button"
+                                    onClick={() =>
+                                      updateTagFormat(item.id, (f) => ({
+                                        ...f,
+                                        netBasis: basis,
+                                        unitK: undefined,
+                                        unitM: undefined,
+                                        unitG: undefined,
+                                      }))
+                                    }
+                                    className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                      netBasis === basis
+                                        ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                        : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12px] font-medium text-slate-700">换算</span>
+                              <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateTagFormat(item.id, (f) => ({ ...f, netScale: 'auto' }))
+                                  }
+                                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                    !isFixed
+                                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  自动单位
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateTagFormat(item.id, (f) => ({
+                                      ...f,
+                                      netScale: isFixed ? f.netScale : 'm',
+                                    }))
+                                  }
+                                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                                    isFixed
+                                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  固定单位
+                                </button>
+                              </div>
+
+                              {isFixed && (
+                                <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
+                                  {(
+                                    [
+                                      ['k', fmt.unitK || defK],
+                                      ['m', fmt.unitM || defM],
+                                      ['g', fmt.unitG || defG],
+                                    ] as const
+                                  ).map(([sc, label]) => (
+                                    <button
+                                      key={sc}
+                                      type="button"
+                                      onClick={() =>
+                                        updateTagFormat(item.id, (f) => ({ ...f, netScale: sc }))
+                                      }
+                                      className={`cursor-pointer rounded-[6px] px-2 py-1 font-mono-num text-[11px] font-medium ${
+                                        netScale === sc
+                                          ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                          : 'text-slate-600'
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* 3 档单位自定义（K / M / G） */}
+                          <div className="grid grid-cols-3 gap-2.5">
+                            {(
+                              [
+                                ['unitK', 'K 档单位', defK],
+                                ['unitM', 'M 档单位', defM],
+                                ['unitG', 'G 档单位', defG],
+                              ] as const
+                            ).map(([field, label, defVal]) => (
+                              <div key={field} className="flex flex-col gap-1">
+                                <label className="text-[11px] text-slate-500">{label}</label>
+                                <input
+                                  type="text"
+                                  value={fmt[field] ?? defVal}
+                                  onChange={(e) =>
+                                    handleAffixChange(item.id, field, e.target.value)
+                                  }
+                                  placeholder={defVal}
+                                  className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                                />
+                                {affixError[`${item.id}:${field}`] && (
+                                  <span className="text-[10.5px] text-red-600">
+                                    {affixError[`${item.id}:${field}`]}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* 上传/下载前缀控制 */}
+                          <div className="flex items-center gap-2 border-t border-black/[0.05] pt-2">
+                            <span className="text-[12px] text-slate-700">显示上传/下载前缀</span>
+                            <ToggleSwitch
+                              checked={fmt.showPrefix ?? true}
+                              ariaLabel="显示网速前缀"
+                              onChange={(v) =>
+                                updateTagFormat(item.id, (f) => ({ ...f, showPrefix: v }))
+                              }
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[11px] text-slate-500">下载前缀（ASCII）</label>
+                              <input
+                                type="text"
+                                disabled={!(fmt.showPrefix ?? true)}
+                                value={fmt.primaryPrefix ?? 'D'}
+                                onChange={(e) =>
+                                  handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                                }
+                                className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none disabled:opacity-45"
+                              />
+                              {affixError[`${item.id}:primaryPrefix`] && (
+                                <span className="text-[10.5px] text-red-600">
+                                  {affixError[`${item.id}:primaryPrefix`]}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[11px] text-slate-500">上传前缀（ASCII）</label>
+                              <input
+                                type="text"
+                                disabled={!(fmt.showPrefix ?? true)}
+                                value={fmt.secondaryPrefix ?? 'U'}
+                                onChange={(e) =>
+                                  handleAffixChange(item.id, 'secondaryPrefix', e.target.value)
+                                }
+                                className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none disabled:opacity-45"
+                              />
+                              {affixError[`${item.id}:secondaryPrefix`] && (
+                                <span className="text-[10.5px] text-red-600">
+                                  {affixError[`${item.id}:secondaryPrefix`]}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-col gap-1">
+                              <label className="text-[11px] text-slate-500">自定义后缀（可选）</label>
+                              <input
+                                type="text"
+                                value={fmt.suffix ?? ''}
+                                onChange={(e) =>
+                                  handleAffixChange(item.id, 'suffix', e.target.value)
+                                }
+                                placeholder="留空"
+                                className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                              />
+                              {affixError[`${item.id}:suffix`] && (
+                                <span className="text-[10.5px] text-red-600">
+                                  {affixError[`${item.id}:suffix`]}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* 常规参数输入框（天气 / B站 / GitHub / 自定义，带 600ms 防抖与回车立即查询） */}
                     {meta.paramLabel && (
                       <div className="flex items-center justify-between gap-3">
                         <label className="shrink-0 text-[12px] font-medium text-slate-700">
@@ -350,15 +1436,17 @@ export function OnlineTagsPanel({
                         </label>
                         <input
                           type="text"
-                          value={item.param ?? ''}
-                          onChange={(e) => {
-                            const raw =
-                              item.kind === 'custom'
-                                ? e.target.value.replace(/[^\x20-\x7E]/g, '').slice(0, 40)
-                                : e.target.value.slice(0, 64);
-                            updateTags((prev) =>
-                              prev.map((t) => (t.id === item.id ? { ...t, param: raw } : t)),
-                            );
+                          value={paramDrafts[item.id] ?? item.param ?? ''}
+                          onChange={(e) => handleParamInput(item.id, item.kind, e.target.value)}
+                          onBlur={(e) => {
+                            if (item.id in paramDrafts) {
+                              commitParamNow(item.id, e.target.value);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && item.id in paramDrafts) {
+                              commitParamNow(item.id, paramDrafts[item.id]);
+                            }
                           }}
                           placeholder={meta.paramPlaceholder}
                           className="mica-btn w-64 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-900 outline-none"
@@ -416,7 +1504,6 @@ export function OnlineTagsPanel({
                         </label>
                       </div>
 
-                      {/* 协调配色快速选择 */}
                       <div className="flex items-center gap-1.5">
                         <span className="text-[11px] text-slate-400">快速配色</span>
                         {TAG_COLOR_PALETTE.map((preset) => (
