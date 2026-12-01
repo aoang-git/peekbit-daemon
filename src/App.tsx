@@ -37,6 +37,7 @@ import {
 import type {
   DaemonConfig,
   DaemonRuntimeSummary,
+  FirmwareProfileSelection,
   HardwareDisplaySettings,
   SerialPortInfo,
 } from './types/daemon';
@@ -226,22 +227,48 @@ export default function App() {
     const next = updater(config);
     setConfig(next);
     void saveDaemonConfig(next)
-      .then((saved) => {
+      .then(async (saved) => {
         setConfig(saved);
+        const latestSum = await getRuntimeSummary();
+        setSummary(latestSum);
         setSaveHint('已保存');
         window.setTimeout(() => setSaveHint(''), 1500);
       })
       .catch(() => setSaveHint('保存失败'));
   };
 
+  const visibleNavItems = useMemo(() => {
+    const caps = summary?.capabilities;
+    return NAV_ITEMS.filter((item) => {
+      if (!caps) return true;
+      if (item.id === 'agent') return caps.supportsAgentStatus;
+      if (item.id === 'monitor') return caps.supportsOnlineTags || caps.supportsHwMonitorStream;
+      if (item.id === 'alerts') return caps.supportsBuzzer;
+      return true;
+    }).map((item) =>
+      item.id === 'monitor' && caps?.supportsHwMonitorStream && !caps.supportsOnlineTags
+        ? { ...item, label: '性能监控' }
+        : item,
+    );
+  }, [summary?.capabilities]);
+
+  useEffect(() => {
+    if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeTab)) {
+      setActiveTab('device');
+    }
+  }, [visibleNavItems, activeTab]);
+
   const tabMeta = useMemo(() => {
+    const isHwMonitor = summary?.capabilities.supportsHwMonitorStream;
     switch (activeTab) {
       case 'device':
-        return { title: '设备', desc: '管理硬件连接、固件信息及基础守护设置。' };
+        return { title: '设备', desc: '管理硬件连接、固件模式识别及基础守护设置。' };
       case 'agent':
         return { title: 'Agent', desc: '接入 Agent_Status_Runtime，控制多会话裁决与来源开关。' };
       case 'monitor':
-        return { title: '监控与标签', desc: '配置外部 PC 性能数据源及副屏底部轮播标签。' };
+        return isHwMonitor
+          ? { title: '性能监控', desc: '高频 PC 硬件监视器固件数据源与刷新率配置（预留）。' }
+          : { title: '监控与标签', desc: '配置外部 PC 性能数据源及连接后在线接管的底部轮播标签。' };
       case 'display':
         return { title: '显示', desc: '调整屏幕亮度、夜间分时调暗、时钟皮肤与方向。' };
       case 'alerts':
@@ -249,7 +276,7 @@ export default function App() {
       case 'maintenance':
         return { title: '维护', desc: '管理本地桥接配对、离线 .ufs2 固件刷入与救砖。' };
     }
-  }, [activeTab]);
+  }, [activeTab, summary?.capabilities.supportsHwMonitorStream]);
 
   if (!config || !summary) {
     return (
@@ -276,7 +303,7 @@ export default function App() {
         </div>
 
         <nav className="flex flex-1 flex-col gap-1">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -342,11 +369,39 @@ export default function App() {
 
         {/* 主内容滚动区 */}
         <main className="mica-scroll flex-1 overflow-y-auto px-7 pb-6 pt-1">
-          <div className="mb-4">
-            <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
-              {tabMeta.title}
-            </h1>
-            <p className="mt-0.5 text-[12.5px] text-slate-600">{tabMeta.desc}</p>
+          <div className="mb-4 flex items-start justify-between gap-4">
+            <div>
+              <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
+                {tabMeta.title}
+              </h1>
+              <p className="mt-0.5 text-[12.5px] text-slate-600">{tabMeta.desc}</p>
+            </div>
+
+            {activeTab === 'device' && (
+              <div className="flex shrink-0 items-center gap-2 pt-0.5">
+                <span className="text-[11.5px] text-slate-500">固件支持</span>
+                <select
+                  value={config.device.firmwareProfile}
+                  onChange={(e) =>
+                    persistConfig((c) => ({
+                      ...c,
+                      device: {
+                        ...c.device,
+                        firmwareProfile: e.target.value as FirmwareProfileSelection,
+                      },
+                    }))
+                  }
+                  aria-label="切换固件支持模式"
+                  className="mica-btn cursor-pointer rounded-[9px] px-3 py-1.5 text-[12.5px] font-medium text-slate-800 outline-none"
+                >
+                  <option value="auto">
+                    自动识别（{summary.capabilities.profileLabel}）
+                  </option>
+                  <option value="clock-agent">Clock + Agent 固件</option>
+                  <option value="hw-monitor">性能监视器固件（预留）</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {activeTab === 'device' && (
@@ -687,24 +742,37 @@ export default function App() {
                   )}
               </section>
 
-              <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
-                <h3 className="text-[14px] font-semibold text-slate-900">天气与自定义标签</h3>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-700">天气城市</span>
-                  <input
-                    type="text"
-                    value={config.collectors.weatherCity ?? ''}
-                    onChange={(e) =>
-                      persistConfig((c) => ({
-                        ...c,
-                        collectors: { ...c.collectors, weatherCity: e.target.value || null },
-                      }))
-                    }
-                    placeholder="如：上海"
-                    className="mica-btn w-48 rounded-[8px] px-2.5 py-1 text-[12.5px] outline-none"
-                  />
-                </div>
-              </section>
+              {summary.capabilities.supportsOnlineTags ? (
+                <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+                  <h3 className="text-[14px] font-semibold text-slate-900">
+                    在线接管底部标签（天气与自定义）
+                  </h3>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-slate-700">天气城市</span>
+                    <input
+                      type="text"
+                      value={config.collectors.weatherCity ?? ''}
+                      onChange={(e) =>
+                        persistConfig((c) => ({
+                          ...c,
+                          collectors: { ...c.collectors, weatherCity: e.target.value || null },
+                        }))
+                      }
+                      placeholder="如：上海"
+                      className="mica-btn w-48 rounded-[8px] px-2.5 py-1 text-[12.5px] outline-none"
+                    />
+                  </div>
+                </section>
+              ) : (
+                <section className="mica-card flex flex-col gap-1.5 rounded-[14px] p-4">
+                  <h3 className="text-[14px] font-semibold text-slate-900">
+                    高频性能监视器推送（预留）
+                  </h3>
+                  <p className="text-[12.5px] text-slate-500">
+                    当前处于「性能监视器固件」模式：已自动隐藏 Agent 与底部标签模块，仅保留高频硬件数据源采集与推送通道。
+                  </p>
+                </section>
+              )}
             </div>
           )}
 

@@ -35,6 +35,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_firmware_profile() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceConfig {
@@ -43,6 +47,8 @@ pub struct DeviceConfig {
     pub auto_time_sync: bool,
     #[serde(default = "default_true")]
     pub play_connect_beep: bool,
+    #[serde(default = "default_firmware_profile")]
+    pub firmware_profile: String,
     pub preferred_uid: Option<String>,
 }
 
@@ -284,6 +290,7 @@ impl Default for DaemonConfig {
                 auto_start: true,
                 auto_time_sync: true,
                 play_connect_beep: true,
+                firmware_profile: "auto".into(),
                 preferred_uid: None,
             },
             agent_runtime: AgentRuntimeConfig {
@@ -344,6 +351,15 @@ impl DaemonConfig {
             return Err(ConfigError::Validation(format!(
                 "不支持的 schemaVersion: {}",
                 self.schema_version
+            )));
+        }
+        if !matches!(
+            self.device.firmware_profile.as_str(),
+            "auto" | "clock-agent" | "hw-monitor"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "无效的固件功能模式: {}",
+                self.device.firmware_profile
             )));
         }
         for (agent_id, profile) in &self.agent_runtime.agent_profiles {

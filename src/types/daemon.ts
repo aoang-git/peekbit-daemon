@@ -1,3 +1,15 @@
+export type FirmwareProfileSelection = 'auto' | 'clock-agent' | 'hw-monitor';
+
+export interface FirmwareCapabilities {
+  profileId: 'clock-agent' | 'hw-monitor' | string;
+  profileLabel: string;
+  supportsClockDisplay: boolean;
+  supportsAgentStatus: boolean;
+  supportsOnlineTags: boolean;
+  supportsHwMonitorStream: boolean;
+  supportsBuzzer: boolean;
+}
+
 export type AgentSourceMode = 'off' | 'file' | 'plugin' | 'hybrid';
 
 export type AgentVisualStateKey =
@@ -32,6 +44,7 @@ export interface DaemonConfig {
     autoStart: boolean;
     autoTimeSync: boolean;
     playConnectBeep: boolean;
+    firmwareProfile: FirmwareProfileSelection;
     preferredUid: string | null;
   };
   agentRuntime: {
@@ -100,6 +113,9 @@ export interface DaemonRuntimeSummary {
   deviceConnected: boolean;
   manualDisconnectLatched: boolean;
   deviceMode: string | null;
+  detectedProfile: string | null;
+  effectiveProfile: string;
+  capabilities: FirmwareCapabilities;
   boardName: string;
   boardResolution: string;
   portName: string | null;

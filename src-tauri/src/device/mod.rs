@@ -36,11 +36,56 @@ pub struct SerialPortInfo {
     pub mode_hint: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwareCapabilities {
+    pub profile_id: String,
+    pub profile_label: String,
+    pub supports_clock_display: bool,
+    pub supports_agent_status: bool,
+    pub supports_online_tags: bool,
+    pub supports_hw_monitor_stream: bool,
+    pub supports_buzzer: bool,
+}
+
+/// 根据固件自动识别结果与用户手动选择，解析当前生效的能力画像
+pub fn resolve_firmware_capabilities(
+    detected_profile: Option<&str>,
+    configured_profile: &str,
+) -> FirmwareCapabilities {
+    let effective = match configured_profile {
+        "clock-agent" => "clock-agent",
+        "hw-monitor" => "hw-monitor",
+        _ => detected_profile.unwrap_or("clock-agent"),
+    };
+    match effective {
+        "hw-monitor" => FirmwareCapabilities {
+            profile_id: "hw-monitor".to_string(),
+            profile_label: "性能监视器固件".to_string(),
+            supports_clock_display: true,
+            supports_agent_status: false,
+            supports_online_tags: false,
+            supports_hw_monitor_stream: true,
+            supports_buzzer: false,
+        },
+        _ => FirmwareCapabilities {
+            profile_id: "clock-agent".to_string(),
+            profile_label: "Clock + Agent 固件".to_string(),
+            supports_clock_display: true,
+            supports_agent_status: true,
+            supports_online_tags: true,
+            supports_hw_monitor_stream: false,
+            supports_buzzer: true,
+        },
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectedDeviceSnapshot {
     pub port_name: String,
     pub uid_hex: String,
     pub mode: String, // "app" | "boot"
+    pub detected_profile: String,
     pub board_name: String,
     pub board_resolution: String,
     pub firmware_label: String,
@@ -727,19 +772,28 @@ fn build_snapshot(
         ),
     };
 
+    // 根据 GET_CAPS.profile 自动识别固件家族：
+    // profile=1 (FRAMES) / profile=2 (PROC) 均属于 clock-agent 家族；
+    // profile=3 预留给未来专用性能监视器固件 (hw-monitor)
+    let detected_profile = match &caps {
+        Some(c) if c.profile == 3 => "hw-monitor".to_string(),
+        _ => "clock-agent".to_string(),
+    };
+
     let fw_major = (hello.fw_ver >> 16) & 0xFF;
     let fw_minor = (hello.fw_ver >> 8) & 0xFF;
     let fw_patch = hello.fw_ver & 0xFF;
     let firmware_label = if mode == "boot" {
         format!("Bootloader v{fw_major}.{fw_minor}.{fw_patch}")
     } else {
-        format!("clock-agent v{fw_major}.{fw_minor}.{fw_patch}")
+        format!("{detected_profile} v{fw_major}.{fw_minor}.{fw_patch}")
     };
 
     ConnectedDeviceSnapshot {
         port_name: port_name.to_string(),
         uid_hex: hello.uid_hex.clone(),
         mode,
+        detected_profile,
         board_name,
         board_resolution,
         firmware_label,
@@ -828,5 +882,22 @@ mod tests {
 
         // 起止相等表示不静音
         assert!(!is_in_quiet_hours(22, 22, 22));
+    }
+
+    #[test]
+    fn firmware_capabilities_respects_auto_and_override() {
+        let auto_default = resolve_firmware_capabilities(None, "auto");
+        assert_eq!(auto_default.profile_id, "clock-agent");
+        assert!(auto_default.supports_agent_status);
+        assert!(auto_default.supports_online_tags);
+
+        let auto_hw = resolve_firmware_capabilities(Some("hw-monitor"), "auto");
+        assert_eq!(auto_hw.profile_id, "hw-monitor");
+        assert!(!auto_hw.supports_agent_status);
+        assert!(auto_hw.supports_hw_monitor_stream);
+
+        let manual_override = resolve_firmware_capabilities(Some("clock-agent"), "hw-monitor");
+        assert_eq!(manual_override.profile_id, "hw-monitor");
+        assert!(!manual_override.supports_agent_status);
     }
 }

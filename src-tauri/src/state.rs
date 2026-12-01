@@ -4,7 +4,7 @@ use std::sync::{Arc, RwLock};
 use serde::Serialize;
 
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
-use crate::device::DeviceManager;
+use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +13,9 @@ pub struct DaemonRuntimeSummary {
     pub device_connected: bool,
     pub manual_disconnect_latched: bool,
     pub device_mode: Option<String>,
+    pub detected_profile: Option<String>,
+    pub effective_profile: String,
+    pub capabilities: FirmwareCapabilities,
     pub board_name: String,
     pub board_resolution: String,
     pub port_name: Option<String>,
@@ -35,6 +38,9 @@ impl Default for DaemonRuntimeSummary {
             device_connected: false,
             manual_disconnect_latched: false,
             device_mode: None,
+            detected_profile: None,
+            effective_profile: "clock-agent".to_string(),
+            capabilities: resolve_firmware_capabilities(None, "auto"),
             board_name: "PeekBit Bar 2.79\"".to_string(),
             board_resolution: "2.79 英寸 428x142".to_string(),
             port_name: None,
@@ -88,12 +94,18 @@ impl AppState {
 
     pub fn get_summary(&self) -> DaemonRuntimeSummary {
         let (snap, latched) = self.device.snapshot();
+        let cfg = self.get_config();
         let mut s = self
             .summary
             .read()
             .map(|g| g.clone())
             .unwrap_or_default();
         s.manual_disconnect_latched = latched;
+        let detected = snap.as_ref().map(|d| d.detected_profile.as_str());
+        let caps = resolve_firmware_capabilities(detected, &cfg.device.firmware_profile);
+        s.detected_profile = snap.as_ref().map(|d| d.detected_profile.clone());
+        s.effective_profile = caps.profile_id.clone();
+        s.capabilities = caps;
         if let Some(dev) = snap {
             s.device_connected = true;
             s.device_mode = Some(dev.mode);
