@@ -1,3 +1,29 @@
+export type AgentSourceMode = 'off' | 'file' | 'plugin' | 'hybrid';
+
+export type AgentVisualStateKey =
+  | 'working'
+  | 'waiting_confirmation'
+  | 'completed'
+  | 'failed'
+  | 'interrupted';
+
+export interface AgentStateOverride {
+  faceIds?: number[];
+  barColor?: string;
+  textTopColor?: string;
+  textBottomColor?: string;
+  maxDisplaySeconds?: number;
+}
+
+export interface AgentProfileConfig {
+  mode: AgentSourceMode;
+  label: string;
+  dotColor: string;
+  chipBgColor?: string;
+  chipFgColor?: string;
+  states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
+}
+
 /** 严格对齐 peekbit-spec/schemas/daemon-config.schema.json */
 export interface DaemonConfig {
   schemaVersion: 1;
@@ -10,7 +36,7 @@ export interface DaemonConfig {
   agentRuntime: {
     enabled: boolean;
     runtimeDir: string | null;
-    enabledAgents: string[];
+    agentProfiles: Record<string, AgentProfileConfig>;
     standbyFaceIds?: number[];
     stateRules?: Record<
       string,

@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './components/ToggleSwitch';
+import { AgentSettingsPanel } from './features/AgentSettingsPanel';
 import {
   getDaemonConfig,
   getRuntimeSummary,
@@ -34,15 +35,6 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'display', label: '显示', icon: SlidersHorizontal },
   { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'maintenance', label: '维护', icon: Settings },
-];
-
-const BUILTIN_AGENTS = [
-  { id: 'codex', name: 'Codex', dot: '#ff5b1c' },
-  { id: 'claude', name: 'Claude', dot: '#d97706' },
-  { id: 'cursor', name: 'Cursor', dot: '#2563eb' },
-  { id: 'opencode', name: 'OpenCode', dot: '#10b981' },
-  { id: 'deepseek', name: 'DeepSeek', dot: '#4f46e5' },
-  { id: 'pi', name: 'Pi', dot: '#ec4899' },
 ];
 
 function formatClock(date: Date): string {
@@ -370,74 +362,11 @@ export default function App() {
           )}
 
           {activeTab === 'agent' && (
-            <div className="flex flex-col gap-3.5">
-              <section className="mica-card flex items-center justify-between rounded-[14px] p-4">
-                <div>
-                  <div className="flex items-center gap-2 text-[14px] font-semibold">
-                    <span
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        summary.agentRuntimeConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
-                      }`}
-                    />
-                    Agent_Status_Runtime {summary.agentRuntimeConnected ? '已连接' : '未连接'}
-                  </div>
-                  <p className="mt-1 font-mono-num text-[11.5px] text-slate-500">
-                    %APPDATA%\AgentStatusRuntime\private\connection.json
-                    {summary.agentRuntimeEpoch ? ` · Epoch ${summary.agentRuntimeEpoch}` : ''}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3">
-                  <ToggleSwitch
-                    checked={config.agentRuntime.enabled}
-                    ariaLabel="启用 Agent 联动"
-                    onChange={(val) =>
-                      persistConfig((c) => ({
-                        ...c,
-                        agentRuntime: { ...c.agentRuntime, enabled: val },
-                      }))
-                    }
-                  />
-                </div>
-              </section>
-
-              <section className="mica-card rounded-[14px] p-4">
-                <h3 className="mb-3 text-[14px] font-semibold text-slate-900">监测来源开关</h3>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {BUILTIN_AGENTS.map((agent) => {
-                    const enabled = config.agentRuntime.enabledAgents.includes(agent.id);
-                    return (
-                      <div
-                        key={agent.id}
-                        className="mica-pill flex items-center justify-between rounded-[10px] px-3 py-2"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: agent.dot }}
-                          />
-                          <span className="font-medium text-slate-800">{agent.name}</span>
-                        </div>
-                        <ToggleSwitch
-                          checked={enabled}
-                          ariaLabel={`启用 ${agent.name}`}
-                          onChange={(val) =>
-                            persistConfig((c) => {
-                              const set = new Set(c.agentRuntime.enabledAgents);
-                              if (val) set.add(agent.id);
-                              else set.delete(agent.id);
-                              return {
-                                ...c,
-                                agentRuntime: { ...c.agentRuntime, enabledAgents: Array.from(set) },
-                              };
-                            })
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            </div>
+            <AgentSettingsPanel
+              config={config}
+              summary={summary}
+              onUpdateConfig={persistConfig}
+            />
           )}
 
           {activeTab === 'monitor' && (

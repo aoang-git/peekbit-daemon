@@ -1,9 +1,37 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { DaemonConfig, DaemonRuntimeSummary } from '../types/daemon';
+import type {
+  AgentProfileConfig,
+  AgentSourceMode,
+  DaemonConfig,
+  DaemonRuntimeSummary,
+} from '../types/daemon';
 
 const isTauri = (): boolean =>
   typeof window !== 'undefined' &&
   Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+function makeDefaultProfile(
+  mode: AgentSourceMode,
+  label: string,
+  dotColor: string,
+  chipBgColor: string,
+  chipFgColor: string,
+): AgentProfileConfig {
+  return {
+    mode,
+    label,
+    dotColor,
+    chipBgColor,
+    chipFgColor,
+    states: {
+      working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0 },
+      waiting_confirmation: { faceIds: [2], barColor: '#F5A524', maxDisplaySeconds: 0 },
+      completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10 },
+      failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15 },
+      interrupted: { faceIds: [4], barColor: '#A855F7', maxDisplaySeconds: 10 },
+    },
+  };
+}
 
 let mockConfig: DaemonConfig = {
   schemaVersion: 1,
@@ -16,13 +44,15 @@ let mockConfig: DaemonConfig = {
   agentRuntime: {
     enabled: true,
     runtimeDir: null,
-    enabledAgents: ['codex', 'claude', 'cursor', 'opencode', 'deepseek'],
-    standbyFaceIds: [1],
-    stateRules: {
-      completed: { maxDisplaySeconds: 10 },
-      failed: { maxDisplaySeconds: 15 },
-      interrupted: { maxDisplaySeconds: 10 },
+    agentProfiles: {
+      codex: makeDefaultProfile('file', 'Codex', '#FF5B1C', '#2A1B14', '#FFD7C7'),
+      claude: makeDefaultProfile('file', 'Claude', '#D97706', '#2B2114', '#FDE68A'),
+      cursor: makeDefaultProfile('plugin', 'Cursor', '#3B82F6', '#162133', '#BFDBFE'),
+      opencode: makeDefaultProfile('plugin', 'OpenCode', '#10B981', '#132923', '#A7F3D0'),
+      deepseek: makeDefaultProfile('file', 'DeepSeek', '#6366F1', '#1B1D36', '#C7D2FE'),
+      pi: makeDefaultProfile('off', 'Pi', '#EC4899', '#2E1726', '#FBCFE8'),
     },
+    standbyFaceIds: [1],
   },
   hardwareMetrics: {
     provider: 'librehardwaremonitor-http',

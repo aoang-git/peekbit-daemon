@@ -40,6 +40,44 @@ pub struct DeviceConfig {
     pub preferred_uid: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSourceMode {
+    Off,
+    File,
+    Plugin,
+    Hybrid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStateOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_ids: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_top_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_bottom_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_display_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentProfileConfig {
+    pub mode: AgentSourceMode,
+    pub label: String,
+    pub dot_color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip_bg_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, AgentStateOverride>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StateRuleConfig {
@@ -54,7 +92,8 @@ pub struct StateRuleConfig {
 pub struct AgentRuntimeConfig {
     pub enabled: bool,
     pub runtime_dir: Option<String>,
-    pub enabled_agents: Vec<String>,
+    #[serde(default)]
+    pub agent_profiles: BTreeMap<String, AgentProfileConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub standby_face_ids: Option<Vec<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +140,104 @@ pub struct BridgeConfig {
     pub allowed_origins: Vec<String>,
 }
 
+fn default_agent_profile(
+    mode: AgentSourceMode,
+    label: &str,
+    dot_color: &str,
+    chip_bg: &str,
+    chip_fg: &str,
+) -> AgentProfileConfig {
+    let mut states = BTreeMap::new();
+    states.insert(
+        "working".to_string(),
+        AgentStateOverride {
+            face_ids: Some(vec![1]),
+            bar_color: Some("#38BDF8".to_string()),
+            text_top_color: None,
+            text_bottom_color: None,
+            max_display_seconds: Some(0),
+        },
+    );
+    states.insert(
+        "waiting_confirmation".to_string(),
+        AgentStateOverride {
+            face_ids: Some(vec![2]),
+            bar_color: Some("#F5A524".to_string()),
+            text_top_color: None,
+            text_bottom_color: None,
+            max_display_seconds: Some(0),
+        },
+    );
+    states.insert(
+        "completed".to_string(),
+        AgentStateOverride {
+            face_ids: Some(vec![3]),
+            bar_color: Some("#2FBF71".to_string()),
+            text_top_color: None,
+            text_bottom_color: None,
+            max_display_seconds: Some(10),
+        },
+    );
+    states.insert(
+        "failed".to_string(),
+        AgentStateOverride {
+            face_ids: Some(vec![4]),
+            bar_color: Some("#EF4444".to_string()),
+            text_top_color: None,
+            text_bottom_color: None,
+            max_display_seconds: Some(15),
+        },
+    );
+    states.insert(
+        "interrupted".to_string(),
+        AgentStateOverride {
+            face_ids: Some(vec![4]),
+            bar_color: Some("#A855F7".to_string()),
+            text_top_color: None,
+            text_bottom_color: None,
+            max_display_seconds: Some(10),
+        },
+    );
+
+    AgentProfileConfig {
+        mode,
+        label: label.to_string(),
+        dot_color: dot_color.to_string(),
+        chip_bg_color: Some(chip_bg.to_string()),
+        chip_fg_color: Some(chip_fg.to_string()),
+        states,
+    }
+}
+
+pub fn default_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "codex".into(),
+        default_agent_profile(AgentSourceMode::File, "Codex", "#FF5B1C", "#2A1B14", "#FFD7C7"),
+    );
+    map.insert(
+        "claude".into(),
+        default_agent_profile(AgentSourceMode::File, "Claude", "#D97706", "#2B2114", "#FDE68A"),
+    );
+    map.insert(
+        "cursor".into(),
+        default_agent_profile(AgentSourceMode::Plugin, "Cursor", "#3B82F6", "#162133", "#BFDBFE"),
+    );
+    map.insert(
+        "opencode".into(),
+        default_agent_profile(AgentSourceMode::Plugin, "OpenCode", "#10B981", "#132923", "#A7F3D0"),
+    );
+    map.insert(
+        "deepseek".into(),
+        default_agent_profile(AgentSourceMode::File, "DeepSeek", "#6366F1", "#1B1D36", "#C7D2FE"),
+    );
+    map.insert(
+        "pi".into(),
+        default_agent_profile(AgentSourceMode::Off, "Pi", "#EC4899", "#2E1726", "#FBCFE8"),
+    );
+    map
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         let mut state_rules = BTreeMap::new();
@@ -145,14 +282,7 @@ impl Default for DaemonConfig {
             agent_runtime: AgentRuntimeConfig {
                 enabled: true,
                 runtime_dir: None,
-                enabled_agents: vec![
-                    "codex".into(),
-                    "claude".into(),
-                    "cursor".into(),
-                    "opencode".into(),
-                    "deepseek".into(),
-                    "pi".into(),
-                ],
+                agent_profiles: default_agent_profiles(),
                 standby_face_ids: Some(vec![1]),
                 state_rules: Some(state_rules),
             },
@@ -186,6 +316,21 @@ impl Default for DaemonConfig {
     }
 }
 
+fn is_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7
+        && bytes[0] == b'#'
+        && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_valid_ascii_label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 16
+        && bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
+        && bytes.iter().any(|&b| b != 0x20)
+}
+
 impl DaemonConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.schema_version != 1 {
@@ -193,6 +338,60 @@ impl DaemonConfig {
                 "不支持的 schemaVersion: {}",
                 self.schema_version
             )));
+        }
+        for (agent_id, profile) in &self.agent_runtime.agent_profiles {
+            if agent_id.is_empty() || agent_id.len() > 64 {
+                return Err(ConfigError::Validation(format!(
+                    "无效的 Agent ID: {agent_id}"
+                )));
+            }
+            if !is_valid_ascii_label(&profile.label) {
+                return Err(ConfigError::Validation(format!(
+                    "Agent [{agent_id}] 的显示名称必须为 1..16 位可打印 ASCII"
+                )));
+            }
+            if !is_hex_color(&profile.dot_color) {
+                return Err(ConfigError::Validation(format!(
+                    "Agent [{agent_id}] 的圆点色格式无效"
+                )));
+            }
+            if let Some(bg) = &profile.chip_bg_color {
+                if !is_hex_color(bg) {
+                    return Err(ConfigError::Validation(format!(
+                        "Agent [{agent_id}] 的胶囊底色格式无效"
+                    )));
+                }
+            }
+            if let Some(fg) = &profile.chip_fg_color {
+                if !is_hex_color(fg) {
+                    return Err(ConfigError::Validation(format!(
+                        "Agent [{agent_id}] 的胶囊字色格式无效"
+                    )));
+                }
+            }
+            for (state_key, rule) in &profile.states {
+                if let Some(faces) = &rule.face_ids {
+                    if faces.len() > 16 || faces.iter().any(|&id| id == 0 || id > 32) {
+                        return Err(ConfigError::Validation(format!(
+                            "Agent [{agent_id}].{state_key} 的表情槽位需在 1..=32 且最多 16 项"
+                        )));
+                    }
+                }
+                if let Some(bar) = &rule.bar_color {
+                    if !is_hex_color(bar) {
+                        return Err(ConfigError::Validation(format!(
+                            "Agent [{agent_id}].{state_key} 的状态条颜色格式无效"
+                        )));
+                    }
+                }
+                if let Some(sec) = rule.max_display_seconds {
+                    if sec > 3600 {
+                        return Err(ConfigError::Validation(format!(
+                            "Agent [{agent_id}].{state_key} 的最长显示时长不能超过 3600 秒"
+                        )));
+                    }
+                }
+            }
         }
         if !matches!(
             self.hardware_metrics.provider.as_str(),
@@ -238,7 +437,10 @@ pub fn load_or_create(path: &Path) -> Result<DaemonConfig, ConfigError> {
         return Ok(cfg);
     }
     let text = fs::read_to_string(path)?;
-    let cfg: DaemonConfig = serde_json::from_str(&text)?;
+    let mut cfg: DaemonConfig = serde_json::from_str(&text)?;
+    if cfg.agent_runtime.agent_profiles.is_empty() {
+        cfg.agent_runtime.agent_profiles = default_agent_profiles();
+    }
     cfg.validate()?;
     Ok(cfg)
 }
@@ -263,6 +465,7 @@ mod tests {
     fn default_config_validates_and_roundtrips() {
         let cfg = DaemonConfig::default();
         assert!(cfg.validate().is_ok());
+        assert!(cfg.agent_runtime.agent_profiles.contains_key("codex"));
 
         let dir = std::env::temp_dir().join("peekbit-daemon-cfg-test");
         let path = dir.join("config.json");
@@ -279,6 +482,15 @@ mod tests {
     fn rejects_invalid_bridge_port() {
         let mut cfg = DaemonConfig::default();
         cfg.bridge.port = 8080;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_non_ascii_agent_label() {
+        let mut cfg = DaemonConfig::default();
+        if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
+            p.label = "中文名称".to_string();
+        }
         assert!(cfg.validate().is_err());
     }
 }
