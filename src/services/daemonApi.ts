@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AgentIngressSnapshot,
   AgentProfileConfig,
   AgentSourceMode,
   DaemonConfig,
@@ -245,6 +246,31 @@ export async function saveOfflineTagsSettings(
 ): Promise<OfflineTagsSettings> {
   if (!isTauri()) return { ...settings, syncedFromDevice: true };
   return invoke<OfflineTagsSettings>('save_offline_tags_settings', { settings });
+}
+
+const mockIngressSnapshot: AgentIngressSnapshot = {
+  status: 'not_installed',
+  statusLabel: '未检测到服务',
+  detail: '未找到 Agent_Status_Runtime 的 connection.json，请确认服务已安装并启动',
+  connectionFilePath: '%APPDATA%\\AgentStatusRuntime\\private\\connection.json',
+  connectionFileExists: false,
+  factCount: 0,
+  agents: {},
+};
+
+export async function getAgentIngressStatus(): Promise<AgentIngressSnapshot> {
+  if (!isTauri()) return structuredClone(mockIngressSnapshot);
+  return invoke<AgentIngressSnapshot>('get_agent_ingress_status');
+}
+
+export async function reconnectAgentRuntime(): Promise<AgentIngressSnapshot> {
+  if (!isTauri()) return structuredClone(mockIngressSnapshot);
+  return invoke<AgentIngressSnapshot>('reconnect_agent_runtime');
+}
+
+export async function openAgentRuntimeDir(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('open_agent_runtime_dir');
 }
 
 export async function openStudioUrl(): Promise<void> {

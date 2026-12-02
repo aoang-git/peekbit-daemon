@@ -1,7 +1,23 @@
-import { useState } from 'react';
-import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import {
+  getAgentIngressStatus,
+  openAgentRuntimeDir,
+  reconnectAgentRuntime,
+} from '../services/daemonApi';
 import type {
+  AgentIngressSnapshot,
+  AgentLiveStatus,
   AgentProfileConfig,
   AgentSourceMode,
   AgentStateOverride,
@@ -9,6 +25,31 @@ import type {
   DaemonConfig,
   DaemonRuntimeSummary,
 } from '../types/daemon';
+
+/** 与附件一致的纵向三滑块配置图标 */
+function VerticalSlidersIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      {/* 左滑块 */}
+      <rect x="4.1" y="2" width="2.4" height="6.2" rx="1.2" />
+      <rect x="2.1" y="9.8" width="6.4" height="3.8" rx="1.9" />
+      <rect x="4.1" y="15.2" width="2.4" height="6.8" rx="1.2" />
+      {/* 中滑块 */}
+      <rect x="10.8" y="2" width="2.4" height="11.2" rx="1.2" />
+      <rect x="8.8" y="14.8" width="6.4" height="3.8" rx="1.9" />
+      <rect x="10.8" y="20.2" width="2.4" height="1.8" rx="0.9" />
+      {/* 右滑块 */}
+      <rect x="17.5" y="2" width="2.4" height="3.4" rx="1.2" />
+      <rect x="15.5" y="7" width="6.4" height="3.8" rx="1.9" />
+      <rect x="17.5" y="12.4" width="2.4" height="9.6" rx="1.2" />
+    </svg>
+  );
+}
 
 /** Agent_Status_Runtime 内置支持本地文件监听的 4 类来源 */
 const LOCAL_FILE_MONITOR_SUPPORTED = new Set(['codex', 'claude', 'deepseek', 'pi']);
@@ -91,6 +132,88 @@ export function AgentSettingsPanel({
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentLabel, setNewAgentLabel] = useState('');
   const [slotDraft, setSlotDraft] = useState<number>(1);
+
+  // Agent_Status_Runtime 实时连接与配置入口状态
+  const [ingress, setIngress] = useState<AgentIngressSnapshot | null>(null);
+  const [serviceConfigOpen, setServiceConfigOpen] = useState(false);
+  const [runtimeDirDraft, setRuntimeDirDraft] = useState<string>(
+    () => config.agentRuntime.runtimeDir ?? '',
+  );
+  const [reconnecting, setReconnecting] = useState(false);
+  const [serviceActionMsg, setServiceActionMsg] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setRuntimeDirDraft(config.agentRuntime.runtimeDir ?? '');
+  }, [config.agentRuntime.runtimeDir]);
+
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      void getAgentIngressStatus()
+        .then((snap) => {
+          if (active) setIngress(snap);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const flashServiceMsg = (text: string, isError = false) => {
+    setServiceActionMsg({ text, isError });
+    window.setTimeout(() => {
+      setServiceActionMsg((cur) => (cur?.text === text ? null : cur));
+    }, 3500);
+  };
+
+  const handleReconnect = async () => {
+    setReconnecting(true);
+    try {
+      const snap = await reconnectAgentRuntime();
+      setIngress(snap);
+      if (snap.status === 'connected') {
+        flashServiceMsg('已连接到 Agent_Status_Runtime');
+      } else {
+        flashServiceMsg(`检测完成：${snap.statusLabel}`, snap.status !== 'connecting');
+      }
+    } catch (e) {
+      flashServiceMsg(`重连失败: ${String(e)}`, true);
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
+  const handleOpenRuntimeDir = async () => {
+    try {
+      await openAgentRuntimeDir();
+    } catch (e) {
+      flashServiceMsg(`打开目录失败: ${String(e)}`, true);
+    }
+  };
+
+  const handleSaveRuntimeDir = (nextDir: string | null) => {
+    const cleaned = nextDir?.trim() ? nextDir.trim() : null;
+    onUpdateConfig((c) => ({
+      ...c,
+      agentRuntime: {
+        ...c.agentRuntime,
+        runtimeDir: cleaned,
+      },
+    }));
+    flashServiceMsg(cleaned ? '已更新发现目录并重新检测' : '已恢复默认发现目录');
+    window.setTimeout(() => {
+      void getAgentIngressStatus()
+        .then(setIngress)
+        .catch(() => {});
+    }, 450);
+  };
 
   const effectiveSelectedId = selectedId in profiles ? selectedId : (sortedIds[0] ?? '');
   const selectedProfile = effectiveSelectedId ? profiles[effectiveSelectedId] : undefined;
@@ -187,17 +310,178 @@ export function AgentSettingsPanel({
     setSelectedId(fallback);
   };
 
-  const getStatusInfo = (profile: AgentProfileConfig): { text: string; dot: string } => {
+  const effectiveStatus = ingress?.status ?? (summary.agentRuntimeConnected ? 'connected' : 'not_installed');
+  const effectiveStatusLabel =
+    ingress?.statusLabel ?? (summary.agentRuntimeConnected ? '已连接' : '未检测到服务');
+  const isConnected = effectiveStatus === 'connected';
+  const isConnecting = effectiveStatus === 'connecting';
+  const isDisabled = !config.agentRuntime.enabled || effectiveStatus === 'disabled';
+  const hasServiceIssue = config.agentRuntime.enabled && !isConnected && !isConnecting;
+
+  const headerDotClass = isConnected
+    ? 'bg-[#2fbf71]'
+    : isConnecting
+      ? 'bg-[#38bdf8] animate-pulse'
+      : isDisabled
+        ? 'bg-slate-300'
+        : effectiveStatus === 'not_installed' || effectiveStatus === 'service_offline'
+          ? 'bg-[#f5a524]'
+          : 'bg-[#ef4444]';
+
+  const getRepairSteps = (status: string): { title: string; steps: string[] } | null => {
+    switch (status) {
+      case 'not_installed':
+        return {
+          title: '未检测到 Agent_Status_Runtime 服务',
+          steps: [
+            '确认本机已安装并启动 Agent_Status_Runtime v0.3（服务启动后会自动生成 connection.json）。',
+            '检查默认发现路径 %APPDATA%\\AgentStatusRuntime\\private\\connection.json 是否存在。',
+            '若你将 Runtime 安装在自定义目录，请在下方填写自定义路径并点击「保存路径」，然后点击「重新检测」。',
+          ],
+        };
+      case 'service_offline':
+        return {
+          title: '发现连接文件但服务未运行',
+          steps: [
+            'connection.json 存在，但本地端口无响应（可能是旧进程已退出留下的残留文件）。',
+            '请重新启动 Agent_Status_Runtime 后台服务，确保进程正常运行。',
+            '服务启动完成后，点击上方「重新检测 / 重连」即可恢复连接。',
+          ],
+        };
+      case 'auth_error':
+        return {
+          title: '服务鉴权失败（Token 已失效）',
+          steps: [
+            'Agent_Status_Runtime 重启后会轮换访问令牌并覆写 connection.json。',
+            '请先点击「重新检测 / 重连」重新加载最新令牌；如仍失败，请重启 Agent_Status_Runtime。',
+          ],
+        };
+      case 'schema_mismatch':
+        return {
+          title: '协议版本不兼容',
+          steps: [
+            'PeekBit Daemon 仅支持 Agent_Status_Runtime v0.3（schema == 3）。',
+            '请将 Agent_Status_Runtime 升级或切换至 v0.3 版本后重新连接。',
+          ],
+        };
+      case 'config_error':
+      case 'error':
+        return {
+          title: '服务连接异常',
+          steps: [
+            '请检查 connection.json 是否为有效 JSON 且仅指向本机回环地址（127.0.0.1 或 [::1]）。',
+            '可点击「打开配置目录」核对文件内容，或重启 Agent_Status_Runtime 重新生成发现文件。',
+          ],
+        };
+      default:
+        return null;
+    }
+  };
+
+  const repairGuide = hasServiceIssue ? getRepairSteps(effectiveStatus) : null;
+
+  const getStatusInfo = (
+    agentId: string,
+    profile: AgentProfileConfig,
+  ): { text: string; dot: string; title?: string } => {
+    if (!config.agentRuntime.enabled) {
+      return { text: '联动已关闭', dot: 'bg-slate-300' };
+    }
     if (profile.mode === 'off') {
       return { text: '已关闭', dot: 'bg-slate-300' };
     }
-    if (profile.mode === 'plugin' || profile.mode === 'hybrid') {
-      return { text: '等待插件上报', dot: 'bg-[#f5a524]' };
+    if (!isConnected) {
+      if (isConnecting) {
+        return { text: '连接服务中…', dot: 'bg-[#38bdf8] animate-pulse' };
+      }
+      if (effectiveStatus === 'not_installed') {
+        return { text: '未检测到服务', dot: 'bg-[#f5a524]' };
+      }
+      if (effectiveStatus === 'service_offline') {
+        return { text: '服务未运行', dot: 'bg-[#f5a524]' };
+      }
+      return { text: '服务连接异常', dot: 'bg-[#ef4444]' };
     }
-    if (!summary.agentRuntimeConnected) {
-      return { text: '待连接服务', dot: 'bg-slate-400' };
+
+    const live: AgentLiveStatus | undefined = ingress?.agents?.[agentId.toLowerCase()];
+    if (!live) {
+      if (profile.mode === 'plugin') {
+        return { text: '已连接 · 等待插件上报', dot: 'bg-slate-400' };
+      }
+      return { text: '已连接 · 等待活动', dot: 'bg-[#2fbf71]' };
     }
-    return { text: '本地监测就绪', dot: 'bg-[#2fbf71]' };
+
+    const sessionSuffix = live.activeSessions > 0 ? ` · ${live.activeSessions} 会话` : '';
+    const tooltip = [
+      live.healthDetail ? `健康说明: ${live.healthDetail}` : null,
+      live.lastFactKind ? `最近事件: ${live.lastFactKind}` : null,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    switch (live.liveState) {
+      case 'working':
+        return {
+          text: `工作中${sessionSuffix}`,
+          dot: 'bg-[#38bdf8] animate-pulse',
+          title: tooltip || undefined,
+        };
+      case 'waiting_confirmation':
+        return {
+          text: `等待确认${sessionSuffix}`,
+          dot: 'bg-[#f5a524] animate-pulse',
+          title: tooltip || undefined,
+        };
+      case 'completed':
+        return {
+          text: `已完成${sessionSuffix}`,
+          dot: 'bg-[#2fbf71]',
+          title: tooltip || undefined,
+        };
+      case 'failed':
+        return {
+          text: `执行失败${sessionSuffix}`,
+          dot: 'bg-[#ef4444]',
+          title: tooltip || undefined,
+        };
+      case 'interrupted':
+        return {
+          text: `已中断${sessionSuffix}`,
+          dot: 'bg-[#a855f7]',
+          title: tooltip || undefined,
+        };
+      case 'idle':
+        if (live.health === 'unavailable') {
+          return {
+            text: '监测不可用',
+            dot: 'bg-[#ef4444]',
+            title: tooltip || undefined,
+          };
+        }
+        if (live.health === 'degraded') {
+          return {
+            text: '监测降级',
+            dot: 'bg-[#f5a524]',
+            title: tooltip || undefined,
+          };
+        }
+        return {
+          text: `监测中 · 空闲${sessionSuffix}`,
+          dot: 'bg-[#2fbf71]',
+          title: tooltip || undefined,
+        };
+      default:
+        if (live.health === 'unavailable') {
+          return { text: '监测不可用', dot: 'bg-[#ef4444]', title: tooltip || undefined };
+        }
+        if (live.health === 'degraded') {
+          return { text: '监测降级', dot: 'bg-[#f5a524]', title: tooltip || undefined };
+        }
+        if (live.health === 'healthy') {
+          return { text: '监测就绪', dot: 'bg-[#2fbf71]', title: tooltip || undefined };
+        }
+        return { text: '已接入 · 待事件', dot: 'bg-[#2fbf71]', title: tooltip || undefined };
+    }
   };
 
   const stateTabMeta = STATE_TABS.find((t) => t.key === activeStateKey) ?? STATE_TABS[0];
@@ -214,36 +498,197 @@ export function AgentSettingsPanel({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* 1. 顶部 Runtime 连接状态条 + 总开关 */}
-      <section className="mica-card flex items-center justify-between rounded-[14px] px-4 py-3">
+      {/* 1. 顶部 Runtime 连接状态条 + 配置入口图标 + 总开关 */}
+      <section className="mica-card flex items-center justify-between gap-3 rounded-[14px] px-4 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900">
-            <span
-              className={`h-2.5 w-2.5 rounded-full ${
-                summary.agentRuntimeConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
-              }`}
-            />
-            <span>
-              Agent_Status_Runtime {summary.agentRuntimeConnected ? '已连接' : '未检测到服务'}
+            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${headerDotClass}`} />
+            <span className="truncate">
+              Agent_Status_Runtime {effectiveStatusLabel}
             </span>
           </div>
           <p className="mt-0.5 truncate font-mono-num text-[11px] text-slate-500">
-            %APPDATA%\AgentStatusRuntime\private\connection.json
-            {summary.agentRuntimeEpoch ? ` · Epoch ${summary.agentRuntimeEpoch}` : ''}
+            {isConnected && ingress?.endpointUrl
+              ? `${ingress.endpointUrl}${ingress.epoch ? ` · Epoch ${ingress.epoch}` : ''}${ingress.runtimeVersion ? ` · v${ingress.runtimeVersion}` : ''} · 已收 ${ingress.factCount} 条事件`
+              : ingress?.connectionFilePath ?? '%APPDATA%\\AgentStatusRuntime\\private\\connection.json'}
           </p>
         </div>
 
-        <ToggleSwitch
-          checked={config.agentRuntime.enabled}
-          ariaLabel="启用 Agent 联动"
-          onChange={(val) =>
-            onUpdateConfig((c) => ({
-              ...c,
-              agentRuntime: { ...c.agentRuntime, enabled: val },
-            }))
-          }
-        />
+        <div className="flex shrink-0 items-center gap-2.5">
+          <button
+            type="button"
+            title="Agent_Status_Runtime 服务配置与修复指引"
+            aria-label="打开 Agent_Status_Runtime 配置与修复指引"
+            aria-expanded={serviceConfigOpen}
+            onClick={() => setServiceConfigOpen((v) => !v)}
+            className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition ${
+              serviceConfigOpen
+                ? 'border-[#ff5b1c]/50 bg-[#ff5b1c]/12 text-[#ff5b1c]'
+                : 'border-black/[0.08] bg-white/70 text-slate-700 hover:border-slate-300 hover:bg-white hover:text-slate-950'
+            }`}
+          >
+            <VerticalSlidersIcon className="h-[17px] w-[17px]" />
+            {hasServiceIssue && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#ff5b1c] ring-2 ring-white" />
+            )}
+          </button>
+
+          <ToggleSwitch
+            checked={config.agentRuntime.enabled}
+            ariaLabel="启用 Agent 联动"
+            onChange={(val) =>
+              onUpdateConfig((c) => ({
+                ...c,
+                agentRuntime: { ...c.agentRuntime, enabled: val },
+              }))
+            }
+          />
+        </div>
       </section>
+
+      {/* 1.5 服务配置与修复指引抽屉面板 */}
+      {serviceConfigOpen && (
+        <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <VerticalSlidersIcon className="h-4 w-4 text-[#ff5b1c]" />
+              <span className="text-[13px] font-semibold text-slate-900">
+                Agent_Status_Runtime 服务配置与诊断
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={reconnecting}
+                onClick={() => void handleReconnect()}
+                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                {reconnecting ? '检测中…' : '重新检测 / 重连'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOpenRuntimeDir()}
+                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                打开目录
+              </button>
+              <button
+                type="button"
+                aria-label="关闭配置面板"
+                onClick={() => setServiceConfigOpen(false)}
+                className="cursor-pointer rounded-[7px] p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {serviceActionMsg && (
+            <div
+              className={`rounded-[9px] px-3 py-1.5 text-[11.5px] ${
+                serviceActionMsg.isError
+                  ? 'bg-red-50/90 text-red-700'
+                  : 'bg-emerald-50/90 text-emerald-700'
+              }`}
+            >
+              {serviceActionMsg.text}
+            </div>
+          )}
+
+          {/* 诊断摘要 */}
+          <div className="grid grid-cols-2 gap-2 rounded-[10px] border border-black/[0.05] bg-white/55 p-3 text-[11.5px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">当前状态</span>
+              <span className="font-medium text-slate-800">{effectiveStatusLabel}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">发现文件</span>
+              <span className="font-medium text-slate-800">
+                {ingress?.connectionFileExists ? '已找到' : '未找到'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">本地端点</span>
+              <span className="truncate font-mono-num text-slate-700">
+                {ingress?.endpointUrl ?? '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-500">运行元数据</span>
+              <span className="truncate font-mono-num text-slate-700">
+                {ingress?.runtimePid ? `PID ${ingress.runtimePid}` : 'PID —'}
+                {ingress?.epoch ? ` · Epoch ${ingress.epoch}` : ''}
+              </span>
+            </div>
+          </div>
+
+          {/* 连接正常提示 或 异常修复指引 */}
+          {isConnected ? (
+            <div className="flex items-center gap-2.5 rounded-[10px] border border-emerald-200/80 bg-emerald-50/75 px-3.5 py-2.5 text-[12px] text-emerald-800">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <span>
+                服务连接正常，已接入 <span className="font-mono-num">/v3/events</span> 实时事件流，下方各 Agent 卡片将同步显示真实监测状态。
+              </span>
+            </div>
+          ) : repairGuide ? (
+            <div className="flex flex-col gap-2 rounded-[10px] border border-amber-200/90 bg-amber-50/75 px-3.5 py-3 text-[12px] text-amber-950">
+              <div className="flex items-center gap-2 font-semibold text-amber-900">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>修复指引：{repairGuide.title}</span>
+              </div>
+              {ingress?.detail && (
+                <p className="rounded-[7px] bg-white/70 px-2.5 py-1.5 font-mono-num text-[11px] text-amber-900/90">
+                  {ingress.detail}
+                </p>
+              )}
+              <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-amber-900/90">
+                {repairGuide.steps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+
+          {/* 自定义发现目录覆盖 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <label className="text-[11.5px] font-medium text-slate-600">
+                自定义 Runtime 发现目录（留空则使用默认 %APPDATA%\AgentStatusRuntime）
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={runtimeDirDraft}
+                  onChange={(e) => setRuntimeDirDraft(e.target.value)}
+                  placeholder="例如 C:\Users\you\AppData\Roaming\AgentStatusRuntime"
+                  className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[11.5px] text-slate-800 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveRuntimeDir(runtimeDirDraft)}
+                  className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#e54f15]"
+                >
+                  保存路径
+                </button>
+                {config.agentRuntime.runtimeDir && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRuntimeDirDraft('');
+                      handleSaveRuntimeDir(null);
+                    }}
+                    className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1.5 text-[11.5px] text-slate-600"
+                  >
+                    恢复默认
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 2. 上方单选卡片网格（名称 + 模式胶囊 + 运行状态） */}
       <section
@@ -256,7 +701,7 @@ export function AgentSettingsPanel({
           const isSelected = agentId === effectiveSelectedId;
           const modeMeta =
             MODE_OPTIONS.find((m) => m.id === profile.mode) ?? MODE_OPTIONS[0];
-          const status = getStatusInfo(profile);
+          const status = getStatusInfo(agentId, profile);
 
           return (
             <button
@@ -291,9 +736,12 @@ export function AgentSettingsPanel({
               </div>
 
               <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span className="flex items-center gap-1.5 truncate">
-                  <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
-                  {status.text}
+                <span
+                  className="flex items-center gap-1.5 truncate"
+                  title={status.title}
+                >
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
+                  <span className="truncate">{status.text}</span>
                 </span>
                 <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
               </div>

@@ -191,6 +191,51 @@ export interface SerialPortInfo {
   modeHint: 'app' | 'boot' | 'other' | string;
 }
 
+export interface AgentLiveStatus {
+  agentId: string;
+  liveState:
+    | 'working'
+    | 'waiting_confirmation'
+    | 'completed'
+    | 'failed'
+    | 'interrupted'
+    | 'idle'
+    | 'unknown'
+    | string;
+  health: 'healthy' | 'degraded' | 'unavailable' | 'unknown' | string;
+  healthDetail?: string;
+  activeSessions: number;
+  lastFactKind?: string;
+  lastUpdatedAtMs?: number;
+}
+
+export type AgentIngressStatusCode =
+  | 'disabled'
+  | 'not_installed'
+  | 'service_offline'
+  | 'connecting'
+  | 'connected'
+  | 'auth_error'
+  | 'schema_mismatch'
+  | 'config_error'
+  | 'error'
+  | string;
+
+export interface AgentIngressSnapshot {
+  status: AgentIngressStatusCode;
+  statusLabel: string;
+  detail?: string;
+  connectionFilePath: string;
+  connectionFileExists: boolean;
+  endpointUrl?: string;
+  runtimePid?: number;
+  runtimeVersion?: string;
+  epoch?: string;
+  lastEventAtMs?: number;
+  factCount: number;
+  agents: Record<string, AgentLiveStatus>;
+}
+
 export interface DaemonRuntimeSummary {
   daemonVersion: string;
   deviceConnected: boolean;

@@ -22,6 +22,9 @@ use crate::device::{
     scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, OfflineTagsSettings,
     SerialPortInfo,
 };
+use crate::ingress::{
+    resolve_connection_file_path, spawn_agent_ingress_loop, AgentIngressSnapshot,
+};
 use crate::state::{AppState, DaemonRuntimeSummary};
 use crate::tray::STUDIO_URL;
 
@@ -71,7 +74,13 @@ fn save_daemon_config(
     state: State<'_, Arc<AppState>>,
     config: DaemonConfig,
 ) -> Result<DaemonConfig, String> {
+    let prev = state.get_config();
     let saved = state.update_config(config).map_err(|e| e.to_string())?;
+    if prev.agent_runtime.enabled != saved.agent_runtime.enabled
+        || prev.agent_runtime.runtime_dir != saved.agent_runtime.runtime_dir
+    {
+        state.ingress.trigger_reconnect();
+    }
     let state_bg = Arc::clone(state.inner());
     let saved_bg = saved.clone();
     // 异步在后台线程同步在线标签，绝不阻塞 UI 输入与配置保存
@@ -237,6 +246,34 @@ async fn push_online_tags_now(
 }
 
 #[tauri::command]
+fn get_agent_ingress_status(state: State<'_, Arc<AppState>>) -> AgentIngressSnapshot {
+    state.ingress.snapshot()
+}
+
+#[tauri::command]
+async fn reconnect_agent_runtime(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AgentIngressSnapshot, String> {
+    state.ingress.trigger_reconnect();
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    Ok(state.ingress.snapshot())
+}
+
+#[tauri::command]
+fn open_agent_runtime_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let cfg = state.get_config();
+    let conn_path = resolve_connection_file_path(cfg.agent_runtime.runtime_dir.as_deref());
+    let mut target = conn_path.parent().map(|p| p.to_path_buf());
+    while let Some(dir) = target {
+        if dir.exists() {
+            return open::that(&dir).map_err(|e| format!("无法打开目录: {e}"));
+        }
+        target = dir.parent().map(|p| p.to_path_buf());
+    }
+    Err("未找到可打开的上级目录".to_string())
+}
+
+#[tauri::command]
 fn open_studio_url() -> Result<(), String> {
     open::that(STUDIO_URL).map_err(|e| format!("无法打开浏览器: {e}"))
 }
@@ -296,6 +333,9 @@ pub fn run() {
             save_offline_tags_settings,
             get_online_tag_previews,
             push_online_tags_now,
+            get_agent_ingress_status,
+            reconnect_agent_runtime,
+            open_agent_runtime_dir,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,
@@ -304,6 +344,9 @@ pub fn run() {
         .setup(move |app| {
             tray::setup_tray(app.handle())?;
             open_or_focus_settings_window(app.handle())?;
+
+            // 启动外部 Agent_Status_Runtime v0.3 异步发现与 SSE 消费循环
+            spawn_agent_ingress_loop(Arc::clone(&daemon_state));
 
             // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 按 fastRefreshMs 周期推送在线标签）
             let handle = app.handle().clone();

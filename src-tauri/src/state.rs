@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::collectors::TagCollectorEngine;
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
+use crate::ingress::AgentIngressManager;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +66,7 @@ pub struct AppState {
     summary: RwLock<DaemonRuntimeSummary>,
     pub device: Arc<DeviceManager>,
     pub collector: Arc<TagCollectorEngine>,
+    pub ingress: Arc<AgentIngressManager>,
 }
 
 impl AppState {
@@ -77,6 +79,7 @@ impl AppState {
             summary: RwLock::new(DaemonRuntimeSummary::default()),
             device: DeviceManager::new(),
             collector: Arc::new(TagCollectorEngine::new()),
+            ingress: AgentIngressManager::new(),
         })
     }
 
@@ -109,6 +112,9 @@ impl AppState {
         s.detected_profile = snap.as_ref().map(|d| d.detected_profile.clone());
         s.effective_profile = caps.profile_id.clone();
         s.capabilities = caps;
+        let ingress_snap = self.ingress.snapshot();
+        s.agent_runtime_connected = ingress_snap.status == "connected";
+        s.agent_runtime_epoch = ingress_snap.epoch;
         if let Some(dev) = snap {
             s.device_connected = true;
             s.device_mode = Some(dev.mode);
