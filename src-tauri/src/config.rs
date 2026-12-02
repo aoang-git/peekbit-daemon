@@ -117,6 +117,38 @@ fn default_parallel_switch_seconds() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentGlobalOverrideConfig {
+    pub enabled: bool,
+    pub dot_color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip_bg_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, AgentStateOverride>,
+}
+
+impl Default for AgentGlobalOverrideConfig {
+    fn default() -> Self {
+        let base = default_agent_profile(
+            AgentSourceMode::Hybrid,
+            "Global",
+            "#FF5B1C",
+            "#2A384C",
+            "#F8FAFC",
+        );
+        Self {
+            enabled: false,
+            dot_color: base.dot_color,
+            chip_bg_color: base.chip_bg_color,
+            chip_fg_color: base.chip_fg_color,
+            states: base.states,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeConfig {
     pub enabled: bool,
     pub runtime_dir: Option<String>,
@@ -126,6 +158,9 @@ pub struct AgentRuntimeConfig {
     /// 全局切换间隔 / 活跃保护时间（1..=300 秒，默认 10 秒）
     #[serde(default = "default_parallel_switch_seconds")]
     pub parallel_switch_seconds: u32,
+    /// 全局统一接管配置（开启后忽略各 Agent 独立样式/时长/提示音/播放列表，保留各 Agent 自身来源名与监测模式）
+    #[serde(default)]
+    pub global_override: AgentGlobalOverrideConfig,
     #[serde(default)]
     pub agent_profiles: BTreeMap<String, AgentProfileConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -477,6 +512,16 @@ pub fn default_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
         "pi".into(),
         default_agent_profile(AgentSourceMode::Off, "Pi", "#EC4899", "#2E1726", "#FBCFE8"),
     );
+    map.insert(
+        "antigravity".into(),
+        default_agent_profile(
+            AgentSourceMode::File,
+            "Antigravity",
+            "#8B5CF6",
+            "#22183A",
+            "#EDE9FE",
+        ),
+    );
     map
 }
 
@@ -527,6 +572,7 @@ impl Default for DaemonConfig {
                 runtime_dir: None,
                 parallel_switch_mode: default_parallel_switch_mode(),
                 parallel_switch_seconds: default_parallel_switch_seconds(),
+                global_override: AgentGlobalOverrideConfig::default(),
                 agent_profiles: default_agent_profiles(),
                 standby_face_ids: Some(vec![1]),
                 state_rules: Some(state_rules),
@@ -617,6 +663,33 @@ impl DaemonConfig {
             return Err(ConfigError::Validation(
                 "多 Agent 并行切换/保护时间必须在 1..=300 秒之间".into(),
             ));
+        }
+        let go = &self.agent_runtime.global_override;
+        if !is_hex_color(&go.dot_color) {
+            return Err(ConfigError::Validation("全局配置的圆点色格式无效".into()));
+        }
+        if let Some(bg) = &go.chip_bg_color {
+            if !is_hex_color(bg) {
+                return Err(ConfigError::Validation("全局配置的胶囊底色格式无效".into()));
+            }
+        }
+        if let Some(fg) = &go.chip_fg_color {
+            if !is_hex_color(fg) {
+                return Err(ConfigError::Validation("全局配置的胶囊字色格式无效".into()));
+            }
+        }
+        for (state_key, rule) in &go.states {
+            if let Some(faces) = &rule.face_ids {
+                if faces.len() > 16
+                    || faces
+                        .iter()
+                        .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "全局配置.{state_key} 的表情/图片播放列表包含无效 wire_id 或超过 16 项"
+                    )));
+                }
+            }
         }
         for (agent_id, profile) in &self.agent_runtime.agent_profiles {
             if agent_id.is_empty() || agent_id.len() > 64 {
@@ -852,6 +925,13 @@ pub fn load_or_create(path: &Path) -> Result<DaemonConfig, ConfigError> {
     let mut cfg: DaemonConfig = serde_json::from_str(&text)?;
     if cfg.agent_runtime.agent_profiles.is_empty() {
         cfg.agent_runtime.agent_profiles = default_agent_profiles();
+    } else if !cfg.agent_runtime.agent_profiles.contains_key("antigravity") {
+        // 升级旧配置自动补齐新接入的 Antigravity 内置来源
+        if let Some(ag) = default_agent_profiles().remove("antigravity") {
+            cfg.agent_runtime
+                .agent_profiles
+                .insert("antigravity".to_string(), ag);
+        }
     }
     cfg.validate()?;
     Ok(cfg)

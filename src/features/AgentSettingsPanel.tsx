@@ -54,6 +54,7 @@ import {
   stopAgentRuntime,
 } from '../services/daemonApi';
 import type {
+  AgentGlobalOverrideConfig,
   AgentIngressSnapshot,
   AgentLiveStatus,
   AgentProfileConfig,
@@ -93,11 +94,42 @@ function VerticalSlidersIcon({ className = 'h-4 w-4' }: { className?: string }) 
   );
 }
 
-/** Agent_Status_Runtime 内置支持本地文件监听的 4 类来源 */
-const LOCAL_FILE_MONITOR_SUPPORTED = new Set(['codex', 'claude', 'deepseek', 'pi']);
+/** Agent_Status_Runtime 内置支持本地文件监听的 5 类来源 */
+const LOCAL_FILE_MONITOR_SUPPORTED = new Set([
+  'codex',
+  'claude',
+  'deepseek',
+  'pi',
+  'antigravity',
+]);
 
 /** 预置顺序（自定义来源自动排在其后） */
-const BUILTIN_ORDER = ['codex', 'claude', 'cursor', 'opencode', 'deepseek', 'pi'];
+const BUILTIN_ORDER = ['codex', 'claude', 'cursor', 'opencode', 'deepseek', 'pi', 'antigravity'];
+const GLOBAL_CARD_ID = '__global__';
+
+const DEFAULT_GLOBAL_OVERRIDE: AgentGlobalOverrideConfig = {
+  enabled: false,
+  dotColor: '#FF5B1C',
+  chipBgColor: '#2A384C',
+  chipFgColor: '#F8FAFC',
+  states: {
+    working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+    waiting_confirmation: {
+      faceIds: [2],
+      barColor: '#F5A524',
+      maxDisplaySeconds: 0,
+      staleTimeoutSeconds: 1800,
+    },
+    completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
+    failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+    interrupted: {
+      faceIds: [4],
+      barColor: '#A855F7',
+      maxDisplaySeconds: 10,
+      staleTimeoutSeconds: 0,
+    },
+  },
+};
 
 const MODE_OPTIONS: Array<{
   id: AgentSourceMode;
@@ -410,13 +442,67 @@ export function AgentSettingsPanel({
     }, 450);
   };
 
-  const effectiveSelectedId = selectedId in profiles ? selectedId : (sortedIds[0] ?? '');
-  const selectedProfile = effectiveSelectedId ? profiles[effectiveSelectedId] : undefined;
+  const globalOverride: AgentGlobalOverrideConfig =
+    config.agentRuntime.globalOverride ?? DEFAULT_GLOBAL_OVERRIDE;
+  const isGlobalSelected = selectedId === GLOBAL_CARD_ID;
+  const effectiveSelectedId = isGlobalSelected
+    ? GLOBAL_CARD_ID
+    : selectedId in profiles
+      ? selectedId
+      : (sortedIds[0] ?? GLOBAL_CARD_ID);
+  const selectedProfile: AgentProfileConfig | undefined = isGlobalSelected
+    ? {
+        mode: 'hybrid',
+        label: 'Agent Name',
+        dotColor: globalOverride.dotColor,
+        chipBgColor: globalOverride.chipBgColor,
+        chipFgColor: globalOverride.chipFgColor,
+        states: globalOverride.states,
+      }
+    : effectiveSelectedId
+      ? profiles[effectiveSelectedId]
+      : undefined;
+
+  const updateGlobalOverride = (
+    updater: (prev: AgentGlobalOverrideConfig) => AgentGlobalOverrideConfig,
+  ) => {
+    onUpdateConfig((c) => {
+      const current = c.agentRuntime.globalOverride ?? DEFAULT_GLOBAL_OVERRIDE;
+      return {
+        ...c,
+        agentRuntime: {
+          ...c.agentRuntime,
+          globalOverride: updater(current),
+        },
+      };
+    });
+  };
 
   const updateProfile = (
     agentId: string,
     updater: (prev: AgentProfileConfig) => AgentProfileConfig,
   ) => {
+    if (agentId === GLOBAL_CARD_ID) {
+      updateGlobalOverride((cur) => {
+        const asProfile: AgentProfileConfig = {
+          mode: 'hybrid',
+          label: 'Agent Name',
+          dotColor: cur.dotColor,
+          chipBgColor: cur.chipBgColor,
+          chipFgColor: cur.chipFgColor,
+          states: cur.states,
+        };
+        const next = updater(asProfile);
+        return {
+          ...cur,
+          dotColor: next.dotColor,
+          chipBgColor: next.chipBgColor,
+          chipFgColor: next.chipFgColor,
+          states: next.states,
+        };
+      });
+      return;
+    }
     onUpdateConfig((c) => {
       const current = c.agentRuntime.agentProfiles[agentId];
       if (!current) return c;
@@ -842,7 +928,7 @@ export function AgentSettingsPanel({
     ? LOCAL_FILE_MONITOR_SUPPORTED.has(effectiveSelectedId)
     : false;
   const isCustomSelected = effectiveSelectedId
-    ? !BUILTIN_ORDER.includes(effectiveSelectedId)
+    ? !isGlobalSelected && !BUILTIN_ORDER.includes(effectiveSelectedId)
     : false;
 
   return (
@@ -1167,12 +1253,55 @@ export function AgentSettingsPanel({
         </div>
       </section>
 
-      {/* 2. 上方单选卡片网格（名称 + 模式胶囊 + 运行状态） */}
+      {/* 2. 上方单选卡片网格（第一位为「全局配置」，其后为各 Agent 卡片） */}
       <section
         className={`grid grid-cols-3 gap-2.5 transition-opacity ${
           !config.agentRuntime.enabled ? 'opacity-60' : ''
         }`}
       >
+        {/* 第一位：全局配置卡片 */}
+        <button
+          type="button"
+          onClick={() => setSelectedId(GLOBAL_CARD_ID)}
+          className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-all ${
+            isGlobalSelected
+              ? 'border-[#ff5b1c] bg-white/95 shadow-sm ring-2 ring-[#ff5b1c]/15'
+              : globalOverride.enabled
+                ? 'border-[#ff5b1c]/40 bg-[#ff5b1c]/[0.05] hover:border-[#ff5b1c]/70 hover:bg-white/80'
+                : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Sparkles
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  globalOverride.enabled ? 'text-[#ff5b1c]' : 'text-slate-500'
+                }`}
+              />
+              <span className="truncate text-[13px] font-semibold text-slate-900">
+                全局配置
+              </span>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                globalOverride.enabled
+                  ? 'bg-[#ff5b1c] text-white'
+                  : 'bg-slate-200/80 text-slate-500'
+              }`}
+            >
+              {globalOverride.enabled ? '已接管' : '未启用'}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span className="truncate">
+              {globalOverride.enabled
+                ? '优先应用统一配色、时长、音效与播放列表'
+                : '开启后统一接管全部 Agent 样式与规则'}
+            </span>
+          </div>
+        </button>
+
         {sortedIds.map((agentId) => {
           const profile = profiles[agentId];
           const isSelected = agentId === effectiveSelectedId;
@@ -1272,22 +1401,28 @@ export function AgentSettingsPanel({
         </section>
       )}
 
-      {/* 3. 下方常显详情配置面板（只显示当前选中 Agent 的全部配置） */}
+      {/* 3. 下方常显详情配置面板（全局配置或当前选中 Agent 的全部配置） */}
       {selectedProfile && (
         <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
-          {/* 头部：选中来源标题 + 唯一一组 4 段滑块开关 */}
+          {/* 头部：全局配置开关 或 选中来源标题 + 4 段监测模式开关 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <span
-                className="h-3 w-3 rounded-full ring-2 ring-white"
-                style={{ backgroundColor: selectedProfile.dotColor }}
-              />
+              {isGlobalSelected ? (
+                <Sparkles className="h-4 w-4 text-[#ff5b1c]" />
+              ) : (
+                <span
+                  className="h-3 w-3 rounded-full ring-2 ring-white"
+                  style={{ backgroundColor: selectedProfile.dotColor }}
+                />
+              )}
               <h3 className="text-[15px] font-bold text-slate-900">
-                {selectedProfile.label}
+                {isGlobalSelected ? '全局配置（统一接管）' : selectedProfile.label}
               </h3>
-              <span className="font-mono-num text-[11.5px] text-slate-400">
-                {effectiveSelectedId}
-              </span>
+              {!isGlobalSelected && (
+                <span className="font-mono-num text-[11.5px] text-slate-400">
+                  {effectiveSelectedId}
+                </span>
+              )}
               {isCustomSelected && (
                 <button
                   type="button"
@@ -1300,44 +1435,80 @@ export function AgentSettingsPanel({
               )}
             </div>
 
-            <div
-              role="radiogroup"
-              aria-label={`${selectedProfile.label} 监测模式`}
-              className="inline-flex rounded-[9px] bg-black/[0.06] p-0.5"
-            >
-              {MODE_OPTIONS.map((opt) => {
-                const active = selectedProfile.mode === opt.id;
-                const unsupportedLocal =
-                  !supportsLocal && (opt.id === 'file' || opt.id === 'hybrid');
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={unsupportedLocal}
-                    title={
-                      unsupportedLocal
-                        ? '监测服务暂不支持该工具的本地日志监听，请使用插件来源'
-                        : opt.shortHint
-                    }
-                    onClick={() =>
-                      updateProfile(effectiveSelectedId, (p) => ({ ...p, mode: opt.id }))
-                    }
-                    className={`rounded-[7px] px-3 py-1 text-[12px] font-medium transition-all ${
-                      active
-                        ? opt.id === 'off'
-                          ? 'bg-white text-slate-700 shadow-xs'
-                          : 'bg-white text-[#ff5b1c] shadow-xs'
-                        : unsupportedLocal
-                          ? 'cursor-not-allowed text-slate-400/70'
-                          : 'cursor-pointer text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            {isGlobalSelected ? (
+              <div className="flex items-center gap-2.5">
+                <span className="text-[12px] font-medium text-slate-700">
+                  {globalOverride.enabled ? '已开启全局统一接管' : '开启全局统一接管'}
+                </span>
+                <ToggleSwitch
+                  checked={globalOverride.enabled}
+                  ariaLabel="开启全局统一接管"
+                  onChange={(val) =>
+                    updateGlobalOverride((cur) => ({ ...cur, enabled: val }))
+                  }
+                />
+              </div>
+            ) : (
+              <div
+                role="radiogroup"
+                aria-label={`${selectedProfile.label} 监测模式`}
+                className="inline-flex rounded-[9px] bg-black/[0.06] p-0.5"
+              >
+                {MODE_OPTIONS.map((opt) => {
+                  const active = selectedProfile.mode === opt.id;
+                  const unsupportedLocal =
+                    !supportsLocal && (opt.id === 'file' || opt.id === 'hybrid');
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={unsupportedLocal}
+                      title={
+                        unsupportedLocal
+                          ? '监测服务暂不支持该工具的本地日志监听，请使用插件来源'
+                          : opt.shortHint
+                      }
+                      onClick={() =>
+                        updateProfile(effectiveSelectedId, (p) => ({ ...p, mode: opt.id }))
+                      }
+                      className={`rounded-[7px] px-3 py-1 text-[12px] font-medium transition-all ${
+                        active
+                          ? opt.id === 'off'
+                            ? 'bg-white text-slate-700 shadow-xs'
+                            : 'bg-white text-[#ff5b1c] shadow-xs'
+                          : unsupportedLocal
+                            ? 'cursor-not-allowed text-slate-400/70'
+                            : 'cursor-pointer text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+
+          {isGlobalSelected && (
+            <div className="rounded-[10px] border border-black/[0.06] bg-white/60 px-3.5 py-2 text-[11.5px] text-slate-600">
+              开启后将忽略各 Agent 单独设置的自定义颜色样式、各状态播放列表、状态提示音及最长显示/超时时长，优先应用本页配置；各 Agent 的「来源显示名」与「监测模式」仍保持独立生效。
+            </div>
+          )}
+
+          {!isGlobalSelected && globalOverride.enabled && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-amber-300/80 bg-amber-50/90 px-3.5 py-2 text-[11.5px] text-amber-900">
+              <span>
+                当前已开启「全局配置」统一接管：下方颜色样式、时长、提示音与播放列表将被忽略（仅「监测模式」与「来源显示名」仍独立生效）。
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedId(GLOBAL_CARD_ID)}
+                className="shrink-0 cursor-pointer rounded-[7px] bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
+              >
+                前往全局配置
+              </button>
+            </div>
+          )}
 
           {/* 实机底部状态+来源+计时一栏仿真预览（点击组件弹出浮窗调色） */}
           <div ref={previewContainerRef} className="relative">
@@ -1670,27 +1841,29 @@ export function AgentSettingsPanel({
             )}
           </div>
 
-          {/* 来源显示名（配色已整合至上方预览区点击弹出） */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <label className="text-[12px] font-medium text-slate-600">
-                来源显示名（1–16 位 ASCII）
-              </label>
-              <input
-                type="text"
-                value={selectedProfile.label}
-                onChange={(e) => {
-                  const next = sanitizeAsciiLabel(e.target.value);
-                  if (!next) return;
-                  updateProfile(effectiveSelectedId, (p) => ({ ...p, label: next }));
-                }}
-                className="mica-btn w-48 rounded-[8px] px-2.5 py-1 font-mono-num text-[12.5px] text-slate-900 outline-none"
-              />
+          {/* 来源显示名（仅单个 Agent 独立设置，全局配置不包含此项） */}
+          {!isGlobalSelected && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <label className="text-[12px] font-medium text-slate-600">
+                  来源显示名（1–16 位 ASCII）
+                </label>
+                <input
+                  type="text"
+                  value={selectedProfile.label}
+                  onChange={(e) => {
+                    const next = sanitizeAsciiLabel(e.target.value);
+                    if (!next) return;
+                    updateProfile(effectiveSelectedId, (p) => ({ ...p, label: next }));
+                  }}
+                  className="mica-btn w-48 rounded-[8px] px-2.5 py-1 font-mono-num text-[12.5px] text-slate-900 outline-none"
+                />
+              </div>
+              <span className="text-[11px] text-slate-400">
+                点击上方黑色预览中的状态文字、状态条或来源胶囊即可弹出调色
+              </span>
             </div>
-            <span className="text-[11px] text-slate-400">
-              点击上方黑色预览中的状态文字、状态条或来源胶囊即可弹出调色
-            </span>
-          </div>
+          )}
 
           {/* 按状态独立配置子卡 */}
           <div className="rounded-[10px] border border-black/[0.06] bg-white/60 p-3">

@@ -1306,6 +1306,13 @@ fn infer_live_state(kind: &str, payload: &Value) -> Option<&'static str> {
         if is_final {
             return Some("completed");
         }
+        if let Some(outcome) = payload.get("outcome").and_then(|v| v.as_str()) {
+            if let Some(st) = normalize_state_str(outcome) {
+                if matches!(st, "completed" | "failed" | "interrupted") {
+                    return Some(st);
+                }
+            }
+        }
         if let Some(reason) = payload
             .get("stopReason")
             .or_else(|| payload.get("stop_reason"))
@@ -1314,7 +1321,7 @@ fn infer_live_state(kind: &str, payload: &Value) -> Option<&'static str> {
             .and_then(|v| v.as_str())
         {
             match reason.trim().to_lowercase().as_str() {
-                "stop" | "end_turn" | "completed" | "length" => return Some("completed"),
+                "stop" | "end_turn" | "completed" | "done" | "length" => return Some("completed"),
                 "aborted" | "cancelled" | "canceled" | "interrupted" => return Some("interrupted"),
                 "error" | "failed" => return Some("failed"),
                 _ => {}
@@ -1496,6 +1503,8 @@ fn sanitize_fact_preview(val: &Value) -> Option<String> {
         "stop_reason",
         "finishReason",
         "finish_reason",
+        "has_tools",
+        "hasTools",
         "epoch",
         "schema",
         "version",

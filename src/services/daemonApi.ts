@@ -67,6 +67,19 @@ let mockConfig: DaemonConfig = {
     runtimeDir: null,
     parallelSwitchMode: 'latest_active',
     parallelSwitchSeconds: 10,
+    globalOverride: {
+      enabled: false,
+      dotColor: '#FF5B1C',
+      chipBgColor: '#2A384C',
+      chipFgColor: '#F8FAFC',
+      states: {
+        working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+        waiting_confirmation: { faceIds: [2], barColor: '#F5A524', maxDisplaySeconds: 0, staleTimeoutSeconds: 1800 },
+        completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
+        failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+        interrupted: { faceIds: [4], barColor: '#A855F7', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
+      },
+    },
     agentProfiles: {
       codex: makeDefaultProfile('file', 'Codex', '#FF5B1C', '#2A1B14', '#FFD7C7'),
       claude: makeDefaultProfile('file', 'Claude', '#D97706', '#2B2114', '#FDE68A'),
@@ -74,6 +87,7 @@ let mockConfig: DaemonConfig = {
       opencode: makeDefaultProfile('plugin', 'OpenCode', '#10B981', '#132923', '#A7F3D0'),
       deepseek: makeDefaultProfile('file', 'DeepSeek', '#6366F1', '#1B1D36', '#C7D2FE'),
       pi: makeDefaultProfile('off', 'Pi', '#EC4899', '#2E1726', '#FBCFE8'),
+      antigravity: makeDefaultProfile('file', 'Antigravity', '#8B5CF6', '#22183A', '#EDE9FE'),
     },
     standbyFaceIds: [1],
   },

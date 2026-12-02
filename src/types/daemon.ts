@@ -119,6 +119,14 @@ export interface AgentProfileConfig {
   states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
 }
 
+export interface AgentGlobalOverrideConfig {
+  enabled: boolean;
+  dotColor: string;
+  chipBgColor?: string;
+  chipFgColor?: string;
+  states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
+}
+
 /** 严格对齐 peekbit-spec/schemas/daemon-config.schema.json */
 export interface BuzzerStepConfig {
   startHz: number;
@@ -181,6 +189,7 @@ export interface DaemonConfig {
     runtimeDir: string | null;
     parallelSwitchMode: 'carousel' | 'latest_active';
     parallelSwitchSeconds: number;
+    globalOverride?: AgentGlobalOverrideConfig;
     agentProfiles: Record<string, AgentProfileConfig>;
     standbyFaceIds?: number[];
     stateRules?: Record<

@@ -244,8 +244,14 @@ impl AgentArbitratorPipeline {
         } else {
             None
         };
+        let has_tools_flag = payload
+            .get("has_tools")
+            .or_else(|| payload.get("hasTools"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let is_assistant_non_final_msg = kind == "message.observed"
             && next_state == AgentDisplayState::Working
+            && !has_tools_flag
             && payload
                 .get("role")
                 .and_then(|v| v.as_str())
@@ -660,6 +666,15 @@ fn classify_turn_state(kind: &str, payload: &Value) -> Option<AgentDisplayState>
             if is_final {
                 return Some(AgentDisplayState::Completed);
             }
+            if let Some(outcome) = payload.get("outcome").and_then(|v| v.as_str()) {
+                match outcome.trim().to_lowercase().as_str() {
+                    "failed" | "error" => return Some(AgentDisplayState::Failed),
+                    "interrupted" | "aborted" | "cancelled" | "canceled" => {
+                        return Some(AgentDisplayState::Interrupted);
+                    }
+                    _ => {}
+                }
+            }
             if let Some(reason) = payload
                 .get("stopReason")
                 .or_else(|| payload.get("stop_reason"))
@@ -668,7 +683,7 @@ fn classify_turn_state(kind: &str, payload: &Value) -> Option<AgentDisplayState>
                 .and_then(|v| v.as_str())
             {
                 match reason.trim().to_lowercase().as_str() {
-                    "stop" | "end_turn" | "completed" | "length" => {
+                    "stop" | "end_turn" | "completed" | "done" | "length" => {
                         return Some(AgentDisplayState::Completed);
                     }
                     "aborted" | "cancelled" | "canceled" | "interrupted" => {
@@ -720,6 +735,14 @@ fn resolve_state_max_display_sec(
     agent_id: &str,
     state: AgentDisplayState,
 ) -> u32 {
+    if cfg.agent_runtime.global_override.enabled {
+        if let Some(rule) = cfg.agent_runtime.global_override.states.get(state.as_key()) {
+            if let Some(sec) = rule.max_display_seconds {
+                return sec;
+            }
+        }
+        return state.default_max_display_sec();
+    }
     if let Some(profile) = cfg.agent_runtime.agent_profiles.get(agent_id) {
         if let Some(rule) = profile.states.get(state.as_key()) {
             if let Some(sec) = rule.max_display_seconds {
@@ -742,6 +765,14 @@ fn resolve_state_stale_timeout_sec(
     agent_id: &str,
     state: AgentDisplayState,
 ) -> u32 {
+    if cfg.agent_runtime.global_override.enabled {
+        if let Some(rule) = cfg.agent_runtime.global_override.states.get(state.as_key()) {
+            if let Some(sec) = rule.stale_timeout_seconds {
+                return sec;
+            }
+        }
+        return state.default_stale_timeout_sec();
+    }
     if let Some(profile) = cfg.agent_runtime.agent_profiles.get(agent_id) {
         if let Some(rule) = profile.states.get(state.as_key()) {
             if let Some(sec) = rule.stale_timeout_seconds {
@@ -1023,6 +1054,16 @@ fn arbitrate_winner(
         let (rec, prof) = top_candidates.remove(idx);
         (rec, prof, rsn)
     };
+
+    // 若启用全局统一配置，覆盖颜色样式、状态播放列表、状态提示音与时长，保留各 Agent 自身来源名与监测模式
+    let mut chosen_profile = chosen_profile;
+    if cfg.agent_runtime.global_override.enabled {
+        let go = &cfg.agent_runtime.global_override;
+        chosen_profile.dot_color = go.dot_color.clone();
+        chosen_profile.chip_bg_color = go.chip_bg_color.clone();
+        chosen_profile.chip_fg_color = go.chip_fg_color.clone();
+        chosen_profile.states = go.states.clone();
+    }
 
     let formatted_label =
         format_source_label_with_parallel(&chosen_profile.label, parallel_active_count);
