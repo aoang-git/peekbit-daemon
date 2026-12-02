@@ -473,6 +473,8 @@ struct DeviceInner {
     seq: u16,
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
+    /// Web Studio 通过 Local Bridge 申请的串口让出租约（client_id -> 过期时间）
+    bridge_yield_leases: std::collections::HashMap<String, Instant>,
     last_ping: Instant,
     /// 记录上次在线接管推过的动态 tag_id 与配色表（避免重复写 Flash）
     last_pushed_dynamic_ids: Vec<u8>,
@@ -493,6 +495,7 @@ impl Default for DeviceInner {
             font_resources: None,
             seq: 1,
             manual_disconnect_latched: false,
+            bridge_yield_leases: std::collections::HashMap::new(),
             last_ping: Instant::now(),
             last_pushed_dynamic_ids: Vec::new(),
             last_tag_color_entries: None,
@@ -516,6 +519,63 @@ impl DeviceManager {
     pub fn snapshot(&self) -> (Option<ConnectedDeviceSnapshot>, bool) {
         let guard = self.inner.lock().unwrap();
         (guard.snapshot.clone(), guard.manual_disconnect_latched)
+    }
+
+    /// 供 Web Studio Local Bridge 申请/续期串口让出租约，并立即释放当前串口
+    pub fn yield_for_bridge(&self, client_id: &str, ttl_ms: u64) -> Option<String> {
+        let mut guard = self.inner.lock().unwrap();
+        let now = Instant::now();
+        guard.bridge_yield_leases.retain(|_, exp| *exp > now);
+        let clamped_ms = ttl_ms.clamp(3_000, 60_000);
+        guard
+            .bridge_yield_leases
+            .insert(client_id.to_string(), now + Duration::from_millis(clamped_ms));
+
+        let released_port = guard.snapshot.as_ref().map(|s| s.port_name.clone());
+        if guard.port.is_some() {
+            guard.port = None;
+            guard.snapshot = None;
+            guard.hw_cache = None;
+            guard.face_resources = None;
+            guard.font_resources = None;
+            guard.last_pushed_dynamic_ids.clear();
+            guard.online_takeover_active = false;
+            info!(
+                "已响应 PeekBit Studio 让出请求（client={}，释放端口={:?}，TTL={}ms）",
+                client_id, released_port, clamped_ms
+            );
+        }
+        released_port
+    }
+
+    /// 供 Web Studio 主动归还串口让出租约
+    pub fn release_bridge_yield(&self, client_id: &str) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let now = Instant::now();
+        guard.bridge_yield_leases.remove(client_id);
+        guard.bridge_yield_leases.retain(|_, exp| *exp > now);
+        let still_yielded = !guard.bridge_yield_leases.is_empty();
+        if !still_yielded {
+            info!("PeekBit Studio 已归还串口（client={}），恢复自动连接", client_id);
+        }
+        still_yielded
+    }
+
+    /// 手动强制收回串口控制权（清空所有 Web Studio 让出租约）
+    pub fn force_reclaim_from_bridge(&self) {
+        let mut guard = self.inner.lock().unwrap();
+        if !guard.bridge_yield_leases.is_empty() {
+            guard.bridge_yield_leases.clear();
+            info!("用户已手动收回串口控制权");
+        }
+    }
+
+    /// 当前是否处于让出给 Web Studio 的状态（自动清理过期租约）
+    pub fn is_yielded_to_bridge(&self) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let now = Instant::now();
+        guard.bridge_yield_leases.retain(|_, exp| *exp > now);
+        !guard.bridge_yield_leases.is_empty()
     }
 
     /// 手动点击断开连接：关闭串口并置锁存（自动连接不对锁存生效）
@@ -1435,8 +1495,13 @@ impl DeviceManager {
                     }
                 }
             }
-            // 未连接时检查是否被手动锁存或关闭了自动连接
-            if guard.manual_disconnect_latched || !config.device.auto_connect {
+            // 未连接时检查是否被手动锁存、让出给 Studio 或关闭了自动连接
+            let now = Instant::now();
+            guard.bridge_yield_leases.retain(|_, exp| *exp > now);
+            if guard.manual_disconnect_latched
+                || !guard.bridge_yield_leases.is_empty()
+                || !config.device.auto_connect
+            {
                 return false;
             }
         }
@@ -1586,8 +1651,9 @@ impl DeviceManager {
         guard.face_resources = face_resources;
         guard.seq = seq;
         guard.last_ping = Instant::now();
-        // 无论是手动连接还是自动连接成功，锁存态此时必为 false
+        // 无论是手动连接还是自动连接成功，锁存态与让出态此时必清空
         guard.manual_disconnect_latched = false;
+        guard.bridge_yield_leases.clear();
 
         Ok(snapshot)
     }

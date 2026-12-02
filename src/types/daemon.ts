@@ -364,6 +364,7 @@ export interface DaemonRuntimeSummary {
   daemonVersion: string;
   deviceConnected: boolean;
   manualDisconnectLatched: boolean;
+  yieldedToStudio?: boolean;
   deviceMode: string | null;
   detectedProfile: string | null;
   effectiveProfile: string;

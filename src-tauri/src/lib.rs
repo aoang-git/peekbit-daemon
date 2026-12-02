@@ -544,6 +544,8 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
             open_or_focus_settings_window(app.handle())?;
 
+            bridge::spawn_local_bridge_server(Arc::clone(&daemon_state));
+
             // 启动外部 Agent_Status_Runtime v0.3 异步发现与 SSE 消费循环
             spawn_agent_ingress_loop(Arc::clone(&daemon_state));
 

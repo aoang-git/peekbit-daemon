@@ -509,17 +509,21 @@ export default function App() {
                       className={`h-2.5 w-2.5 rounded-full ${
                         summary.deviceConnected
                           ? 'bg-[#2fbf71]'
-                          : summary.manualDisconnectLatched
-                            ? 'bg-slate-400'
-                            : 'bg-[#f5a524]'
+                          : summary.yieldedToStudio
+                            ? 'bg-sky-500 animate-pulse'
+                            : summary.manualDisconnectLatched
+                              ? 'bg-slate-400'
+                              : 'bg-[#f5a524]'
                       }`}
                     />
                     <span className="font-medium text-slate-800">
                       {summary.deviceConnected
                         ? `已连接 · ${summary.portName ?? 'USB'}`
-                        : summary.manualDisconnectLatched
-                          ? '已手动断开（自动连接已锁存）'
-                          : '等待设备插入'}
+                        : summary.yieldedToStudio
+                          ? '已让出串口给 PeekBit Studio'
+                          : summary.manualDisconnectLatched
+                            ? '已手动断开（自动连接已锁存）'
+                            : '等待设备插入'}
                     </span>
                   </div>
                   <p className="font-mono-num text-[12px] text-slate-500">
@@ -552,7 +556,11 @@ export default function App() {
                         onClick={() => void handleManualConnect()}
                         className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition hover:bg-[#e54f15] disabled:opacity-50"
                       >
-                        {busyAction === 'connect' ? '连接中...' : '连接设备'}
+                        {busyAction === 'connect'
+                          ? '连接中...'
+                          : summary.yieldedToStudio
+                            ? '强制收回连接'
+                            : '连接设备'}
                       </button>
                     )}
                     {deviceFeedback && (

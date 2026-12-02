@@ -16,6 +16,7 @@ pub struct DaemonRuntimeSummary {
     pub daemon_version: String,
     pub device_connected: bool,
     pub manual_disconnect_latched: bool,
+    pub yielded_to_studio: bool,
     pub device_mode: Option<String>,
     pub detected_profile: Option<String>,
     pub effective_profile: String,
@@ -41,6 +42,7 @@ impl Default for DaemonRuntimeSummary {
             daemon_version: env!("CARGO_PKG_VERSION").to_string(),
             device_connected: false,
             manual_disconnect_latched: false,
+            yielded_to_studio: false,
             device_mode: None,
             detected_profile: None,
             effective_profile: "clock-agent".to_string(),
@@ -113,6 +115,7 @@ impl AppState {
             .map(|g| g.clone())
             .unwrap_or_default();
         s.manual_disconnect_latched = latched;
+        s.yielded_to_studio = self.device.is_yielded_to_bridge();
         let detected = snap.as_ref().map(|d| d.detected_profile.as_str());
         let caps = resolve_firmware_capabilities(detected, &cfg.device.firmware_profile);
         s.detected_profile = snap.as_ref().map(|d| d.detected_profile.clone());
