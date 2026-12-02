@@ -131,6 +131,8 @@ export interface DaemonConfig {
   agentRuntime: {
     enabled: boolean;
     runtimeDir: string | null;
+    parallelSwitchMode: 'carousel' | 'latest_active';
+    parallelSwitchSeconds: number;
     agentProfiles: Record<string, AgentProfileConfig>;
     standbyFaceIds?: number[];
     stateRules?: Record<

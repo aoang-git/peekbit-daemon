@@ -101,11 +101,25 @@ pub struct StateRuleConfig {
     pub max_display_seconds: Option<u32>,
 }
 
+fn default_parallel_switch_mode() -> String {
+    "latest_active".to_string()
+}
+
+fn default_parallel_switch_seconds() -> u32 {
+    10
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeConfig {
     pub enabled: bool,
     pub runtime_dir: Option<String>,
+    /// 多 Agent 并行同级切换模式："carousel"（固定时间切换）| "latest_active"（最新活跃优先 + 保护时间）
+    #[serde(default = "default_parallel_switch_mode")]
+    pub parallel_switch_mode: String,
+    /// 全局切换间隔 / 活跃保护时间（1..=300 秒，默认 10 秒）
+    #[serde(default = "default_parallel_switch_seconds")]
+    pub parallel_switch_seconds: u32,
     #[serde(default)]
     pub agent_profiles: BTreeMap<String, AgentProfileConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -408,6 +422,8 @@ impl Default for DaemonConfig {
             agent_runtime: AgentRuntimeConfig {
                 enabled: true,
                 runtime_dir: None,
+                parallel_switch_mode: default_parallel_switch_mode(),
+                parallel_switch_seconds: default_parallel_switch_seconds(),
                 agent_profiles: default_agent_profiles(),
                 standby_face_ids: Some(vec![1]),
                 state_rules: Some(state_rules),
@@ -481,6 +497,20 @@ impl DaemonConfig {
                 "无效的固件功能模式: {}",
                 self.device.firmware_profile
             )));
+        }
+        if !matches!(
+            self.agent_runtime.parallel_switch_mode.as_str(),
+            "carousel" | "latest_active"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "无效的多 Agent 并行切换模式: {}",
+                self.agent_runtime.parallel_switch_mode
+            )));
+        }
+        if !(1..=300).contains(&self.agent_runtime.parallel_switch_seconds) {
+            return Err(ConfigError::Validation(
+                "多 Agent 并行切换/保护时间必须在 1..=300 秒之间".into(),
+            ));
         }
         for (agent_id, profile) in &self.agent_runtime.agent_profiles {
             if agent_id.is_empty() || agent_id.len() > 64 {

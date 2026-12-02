@@ -20,9 +20,6 @@ use crate::protocol::ufw1::{hex_to_rgb565, StatusSetV2Params};
 const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
 const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
 const ASSISTANT_SILENCE_COMPLETE_DELAY: Duration = Duration::from_secs(3);
-const CAROUSEL_WORKING_INTERVAL: Duration = Duration::from_secs(10);
-const CAROUSEL_APPROVAL_INTERVAL: Duration = Duration::from_secs(6);
-const CAROUSEL_TERMINAL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentDisplayState {
@@ -854,11 +851,8 @@ fn arbitrate_winner(
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
 
-    let dwell_interval = match max_tier {
-        4 => CAROUSEL_APPROVAL_INTERVAL,
-        1 => CAROUSEL_WORKING_INTERVAL,
-        _ => CAROUSEL_TERMINAL_INTERVAL,
-    };
+    let switch_window = Duration::from_secs(cfg.agent_runtime.parallel_switch_seconds.clamp(1, 300) as u64);
+    let is_latest_active_mode = cfg.agent_runtime.parallel_switch_mode == "latest_active";
 
     let (chosen_rec, chosen_profile, reason) = if top_candidates.len() == 1 {
         let (rec, prof) = top_candidates.remove(0);
@@ -871,8 +865,50 @@ fn arbitrate_winner(
             _ => "单任务运行".to_string(),
         };
         (rec, prof, rsn)
+    } else if is_latest_active_mode {
+        // 模式 2：最新活跃优先（带全局保护时间）
+        // 当前显示的 A 若在保护时间内有动作，则不断刷新保护期，B 有动作也不切走；
+        // 当 A 超过保护时间无新动作时，若存在比 A 更晚有动作的 B，则切到最近活跃的那个。
+        let cur_idx = inner.current_winner.as_ref().and_then(|cur| {
+            top_candidates
+                .iter()
+                .position(|(r, _)| r.agent_id == cur.agent_id && r.session_id == cur.session_id)
+        });
+
+        let newest_idx = top_candidates
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (r, _))| r.last_activity_at)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+
+        let (idx, rsn) = match cur_idx {
+            Some(i) => {
+                let cur_rec = top_candidates[i].0;
+                let hold_ref = match inner.current_winner_since {
+                    Some(since) => cur_rec.last_activity_at.max(since),
+                    None => cur_rec.last_activity_at,
+                };
+                let quiet_for = now.saturating_duration_since(hold_ref);
+                if quiet_for < switch_window {
+                    (i, format!("活跃保持中（保护 {}s）", switch_window.as_secs()))
+                } else if newest_idx != i
+                    && top_candidates[newest_idx].0.last_activity_at > cur_rec.last_activity_at
+                {
+                    (
+                        newest_idx,
+                        format!("保护期满切换至最新活跃（{}s）", switch_window.as_secs()),
+                    )
+                } else {
+                    (i, "当前保持最新活跃".to_string())
+                }
+            }
+            None => (newest_idx, "最新活跃优先".to_string()),
+        };
+        let (rec, prof) = top_candidates.remove(idx);
+        (rec, prof, rsn)
     } else {
-        // 多候选同级：检查当前胜出者是否在同级中，满足最小驻留时长后轮播到下一个
+        // 模式 1：固定时间切换（顺序轮播）
         let cur_idx = inner.current_winner.as_ref().and_then(|cur| {
             top_candidates
                 .iter()
@@ -885,20 +921,20 @@ fn arbitrate_winner(
                     .current_winner_since
                     .map(|t| now.saturating_duration_since(t))
                     .unwrap_or(Duration::ZERO);
-                if elapsed >= dwell_interval {
+                if elapsed >= switch_window {
                     let next_i = (i + 1) % top_candidates.len();
                     (
                         next_i,
-                        format!("并行轮播 {}/{}", next_i + 1, top_candidates.len()),
+                        format!("定时轮播 {}/{}", next_i + 1, top_candidates.len()),
                     )
                 } else {
                     (
                         i,
-                        format!("并行驻留 {}/{}", i + 1, top_candidates.len()),
+                        format!("定时驻留 {}/{}", i + 1, top_candidates.len()),
                     )
                 }
             }
-            None => (0, format!("并行轮播 1/{}", top_candidates.len())),
+            None => (0, format!("定时轮播 1/{}", top_candidates.len())),
         };
         let (rec, prof) = top_candidates.remove(idx);
         (rec, prof, rsn)
@@ -1207,5 +1243,78 @@ mod tests {
             inner.sessions.get(&("pi".to_string(), "s1".to_string())).unwrap().state,
             AgentDisplayState::Completed
         );
+    }
+
+    #[test]
+    fn latest_active_mode_holds_for_protection_window_and_switches_when_quiet() {
+        let pipe = AgentArbitratorPipeline::new();
+        let mut cfg = DaemonConfig::default();
+        cfg.agent_runtime.parallel_switch_mode = "latest_active".to_string();
+        cfg.agent_runtime.parallel_switch_seconds = 10;
+
+        let t0 = Instant::now();
+        // 手动构造 A(codex) 在 t0 活动，B(claude) 在 t0+3s 活动
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            inner.sessions.insert(
+                ("codex".to_string(), "s1".to_string()),
+                SessionRecord {
+                    agent_id: "codex".to_string(),
+                    session_id: "s1".to_string(),
+                    source_channel: None,
+                    state: AgentDisplayState::Working,
+                    turn_started_at: t0,
+                    state_entered_at: t0,
+                    last_activity_at: t0,
+                    frozen_elapsed_sec: None,
+                    in_flight_tools: 1,
+                    pending_assistant_silence_at: None,
+                },
+            );
+            // t0: 只有 A，显示 A
+            let win0 = arbitrate_winner(&mut inner, &cfg, t0).unwrap();
+            assert_eq!(win0.agent_id, "codex");
+
+            // t0+3s: B 有动作，但 A 仍在 10s 保护期内 -> 继续显示 A
+            inner.sessions.insert(
+                ("claude".to_string(), "s2".to_string()),
+                SessionRecord {
+                    agent_id: "claude".to_string(),
+                    session_id: "s2".to_string(),
+                    source_channel: None,
+                    state: AgentDisplayState::Working,
+                    turn_started_at: t0 + Duration::from_secs(3),
+                    state_entered_at: t0 + Duration::from_secs(3),
+                    last_activity_at: t0 + Duration::from_secs(3),
+                    frozen_elapsed_sec: None,
+                    in_flight_tools: 1,
+                    pending_assistant_silence_at: None,
+                },
+            );
+            let win1 = arbitrate_winner(&mut inner, &cfg, t0 + Duration::from_secs(3)).unwrap();
+            assert_eq!(win1.agent_id, "codex");
+            assert_eq!(win1.formatted_label, "Codex [2]");
+
+            // t0+7s: A 继续动作 -> 刷新 A 的保护期至 t0+17s
+            inner
+                .sessions
+                .get_mut(&("codex".to_string(), "s1".to_string()))
+                .unwrap()
+                .last_activity_at = t0 + Duration::from_secs(7);
+
+            // t0+12s: B 再次动作，但距离 A 最近动作仅 5s (<10s) -> 仍显示 A
+            inner
+                .sessions
+                .get_mut(&("claude".to_string(), "s2".to_string()))
+                .unwrap()
+                .last_activity_at = t0 + Duration::from_secs(12);
+            let win2 = arbitrate_winner(&mut inner, &cfg, t0 + Duration::from_secs(12)).unwrap();
+            assert_eq!(win2.agent_id, "codex");
+
+            // t0+17s: A 已连续 10s 无动作，且 B 有更晚动作(t0+12s) -> 切换到 B
+            let win3 = arbitrate_winner(&mut inner, &cfg, t0 + Duration::from_secs(17)).unwrap();
+            assert_eq!(win3.agent_id, "claude");
+            assert_eq!(win3.formatted_label, "Claude [2]");
+        }
     }
 }

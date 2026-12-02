@@ -890,6 +890,96 @@ export function AgentSettingsPanel({
         </section>
       )}
 
+      {/* 1.8 多 Agent 并行全局切换策略栏 */}
+      <section
+        className={`mica-card flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] px-4 py-2.5 transition-opacity ${
+          !config.agentRuntime.enabled ? 'opacity-60' : ''
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-[12.5px] font-semibold text-slate-800">多 Agent 并行切换</span>
+          <div
+            role="radiogroup"
+            aria-label="多 Agent 并行切换模式"
+            className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5 text-[11.5px]"
+          >
+            {(
+              [
+                {
+                  id: 'latest_active',
+                  label: '最新活跃优先',
+                  hint: '当前活跃 Agent 持续动作时刷新保护期保持显示；超过保护时间无动作再切换到最新有动作的 Agent',
+                },
+                {
+                  id: 'carousel',
+                  label: '固定时间切换',
+                  hint: '同优先级多 Agent 按固定间隔依次轮播显示',
+                },
+              ] as const
+            ).map((opt) => {
+              const active =
+                (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.hint}
+                  onClick={() =>
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      agentRuntime: {
+                        ...c.agentRuntime,
+                        parallelSwitchMode: opt.id,
+                      },
+                    }))
+                  }
+                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 font-medium transition ${
+                    active
+                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          className="flex items-center gap-1.5"
+          title={
+            (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+              ? '当前显示 Agent 有新动作即刷新保护期，保护期内不会被其他同级 Agent 抢屏'
+              : '多个同级活跃 Agent 的固定轮播切换间隔'
+          }
+        >
+          <span className="text-[12px] font-medium text-slate-600">
+            {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+              ? '保护时间'
+              : '切换间隔'}
+          </span>
+          <input
+            type="number"
+            min={1}
+            max={300}
+            value={config.agentRuntime.parallelSwitchSeconds ?? 10}
+            onChange={(e) => {
+              const parsed = Math.max(1, Math.min(300, Number(e.target.value) || 10));
+              onUpdateConfig((c) => ({
+                ...c,
+                agentRuntime: {
+                  ...c.agentRuntime,
+                  parallelSwitchSeconds: parsed,
+                },
+              }));
+            }}
+            className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+          />
+          <span className="text-[11.5px] text-slate-500">秒</span>
+        </div>
+      </section>
+
       {/* 2. 上方单选卡片网格（名称 + 模式胶囊 + 运行状态） */}
       <section
         className={`grid grid-cols-3 gap-2.5 transition-opacity ${

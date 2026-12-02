@@ -61,6 +61,8 @@ let mockConfig: DaemonConfig = {
   agentRuntime: {
     enabled: true,
     runtimeDir: null,
+    parallelSwitchMode: 'latest_active',
+    parallelSwitchSeconds: 10,
     agentProfiles: {
       codex: makeDefaultProfile('file', 'Codex', '#FF5B1C', '#2A1B14', '#FFD7C7'),
       claude: makeDefaultProfile('file', 'Claude', '#D97706', '#2B2114', '#FDE68A'),
