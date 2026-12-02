@@ -6,7 +6,7 @@
 //! 3. 同级多并行采用防抖驻留 + 慢速轮播（waiting_confirmation 6s / working 10s），多任务并行时在来源名后自动追加 " [N]"（严守 1..16 B ASCII 上限）。
 //! 4. 长稳防僵尸：working 静默 5 分钟自动退场，waiting_confirmation 静默 30 分钟自动退场。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,7 @@ impl AgentDisplayState {
 
 #[derive(Debug, Clone)]
 struct SessionRecord {
+    turn_id: u64,
     agent_id: String,
     session_id: String,
     source_channel: Option<String>,
@@ -124,6 +125,8 @@ struct SessionRecord {
     state_entered_at: Instant,
     last_activity_at: Instant,
     frozen_elapsed_sec: Option<u32>,
+    /// 本轮累计动作步数
+    action_steps: u32,
     /// 当前会话在途工具调用计数（requested +1 / finished -1）
     in_flight_tools: u32,
     /// 若最近一条事件是无在途工具的 assistant 回复，则记录时间以支持文件消息静默推断完成
@@ -151,6 +154,29 @@ struct ActiveDisplayKey {
 }
 
 #[derive(Debug, Clone)]
+struct CompletedTurnRecord {
+    turn_id: u64,
+    agent_id: String,
+    state: AgentDisplayState,
+    action_steps: u32,
+    elapsed_sec: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSessionItem {
+    pub turn_id: u64,
+    pub agent_id: String,
+    pub label: String,
+    pub state: String,
+    pub state_label: String,
+    pub active: bool,
+    pub action_steps: u32,
+    pub elapsed_sec: u32,
+    pub palette_seed: u32,
+}
+
+#[derive(Debug, Clone)]
 pub struct ActiveDisplaySummary {
     pub label: String,
     pub state: String,
@@ -158,6 +184,8 @@ pub struct ActiveDisplaySummary {
 }
 
 struct PipelineInner {
+    next_turn_id: u64,
+    completed_turns: VecDeque<CompletedTurnRecord>,
     sessions: BTreeMap<(String, String), SessionRecord>,
     current_winner: Option<ActiveDisplayKey>,
     current_winner_since: Option<Instant>,
@@ -172,6 +200,8 @@ struct PipelineInner {
 impl PipelineInner {
     fn new() -> Self {
         Self {
+            next_turn_id: 1,
+            completed_turns: VecDeque::new(),
             sessions: BTreeMap::new(),
             current_winner: None,
             current_winner_since: None,
@@ -260,6 +290,9 @@ impl AgentArbitratorPipeline {
 
         if let Ok(mut inner) = self.inner.write() {
             let key = (agent.clone(), sid.clone());
+            let mut allocated_turn_id: Option<u64> = None;
+            let mut archived_turn: Option<CompletedTurnRecord> = None;
+            let candidate_turn_id = inner.next_turn_id.saturating_add(1);
             match inner.sessions.get_mut(&key) {
                 Some(rec) => {
                     let prev_state = rec.state;
@@ -268,24 +301,29 @@ impl AgentArbitratorPipeline {
                         rec.source_channel = channel;
                     }
 
-                    // 更新在途工具计数与静默推断标记
+                    // 更新在途工具计数、动作步数与静默推断标记
                     match kind {
                         "tool.observed" => {
                             rec.pending_assistant_silence_at = None;
                             match tool_phase.as_deref() {
                                 Some("requested" | "started" | "running" | "in_progress") => {
                                     rec.in_flight_tools = rec.in_flight_tools.saturating_add(1);
+                                    rec.action_steps = rec.action_steps.saturating_add(1);
                                 }
                                 Some("finished" | "completed" | "failed" | "cancelled" | "aborted") => {
                                     rec.in_flight_tools = rec.in_flight_tools.saturating_sub(1);
                                 }
-                                _ => {}
+                                _ => {
+                                    rec.action_steps = rec.action_steps.saturating_add(1);
+                                }
                             }
                         }
                         "input.observed" | "approval.observed" => {
                             rec.pending_assistant_silence_at = None;
+                            rec.action_steps = rec.action_steps.saturating_add(1);
                         }
                         "message.observed" => {
+                            rec.action_steps = rec.action_steps.saturating_add(1);
                             if is_assistant_non_final_msg && rec.in_flight_tools == 0 {
                                 rec.pending_assistant_silence_at = Some(now);
                             } else {
@@ -300,13 +338,31 @@ impl AgentArbitratorPipeline {
                         }
                     }
 
-                    // 从空闲/终态重新进入工作或等待确认时，开启新回合计时
+                    // 从空闲/终态重新进入工作或等待确认时，开启新回合计时与新轮次 ID
                     if next_state.is_active_parallel() && !prev_state.is_active_parallel() {
+                        rec.turn_id = candidate_turn_id;
+                        allocated_turn_id = Some(candidate_turn_id);
                         rec.turn_started_at = now;
                         rec.frozen_elapsed_sec = None;
+                        rec.action_steps = 1;
                     }
 
                     if next_state != prev_state {
+                        // 从活跃态退出到非活跃态时，归档本回合为独立历史记录
+                        if prev_state.is_active_parallel() && !next_state.is_active_parallel() {
+                            let final_state = if next_state == AgentDisplayState::Idle {
+                                AgentDisplayState::Completed
+                            } else {
+                                next_state
+                            };
+                            archived_turn = Some(CompletedTurnRecord {
+                                turn_id: rec.turn_id,
+                                agent_id: rec.agent_id.clone(),
+                                state: final_state,
+                                action_steps: rec.action_steps.max(1),
+                                elapsed_sec: rec.elapsed_sec(now),
+                            });
+                        }
                         if next_state.is_terminal() {
                             rec.frozen_elapsed_sec = Some(rec.elapsed_sec(now));
                         } else if next_state == AgentDisplayState::Idle {
@@ -337,9 +393,12 @@ impl AgentArbitratorPipeline {
                         } else {
                             None
                         };
+                    inner.next_turn_id = inner.next_turn_id.saturating_add(1);
+                    let turn_id = inner.next_turn_id;
                     inner.sessions.insert(
                         key,
                         SessionRecord {
+                            turn_id,
                             agent_id: agent,
                             session_id: sid,
                             source_channel: channel,
@@ -348,13 +407,82 @@ impl AgentArbitratorPipeline {
                             state_entered_at: now,
                             last_activity_at: now,
                             frozen_elapsed_sec: frozen,
+                            action_steps: 1,
                             in_flight_tools,
                             pending_assistant_silence_at,
                         },
                     );
                 }
             }
+            if let Some(tid) = allocated_turn_id {
+                inner.next_turn_id = tid;
+            }
+            if let Some(done) = archived_turn {
+                inner.completed_turns.push_front(done);
+                while inner.completed_turns.len() > 16 {
+                    inner.completed_turns.pop_back();
+                }
+            }
         }
+    }
+
+    /// 返回工作区看板回合列表：当前活跃回合（彩色）置顶 + 已结束历史回合（灰色）紧随其后，最多 8 条
+    pub fn workspace_sessions(&self, config: &DaemonConfig) -> Vec<WorkspaceSessionItem> {
+        let Ok(inner) = self.inner.read() else {
+            return Vec::new();
+        };
+        let now = Instant::now();
+        let resolve_label = |agent_id: &str| -> String {
+            config
+                .agent_runtime
+                .agent_profiles
+                .get(agent_id)
+                .map(|p| p.label.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| agent_id.to_string())
+        };
+
+        let mut active_records: Vec<&SessionRecord> = inner
+            .sessions
+            .values()
+            .filter(|rec| rec.state.is_active_parallel())
+            .collect();
+        active_records.sort_by(|a, b| b.last_activity_at.cmp(&a.last_activity_at));
+
+        let mut out: Vec<WorkspaceSessionItem> = Vec::with_capacity(12);
+        for rec in active_records.into_iter().take(12) {
+            out.push(WorkspaceSessionItem {
+                turn_id: rec.turn_id,
+                agent_id: rec.agent_id.clone(),
+                label: resolve_label(&rec.agent_id),
+                state: rec.state.as_key().to_string(),
+                state_label: rec.state.as_zh_label().to_string(),
+                active: true,
+                action_steps: rec.action_steps.max(1),
+                elapsed_sec: rec.elapsed_sec(now),
+                // 按 turn_id 严格顺序轮换，保证相邻活跃回合绝不撞色
+                palette_seed: rec.turn_id as u32,
+            });
+        }
+
+        for done in inner.completed_turns.iter() {
+            if out.len() >= 12 {
+                break;
+            }
+            out.push(WorkspaceSessionItem {
+                turn_id: done.turn_id,
+                agent_id: done.agent_id.clone(),
+                label: resolve_label(&done.agent_id),
+                state: done.state.as_key().to_string(),
+                state_label: done.state.as_zh_label().to_string(),
+                active: false,
+                action_steps: done.action_steps,
+                elapsed_sec: done.elapsed_sec,
+                palette_seed: done.turn_id as u32,
+            });
+        }
+
+        out
     }
 
     pub fn active_display_summary(&self) -> Option<ActiveDisplaySummary> {

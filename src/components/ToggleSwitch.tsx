@@ -2,17 +2,28 @@ interface ToggleSwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }
 
-export function ToggleSwitch({ checked, onChange, ariaLabel }: ToggleSwitchProps) {
+export function ToggleSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+  disabled = false,
+}: ToggleSwitchProps) {
   return (
     <button
       type="button"
       role="switch"
+      disabled={disabled}
       aria-checked={checked}
       aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-[22px] w-[42px] shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-150 ${
+      onClick={() => {
+        if (!disabled) onChange(!checked);
+      }}
+      className={`relative inline-flex h-[22px] w-[42px] shrink-0 items-center rounded-full border transition-colors duration-150 ${
+        disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
+      } ${
         checked
           ? 'border-[#d94a12] bg-[#ff5b1c]'
           : 'border-slate-300/90 bg-slate-200/80'

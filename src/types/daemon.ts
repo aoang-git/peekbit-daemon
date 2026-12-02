@@ -360,6 +360,18 @@ export interface AgentIngressSnapshot {
   recentLogs: AgentStatusLogEntry[];
 }
 
+export interface WorkspaceSessionItem {
+  turnId: number;
+  agentId: string;
+  label: string;
+  state: string;
+  stateLabel: string;
+  active: boolean;
+  actionSteps: number;
+  elapsedSec: number;
+  paletteSeed: number;
+}
+
 export interface DaemonRuntimeSummary {
   daemonVersion: string;
   deviceConnected: boolean;
@@ -379,6 +391,7 @@ export interface DaemonRuntimeSummary {
   activeAgentLabel: string | null;
   activeAgentState: string | null;
   activeAgentElapsedSec: number;
+  workspaceSessions?: WorkspaceSessionItem[];
   bridgeListening: boolean;
   bridgePort: number;
   pairedClientCount: number;

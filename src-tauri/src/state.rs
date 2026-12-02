@@ -31,6 +31,7 @@ pub struct DaemonRuntimeSummary {
     pub active_agent_label: Option<String>,
     pub active_agent_state: Option<String>,
     pub active_agent_elapsed_sec: u32,
+    pub workspace_sessions: Vec<crate::pipelines::WorkspaceSessionItem>,
     pub bridge_listening: bool,
     pub bridge_port: u16,
     pub paired_client_count: usize,
@@ -57,6 +58,7 @@ impl Default for DaemonRuntimeSummary {
             active_agent_label: None,
             active_agent_state: None,
             active_agent_elapsed_sec: 0,
+            workspace_sessions: Vec::new(),
             bridge_listening: false,
             bridge_port: 17307,
             paired_client_count: 0,
@@ -124,6 +126,7 @@ impl AppState {
         let ingress_snap = self.ingress.snapshot();
         s.agent_runtime_connected = ingress_snap.status == "connected";
         s.agent_runtime_epoch = ingress_snap.epoch;
+        s.workspace_sessions = self.pipeline.workspace_sessions(&cfg);
         if let Some(active) = self.pipeline.active_display_summary() {
             s.active_agent_label = Some(active.label);
             s.active_agent_state = Some(active.state);
