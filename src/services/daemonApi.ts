@@ -29,11 +29,21 @@ function makeDefaultProfile(
     chipBgColor,
     chipFgColor,
     states: {
-      working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0 },
-      waiting_confirmation: { faceIds: [2], barColor: '#F5A524', maxDisplaySeconds: 0 },
-      completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10 },
-      failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15 },
-      interrupted: { faceIds: [4], barColor: '#A855F7', maxDisplaySeconds: 10 },
+      working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+      waiting_confirmation: {
+        faceIds: [2],
+        barColor: '#F5A524',
+        maxDisplaySeconds: 0,
+        staleTimeoutSeconds: 1800,
+      },
+      completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
+      failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+      interrupted: {
+        faceIds: [4],
+        barColor: '#A855F7',
+        maxDisplaySeconds: 10,
+        staleTimeoutSeconds: 0,
+      },
     },
   };
 }
@@ -275,6 +285,20 @@ export async function clearAgentStatusLogs(): Promise<void> {
     return;
   }
   await invoke('clear_agent_status_logs');
+}
+
+export async function exportAgentStatusLogs(content: string): Promise<string> {
+  if (!isTauri()) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `peekbit-agent-logs-${Date.now()}.log`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return a.download;
+  }
+  return invoke<string>('export_agent_status_logs', { content });
 }
 
 export async function stopAgentRuntime(): Promise<AgentIngressSnapshot> {

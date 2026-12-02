@@ -265,6 +265,23 @@ fn clear_agent_status_logs(state: State<'_, Arc<AppState>>) {
 }
 
 #[tauri::command]
+fn export_agent_status_logs(content: String) -> Result<String, String> {
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let filename = format!("peekbit-agent-logs-{ts}.log");
+    let target_dir = directories::UserDirs::new()
+        .and_then(|u| u.download_dir().map(|p| p.to_path_buf()))
+        .or_else(|| {
+            directories::BaseDirs::new()
+                .map(|b| b.config_dir().join("PeekBit").join("daemon").join("logs"))
+        })
+        .ok_or_else(|| "无法解析导出目录".to_string())?;
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("创建导出目录失败: {e}"))?;
+    let path = target_dir.join(filename);
+    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入日志文件失败: {e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn stop_agent_runtime(
     state: State<'_, Arc<AppState>>,
 ) -> Result<AgentIngressSnapshot, String> {
@@ -375,6 +392,7 @@ pub fn run() {
             get_agent_ingress_status,
             reconnect_agent_runtime,
             clear_agent_status_logs,
+            export_agent_status_logs,
             stop_agent_runtime,
             restart_agent_runtime,
             open_agent_runtime_dir,
@@ -402,6 +420,7 @@ pub fn run() {
                         changed = daemon_state.device.daemon_tick(&cfg);
                         last_device_tick = Instant::now();
                     }
+                    let (dev_snap, _) = daemon_state.device.snapshot();
                     let sum = daemon_state.get_summary();
                     if changed {
                         if let Some(tray) = handle.tray_by_id("main-tray") {
@@ -415,6 +434,15 @@ pub fn run() {
                             let _ = tray.set_tooltip(Some(tip));
                         }
                     }
+
+                    // 多 Agent 裁决与 0x60 STATUS_SET v2 / 0x61 STATUS_CLEAR 实时推送
+                    daemon_state.pipeline.tick_and_push(
+                        &cfg,
+                        &daemon_state.device,
+                        dev_snap.as_ref(),
+                        sum.capabilities.supports_agent_status,
+                        &daemon_state.ingress,
+                    );
 
                     // 仅在 Clock + Agent 固件在线且已连接且未停留在离线预览页时推送在线标签
                     let has_fast_tag = cfg

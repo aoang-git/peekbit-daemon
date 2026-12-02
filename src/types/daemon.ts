@@ -105,6 +105,7 @@ export interface AgentStateOverride {
   textTopColor?: string;
   textBottomColor?: string;
   maxDisplaySeconds?: number;
+  staleTimeoutSeconds?: number;
 }
 
 export interface AgentProfileConfig {

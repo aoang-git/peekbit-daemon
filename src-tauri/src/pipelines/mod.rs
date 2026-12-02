@@ -1,1 +1,1211 @@
-//! 多会话状态机、多 Agent 仲裁与设备租约续期管线（M1 后续接入）
+//! 多会话状态机、多 Agent 动态优先级仲裁与 0x60 STATUS_SET v2 设备推送管线
+//!
+//! 设计要点：
+//! 1. 按 (agent_id, session_id) 独立维护回合状态与连续计时；单次 tool.observed 结束保持 working，不误判为回合完成。
+//! 2. 5 级动态优先级：P0 waiting_confirmation > P1 突发 failed > P2 突发 completed/interrupted > P3 working > P4 空闲回时钟。
+//! 3. 同级多并行采用防抖驻留 + 慢速轮播（waiting_confirmation 6s / working 10s），多任务并行时在来源名后自动追加 " [N]"（严守 1..16 B ASCII 上限）。
+//! 4. 长稳防僵尸：working 静默 5 分钟自动退场，waiting_confirmation 静默 30 分钟自动退场。
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::config::{AgentProfileConfig, AgentSourceMode, DaemonConfig};
+use crate::device::{ConnectedDeviceSnapshot, DeviceManager};
+use crate::ingress::AgentIngressManager;
+use crate::protocol::ufw1::{hex_to_rgb565, StatusSetV2Params};
+
+const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
+const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
+const ASSISTANT_SILENCE_COMPLETE_DELAY: Duration = Duration::from_secs(3);
+const CAROUSEL_WORKING_INTERVAL: Duration = Duration::from_secs(10);
+const CAROUSEL_APPROVAL_INTERVAL: Duration = Duration::from_secs(6);
+const CAROUSEL_TERMINAL_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDisplayState {
+    Working,
+    WaitingConfirmation,
+    Completed,
+    Failed,
+    Interrupted,
+    Idle,
+}
+
+impl AgentDisplayState {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::WaitingConfirmation => "waiting_confirmation",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+            Self::Idle => "idle",
+        }
+    }
+
+    pub fn as_zh_label(self) -> &'static str {
+        match self {
+            Self::Working => "工作中",
+            Self::WaitingConfirmation => "等待确认",
+            Self::Completed => "已完成",
+            Self::Failed => "执行失败",
+            Self::Interrupted => "已中断",
+            Self::Idle => "空闲",
+        }
+    }
+
+    /// 固件 0x60 STATUS_SET v2 状态枚举映射
+    pub fn to_firmware_state_id(self) -> u8 {
+        match self {
+            Self::Working => 1,
+            Self::WaitingConfirmation => 2,
+            Self::Completed => 3,
+            Self::Failed => 4,
+            Self::Interrupted => 5,
+            Self::Idle => 9,
+        }
+    }
+
+    fn priority_tier(self) -> u8 {
+        match self {
+            Self::WaitingConfirmation => 4,
+            Self::Failed => 3,
+            Self::Completed | Self::Interrupted => 2,
+            Self::Working => 1,
+            Self::Idle => 0,
+        }
+    }
+
+    fn is_active_parallel(self) -> bool {
+        matches!(self, Self::Working | Self::WaitingConfirmation)
+    }
+
+    fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Interrupted)
+    }
+
+    fn default_max_display_sec(self) -> u32 {
+        match self {
+            Self::Completed => 10,
+            Self::Failed => 15,
+            Self::Interrupted => 10,
+            _ => 0,
+        }
+    }
+
+    fn default_stale_timeout_sec(self) -> u32 {
+        match self {
+            Self::Working => WORKING_STALE_TIMEOUT.as_secs() as u32,
+            Self::WaitingConfirmation => APPROVAL_STALE_TIMEOUT.as_secs() as u32,
+            _ => 0,
+        }
+    }
+
+    fn default_bar_hex(self) -> &'static str {
+        match self {
+            Self::Working => "#38BDF8",
+            Self::WaitingConfirmation => "#F5A524",
+            Self::Completed => "#2FBF71",
+            Self::Failed => "#EF4444",
+            Self::Interrupted => "#A855F7",
+            Self::Idle => "#38BDF8",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SessionRecord {
+    agent_id: String,
+    session_id: String,
+    source_channel: Option<String>,
+    state: AgentDisplayState,
+    turn_started_at: Instant,
+    state_entered_at: Instant,
+    last_activity_at: Instant,
+    frozen_elapsed_sec: Option<u32>,
+    /// 当前会话在途工具调用计数（requested +1 / finished -1）
+    in_flight_tools: u32,
+    /// 若最近一条事件是无在途工具的 assistant 回复，则记录时间以支持文件消息静默推断完成
+    pending_assistant_silence_at: Option<Instant>,
+}
+
+impl SessionRecord {
+    fn elapsed_sec(&self, now: Instant) -> u32 {
+        if let Some(frozen) = self.frozen_elapsed_sec {
+            return frozen;
+        }
+        now.saturating_duration_since(self.turn_started_at)
+            .as_secs()
+            .min(u32::MAX as u64) as u32
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveDisplayKey {
+    agent_id: String,
+    session_id: String,
+    state: AgentDisplayState,
+    base_label: String,
+    formatted_label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveDisplaySummary {
+    pub label: String,
+    pub state: String,
+    pub elapsed_sec: u32,
+}
+
+struct PipelineInner {
+    sessions: BTreeMap<(String, String), SessionRecord>,
+    current_winner: Option<ActiveDisplayKey>,
+    current_winner_since: Option<Instant>,
+    last_pushed_sig: Option<String>,
+    last_push_at: Option<Instant>,
+    source_epoch: u32,
+    status_instance_id: u32,
+    device_has_active_status: bool,
+}
+
+impl PipelineInner {
+    fn new() -> Self {
+        Self {
+            sessions: BTreeMap::new(),
+            current_winner: None,
+            current_winner_since: None,
+            last_pushed_sig: None,
+            last_push_at: None,
+            source_epoch: 1,
+            status_instance_id: 0,
+            device_has_active_status: false,
+        }
+    }
+}
+
+pub struct AgentArbitratorPipeline {
+    inner: RwLock<PipelineInner>,
+}
+
+impl AgentArbitratorPipeline {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: RwLock::new(PipelineInner::new()),
+        })
+    }
+
+    /// SSE 收到 `gap` 或断开时清空瞬态会话
+    pub fn reset_sessions(&self) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.sessions.clear();
+            inner.current_winner = None;
+            inner.current_winner_since = None;
+        }
+    }
+
+    /// 消费一条来自 Agent_Status_Runtime 的标准事实并更新单会话回合状态机
+    pub fn ingest_fact(
+        &self,
+        kind: &str,
+        agent_id: &str,
+        session_id: Option<&str>,
+        payload: &Value,
+    ) {
+        let now = Instant::now();
+        let agent = agent_id.trim().to_lowercase();
+        if agent.is_empty() || kind == "source.health" {
+            return;
+        }
+        let sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string();
+
+        let channel = payload
+            .get("channel")
+            .or_else(|| payload.get("sourceChannel"))
+            .or_else(|| payload.get("mode"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_lowercase());
+
+        let Some(next_state) = classify_turn_state(kind, payload) else {
+            return;
+        };
+
+        let tool_phase = if kind == "tool.observed" {
+            payload
+                .get("phase")
+                .or_else(|| payload.get("status"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_lowercase())
+        } else {
+            None
+        };
+        let is_assistant_non_final_msg = kind == "message.observed"
+            && next_state == AgentDisplayState::Working
+            && payload
+                .get("role")
+                .and_then(|v| v.as_str())
+                .map(|r| matches!(r.trim().to_lowercase().as_str(), "assistant" | "model"))
+                .unwrap_or(false);
+
+        if let Ok(mut inner) = self.inner.write() {
+            let key = (agent.clone(), sid.clone());
+            match inner.sessions.get_mut(&key) {
+                Some(rec) => {
+                    let prev_state = rec.state;
+                    rec.last_activity_at = now;
+                    if channel.is_some() {
+                        rec.source_channel = channel;
+                    }
+
+                    // 更新在途工具计数与静默推断标记
+                    match kind {
+                        "tool.observed" => {
+                            rec.pending_assistant_silence_at = None;
+                            match tool_phase.as_deref() {
+                                Some("requested" | "started" | "running" | "in_progress") => {
+                                    rec.in_flight_tools = rec.in_flight_tools.saturating_add(1);
+                                }
+                                Some("finished" | "completed" | "failed" | "cancelled" | "aborted") => {
+                                    rec.in_flight_tools = rec.in_flight_tools.saturating_sub(1);
+                                }
+                                _ => {}
+                            }
+                        }
+                        "input.observed" | "approval.observed" => {
+                            rec.pending_assistant_silence_at = None;
+                        }
+                        "message.observed" => {
+                            if is_assistant_non_final_msg && rec.in_flight_tools == 0 {
+                                rec.pending_assistant_silence_at = Some(now);
+                            } else {
+                                rec.pending_assistant_silence_at = None;
+                            }
+                        }
+                        _ => {
+                            if next_state.is_terminal() || next_state == AgentDisplayState::Idle {
+                                rec.in_flight_tools = 0;
+                                rec.pending_assistant_silence_at = None;
+                            }
+                        }
+                    }
+
+                    // 从空闲/终态重新进入工作或等待确认时，开启新回合计时
+                    if next_state.is_active_parallel() && !prev_state.is_active_parallel() {
+                        rec.turn_started_at = now;
+                        rec.frozen_elapsed_sec = None;
+                    }
+
+                    if next_state != prev_state {
+                        if next_state.is_terminal() {
+                            rec.frozen_elapsed_sec = Some(rec.elapsed_sec(now));
+                        } else if next_state == AgentDisplayState::Idle {
+                            rec.frozen_elapsed_sec = None;
+                        }
+                        rec.state = next_state;
+                        rec.state_entered_at = now;
+                    }
+                }
+                None => {
+                    let frozen = if next_state.is_terminal() {
+                        Some(0)
+                    } else {
+                        None
+                    };
+                    let in_flight_tools = if kind == "tool.observed"
+                        && matches!(
+                            tool_phase.as_deref(),
+                            Some("requested" | "started" | "running" | "in_progress")
+                        ) {
+                        1
+                    } else {
+                        0
+                    };
+                    let pending_assistant_silence_at =
+                        if is_assistant_non_final_msg && in_flight_tools == 0 {
+                            Some(now)
+                        } else {
+                            None
+                        };
+                    inner.sessions.insert(
+                        key,
+                        SessionRecord {
+                            agent_id: agent,
+                            session_id: sid,
+                            source_channel: channel,
+                            state: next_state,
+                            turn_started_at: now,
+                            state_entered_at: now,
+                            last_activity_at: now,
+                            frozen_elapsed_sec: frozen,
+                            in_flight_tools,
+                            pending_assistant_silence_at,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn active_display_summary(&self) -> Option<ActiveDisplaySummary> {
+        let now = Instant::now();
+        let inner = self.inner.read().ok()?;
+        let winner = inner.current_winner.as_ref()?;
+        let elapsed = inner
+            .sessions
+            .get(&(winner.agent_id.clone(), winner.session_id.clone()))
+            .map(|r| r.elapsed_sec(now))
+            .unwrap_or(0);
+        Some(ActiveDisplaySummary {
+            label: winner.base_label.clone(),
+            state: winner.state.as_key().to_string(),
+            elapsed_sec: elapsed,
+        })
+    }
+
+    /// 周期性执行裁决并按差量 / 租约续期向设备推送 0x60 STATUS_SET v2 或 0x61 STATUS_CLEAR
+    pub fn tick_and_push(
+        &self,
+        cfg: &DaemonConfig,
+        device: &DeviceManager,
+        device_snap: Option<&ConnectedDeviceSnapshot>,
+        supports_agent_status: bool,
+        ingress: &AgentIngressManager,
+    ) {
+        let now = Instant::now();
+        let mut stale_events: Vec<(String, String)> = Vec::new();
+
+        // 1. 清理超时僵尸会话与过期显示窗口，并把各 Agent 真实状态回写到卡片视图
+        let (decision, card_states) = {
+            let Ok(mut inner) = self.inner.write() else {
+                return;
+            };
+            prune_sessions(&mut inner.sessions, cfg, now, &mut stale_events);
+            let card_states = summarize_agent_card_states(&inner.sessions);
+            let decision = arbitrate_winner(&mut inner, cfg, now);
+            (decision, card_states)
+        };
+        ingress.sync_agent_live_states(&card_states);
+
+        for (agent_id, reason) in stale_events {
+            ingress.push_log(
+                "system",
+                "warn",
+                Some(agent_id),
+                "stale_timeout",
+                reason,
+                None,
+            );
+        }
+
+        // 未连接设备、不支持 Agent 固件、或处于离线标签预览锁定态时仅更新内部裁决态不发串口
+        let Some(dev_snap) = device_snap else {
+            if let Ok(mut inner) = self.inner.write() {
+                inner.device_has_active_status = false;
+                inner.last_pushed_sig = None;
+            }
+            return;
+        };
+        if !supports_agent_status || device.is_offline_preview_hold() {
+            return;
+        }
+
+        let (lease_ms, renew_ms) = resolve_lease_and_renew(dev_snap);
+
+        match decision {
+            Some(win) => {
+                let (should_push, is_meaningful_change, source_epoch, status_instance_id) = {
+                    let Ok(mut inner) = self.inner.write() else {
+                        return;
+                    };
+                    let changed = inner.last_pushed_sig.as_deref() != Some(win.signature.as_str());
+                    let renew_due = inner
+                        .last_push_at
+                        .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(renew_ms as u64))
+                        .unwrap_or(true);
+
+                    if !changed && !renew_due {
+                        (false, false, inner.source_epoch, inner.status_instance_id)
+                    } else {
+                        if changed {
+                            inner.status_instance_id = inner.status_instance_id.wrapping_add(1).max(1);
+                        }
+                        (true, changed, inner.source_epoch, inner.status_instance_id)
+                    }
+                };
+
+                if !should_push {
+                    return;
+                }
+
+                let params = build_status_params(
+                    &win,
+                    source_epoch,
+                    status_instance_id,
+                    lease_ms,
+                );
+
+                match device.push_agent_status(&params) {
+                    Ok(()) => {
+                        if let Ok(mut inner) = self.inner.write() {
+                            inner.last_pushed_sig = Some(win.signature.clone());
+                            inner.last_push_at = Some(now);
+                            inner.device_has_active_status = true;
+                        }
+                        if is_meaningful_change {
+                            let preview = format!(
+                                "label=\"{}\" state={}({}) elapsed={}s parallel={} reason={}",
+                                win.formatted_label,
+                                win.state.as_key(),
+                                win.state.to_firmware_state_id(),
+                                win.elapsed_sec,
+                                win.parallel_active_count,
+                                win.reason,
+                            );
+                            ingress.record_push_log(
+                                Some(win.agent_id.clone()),
+                                "STATUS_SET",
+                                format!(
+                                    "屏幕显示「{} · {}」({})",
+                                    win.formatted_label,
+                                    win.state.as_zh_label(),
+                                    win.reason
+                                ),
+                                Some(preview),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if is_meaningful_change {
+                            ingress.push_log(
+                                "push",
+                                "error",
+                                Some(win.agent_id.clone()),
+                                "STATUS_SET_ERR",
+                                format!("推送设备状态失败: {e}"),
+                                Some(format!(
+                                    "label=\"{}\" state_id={}",
+                                    win.formatted_label,
+                                    win.state.to_firmware_state_id()
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
+            None => {
+                let clear_info = {
+                    let Ok(mut inner) = self.inner.write() else {
+                        return;
+                    };
+                    if inner.device_has_active_status {
+                        inner.device_has_active_status = false;
+                        inner.last_pushed_sig = None;
+                        inner.last_push_at = None;
+                        Some((inner.source_epoch, inner.status_instance_id))
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some((epoch, inst_id)) = clear_info {
+                    match device.clear_agent_status(epoch, inst_id, 0) {
+                        Ok(()) => {
+                            ingress.record_push_log(
+                                None,
+                                "STATUS_CLEAR",
+                                "所有会话已结束，退回主时钟界面".to_string(),
+                                None,
+                            );
+                        }
+                        Err(e) => {
+                            ingress.push_log(
+                                "push",
+                                "warn",
+                                None,
+                                "STATUS_CLEAR_ERR",
+                                format!("清除设备 Agent 状态失败: {e}"),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ArbitrationWinner {
+    agent_id: String,
+    session_id: String,
+    state: AgentDisplayState,
+    formatted_label: String,
+    elapsed_sec: u32,
+    parallel_active_count: usize,
+    profile: AgentProfileConfig,
+    reason: String,
+    signature: String,
+}
+
+/// 严格按回合语义分类事实：单次 tool.observed 结束不视为整轮 completed
+fn classify_turn_state(kind: &str, payload: &Value) -> Option<AgentDisplayState> {
+    match kind {
+        "tool.observed" => {
+            // 无论 requested 还是 finished，工具调用属于进行中的回合
+            Some(AgentDisplayState::Working)
+        }
+        "input.observed" => Some(AgentDisplayState::Working),
+        "approval.observed" => {
+            let resolved = payload
+                .get("resolved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if resolved {
+                Some(AgentDisplayState::Working)
+            } else {
+                Some(AgentDisplayState::WaitingConfirmation)
+            }
+        }
+        "message.observed" => {
+            let is_final = payload
+                .get("final")
+                .or_else(|| payload.get("isFinal"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_final {
+                return Some(AgentDisplayState::Completed);
+            }
+            if let Some(reason) = payload
+                .get("stopReason")
+                .or_else(|| payload.get("stop_reason"))
+                .or_else(|| payload.get("finishReason"))
+                .or_else(|| payload.get("finish_reason"))
+                .and_then(|v| v.as_str())
+            {
+                match reason.trim().to_lowercase().as_str() {
+                    "stop" | "end_turn" | "completed" | "length" => {
+                        return Some(AgentDisplayState::Completed);
+                    }
+                    "aborted" | "cancelled" | "canceled" | "interrupted" => {
+                        return Some(AgentDisplayState::Interrupted);
+                    }
+                    "error" | "failed" => return Some(AgentDisplayState::Failed),
+                    _ => {}
+                }
+            }
+            Some(AgentDisplayState::Working)
+        }
+        "lifecycle.observed" | "state.reported" => {
+            for key in ["state", "status", "phase", "lifecycle", "outcome"] {
+                if let Some(raw) = payload.get(key).and_then(|v| v.as_str()) {
+                    if let Some(st) = parse_display_state(raw) {
+                        return Some(st);
+                    }
+                }
+            }
+            None
+        }
+        "session.observed" => Some(AgentDisplayState::Idle),
+        _ => None,
+    }
+}
+
+fn parse_display_state(raw: &str) -> Option<AgentDisplayState> {
+    match raw.trim().to_lowercase().as_str() {
+        "working" | "running" | "busy" | "thinking" | "streaming" | "executing" | "started"
+        | "in_progress" => Some(AgentDisplayState::Working),
+        "waiting_confirmation" | "waiting_approval" | "needs_approval" | "approval"
+        | "awaiting_approval" | "confirm" | "confirmation" => {
+            Some(AgentDisplayState::WaitingConfirmation)
+        }
+        "completed" | "complete" | "done" | "finished" | "success" | "succeeded" => {
+            Some(AgentDisplayState::Completed)
+        }
+        "failed" | "fail" | "error" | "errored" | "crashed" => Some(AgentDisplayState::Failed),
+        "interrupted" | "cancelled" | "canceled" | "aborted" | "stopped" => {
+            Some(AgentDisplayState::Interrupted)
+        }
+        "idle" | "waiting" | "standby" | "ready" => Some(AgentDisplayState::Idle),
+        _ => None,
+    }
+}
+
+fn resolve_state_max_display_sec(
+    cfg: &DaemonConfig,
+    agent_id: &str,
+    state: AgentDisplayState,
+) -> u32 {
+    if let Some(profile) = cfg.agent_runtime.agent_profiles.get(agent_id) {
+        if let Some(rule) = profile.states.get(state.as_key()) {
+            if let Some(sec) = rule.max_display_seconds {
+                return sec;
+            }
+        }
+    }
+    if let Some(ref rules) = cfg.agent_runtime.state_rules {
+        if let Some(rule) = rules.get(state.as_key()) {
+            if let Some(sec) = rule.max_display_seconds {
+                return sec;
+            }
+        }
+    }
+    state.default_max_display_sec()
+}
+
+fn resolve_state_stale_timeout_sec(
+    cfg: &DaemonConfig,
+    agent_id: &str,
+    state: AgentDisplayState,
+) -> u32 {
+    if let Some(profile) = cfg.agent_runtime.agent_profiles.get(agent_id) {
+        if let Some(rule) = profile.states.get(state.as_key()) {
+            if let Some(sec) = rule.stale_timeout_seconds {
+                return sec;
+            }
+        }
+    }
+    state.default_stale_timeout_sec()
+}
+
+fn summarize_agent_card_states(
+    sessions: &BTreeMap<(String, String), SessionRecord>,
+) -> BTreeMap<String, (&'static str, u32)> {
+    let mut best: BTreeMap<String, (AgentDisplayState, u32)> = BTreeMap::new();
+    for rec in sessions.values() {
+        let active_inc = u32::from(rec.state.is_active_parallel());
+        best.entry(rec.agent_id.clone())
+            .and_modify(|(cur_state, active_cnt)| {
+                *active_cnt = active_cnt.saturating_add(active_inc);
+                if rec.state.priority_tier() > cur_state.priority_tier() {
+                    *cur_state = rec.state;
+                }
+            })
+            .or_insert((rec.state, active_inc));
+    }
+    best.into_iter()
+        .map(|(k, (st, cnt))| (k, (st.as_key(), cnt)))
+        .collect()
+}
+
+fn prune_sessions(
+    sessions: &mut BTreeMap<(String, String), SessionRecord>,
+    cfg: &DaemonConfig,
+    now: Instant,
+    stale_events: &mut Vec<(String, String)>,
+) {
+    for rec in sessions.values_mut() {
+        if rec.state == AgentDisplayState::Idle {
+            continue;
+        }
+
+        // 1) 文件消息静默推断：无在途工具且最近为 assistant 回复，静默 3s 自动判为已完成
+        if rec.state == AgentDisplayState::Working && rec.in_flight_tools == 0 {
+            if let Some(msg_at) = rec.pending_assistant_silence_at {
+                if now.saturating_duration_since(msg_at) >= ASSISTANT_SILENCE_COMPLETE_DELAY {
+                    rec.frozen_elapsed_sec = Some(rec.elapsed_sec(now));
+                    rec.state = AgentDisplayState::Completed;
+                    rec.state_entered_at = now;
+                    rec.pending_assistant_silence_at = None;
+                    continue;
+                }
+            }
+        }
+
+        // 2) 双参数同时生效：
+        //    - maxDisplaySeconds (>0): 从进入该状态起算，最长显示 N 秒
+        //    - staleTimeoutSeconds (>0): 从最近一次收到事件起算，连续 M 秒无新事件判定超时
+        let max_display_sec = resolve_state_max_display_sec(cfg, &rec.agent_id, rec.state);
+        let stale_timeout_sec = resolve_state_stale_timeout_sec(cfg, &rec.agent_id, rec.state);
+
+        let hit_max_display = max_display_sec > 0
+            && now.saturating_duration_since(rec.state_entered_at)
+                >= Duration::from_secs(max_display_sec as u64);
+        let hit_stale_timeout = stale_timeout_sec > 0
+            && now.saturating_duration_since(rec.last_activity_at)
+                >= Duration::from_secs(stale_timeout_sec as u64);
+
+        if hit_max_display || hit_stale_timeout {
+            let prev_label = rec.state.as_zh_label();
+            let was_terminal = rec.state.is_terminal();
+            rec.state = AgentDisplayState::Idle;
+            rec.state_entered_at = now;
+            rec.pending_assistant_silence_at = None;
+            rec.in_flight_tools = 0;
+
+            if !was_terminal {
+                let reason = if hit_max_display {
+                    format!(
+                        "会话 {} 达到「{}」最长显示 {} 秒，已退出显示",
+                        rec.session_id, prev_label, max_display_sec
+                    )
+                } else {
+                    format!(
+                        "会话 {} 「{}」连续 {} 秒无新事件（超时），已自动退出",
+                        rec.session_id, prev_label, stale_timeout_sec
+                    )
+                };
+                stale_events.push((rec.agent_id.clone(), reason));
+            }
+        }
+    }
+
+    // 清理长期空闲的旧会话记录，保持内存有界
+    sessions.retain(|_, rec| {
+        rec.state != AgentDisplayState::Idle
+            || now.saturating_duration_since(rec.last_activity_at) < Duration::from_secs(3600)
+    });
+}
+
+fn mode_accepts_session(mode: &AgentSourceMode, source_channel: Option<&str>) -> bool {
+    match mode {
+        AgentSourceMode::Off => false,
+        AgentSourceMode::Hybrid => true,
+        AgentSourceMode::File => match source_channel {
+            Some(ch) if ch == "plugin" || ch == "hook" => false,
+            _ => true,
+        },
+        AgentSourceMode::Plugin => match source_channel {
+            Some(ch) if ch == "file" || ch == "log" => false,
+            _ => true,
+        },
+    }
+}
+
+/// 格式化来源胶囊标签（1..16 B ASCII）；多任务并行时自动追加 " [N]"
+pub fn format_source_label_with_parallel(base_label: &str, parallel_active_count: usize) -> String {
+    let clean: String = base_label
+        .bytes()
+        .filter(|b| (0x20..=0x7E).contains(b))
+        .map(|b| b as char)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let fallback = if clean.is_empty() {
+        "Agent".to_string()
+    } else {
+        clean
+    };
+
+    if parallel_active_count <= 1 {
+        return fallback.chars().take(16).collect();
+    }
+
+    let suffix = format!(" [{parallel_active_count}]");
+    let max_base = 16usize.saturating_sub(suffix.len());
+    let base_trimmed: String = fallback.chars().take(max_base).collect::<String>().trim_end().to_string();
+    format!("{base_trimmed}{suffix}")
+}
+
+fn arbitrate_winner(
+    inner: &mut PipelineInner,
+    cfg: &DaemonConfig,
+    now: Instant,
+) -> Option<ArbitrationWinner> {
+    if !cfg.agent_runtime.enabled {
+        inner.current_winner = None;
+        inner.current_winner_since = None;
+        return None;
+    }
+
+    // 收集所有启用的有效候选会话
+    let mut candidates: Vec<(&SessionRecord, AgentProfileConfig)> = Vec::new();
+    for rec in inner.sessions.values() {
+        if rec.state == AgentDisplayState::Idle {
+            continue;
+        }
+        let Some(profile) = cfg.agent_runtime.agent_profiles.get(&rec.agent_id) else {
+            continue;
+        };
+        if !mode_accepts_session(&profile.mode, rec.source_channel.as_deref()) {
+            continue;
+        }
+        candidates.push((rec, profile.clone()));
+    }
+
+    if candidates.is_empty() {
+        inner.current_winner = None;
+        inner.current_winner_since = None;
+        return None;
+    }
+
+    let parallel_active_count = candidates
+        .iter()
+        .filter(|(rec, _)| rec.state.is_active_parallel())
+        .count();
+
+    let max_tier = candidates
+        .iter()
+        .map(|(rec, _)| rec.state.priority_tier())
+        .max()
+        .unwrap_or(0);
+
+    let mut top_candidates: Vec<(&SessionRecord, AgentProfileConfig)> = candidates
+        .into_iter()
+        .filter(|(rec, _)| rec.state.priority_tier() == max_tier)
+        .collect();
+
+    top_candidates.sort_by(|(a, _), (b, _)| {
+        a.agent_id
+            .cmp(&b.agent_id)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
+
+    let dwell_interval = match max_tier {
+        4 => CAROUSEL_APPROVAL_INTERVAL,
+        1 => CAROUSEL_WORKING_INTERVAL,
+        _ => CAROUSEL_TERMINAL_INTERVAL,
+    };
+
+    let (chosen_rec, chosen_profile, reason) = if top_candidates.len() == 1 {
+        let (rec, prof) = top_candidates.remove(0);
+        let rsn = match rec.state {
+            AgentDisplayState::WaitingConfirmation => "高优抢占 · 等待确认".to_string(),
+            AgentDisplayState::Failed => "突发异常提示".to_string(),
+            AgentDisplayState::Completed | AgentDisplayState::Interrupted => {
+                "突发终态提示".to_string()
+            }
+            _ => "单任务运行".to_string(),
+        };
+        (rec, prof, rsn)
+    } else {
+        // 多候选同级：检查当前胜出者是否在同级中，满足最小驻留时长后轮播到下一个
+        let cur_idx = inner.current_winner.as_ref().and_then(|cur| {
+            top_candidates
+                .iter()
+                .position(|(r, _)| r.agent_id == cur.agent_id && r.session_id == cur.session_id)
+        });
+
+        let (idx, rsn) = match cur_idx {
+            Some(i) => {
+                let elapsed = inner
+                    .current_winner_since
+                    .map(|t| now.saturating_duration_since(t))
+                    .unwrap_or(Duration::ZERO);
+                if elapsed >= dwell_interval {
+                    let next_i = (i + 1) % top_candidates.len();
+                    (
+                        next_i,
+                        format!("并行轮播 {}/{}", next_i + 1, top_candidates.len()),
+                    )
+                } else {
+                    (
+                        i,
+                        format!("并行驻留 {}/{}", i + 1, top_candidates.len()),
+                    )
+                }
+            }
+            None => (0, format!("并行轮播 1/{}", top_candidates.len())),
+        };
+        let (rec, prof) = top_candidates.remove(idx);
+        (rec, prof, rsn)
+    };
+
+    let formatted_label =
+        format_source_label_with_parallel(&chosen_profile.label, parallel_active_count);
+    let elapsed_sec = chosen_rec.elapsed_sec(now);
+
+    let next_key = ActiveDisplayKey {
+        agent_id: chosen_rec.agent_id.clone(),
+        session_id: chosen_rec.session_id.clone(),
+        state: chosen_rec.state,
+        base_label: chosen_profile.label.clone(),
+        formatted_label: formatted_label.clone(),
+    };
+
+    let winner_switched = inner.current_winner.as_ref() != Some(&next_key);
+    if winner_switched {
+        inner.current_winner = Some(next_key);
+        inner.current_winner_since = Some(now);
+    }
+
+    let state_override = chosen_profile.states.get(chosen_rec.state.as_key());
+    let bar_hex = state_override
+        .and_then(|o| o.bar_color.as_deref())
+        .unwrap_or_else(|| chosen_rec.state.default_bar_hex());
+    let faces_sig = state_override
+        .and_then(|o| o.face_ids.as_ref())
+        .map(|v| format!("{v:?}"))
+        .unwrap_or_else(|| "auto".to_string());
+
+    let signature = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        chosen_rec.agent_id,
+        chosen_rec.session_id,
+        chosen_rec.state.as_key(),
+        formatted_label,
+        chosen_profile.dot_color,
+        chosen_profile.chip_bg_color.as_deref().unwrap_or(""),
+        chosen_profile.chip_fg_color.as_deref().unwrap_or(""),
+        bar_hex,
+        faces_sig,
+    );
+
+    Some(ArbitrationWinner {
+        agent_id: chosen_rec.agent_id.clone(),
+        session_id: chosen_rec.session_id.clone(),
+        state: chosen_rec.state,
+        formatted_label,
+        elapsed_sec,
+        parallel_active_count,
+        profile: chosen_profile,
+        reason,
+        signature,
+    })
+}
+
+fn resolve_lease_and_renew(snap: &ConnectedDeviceSnapshot) -> (u16, u16) {
+    if let Some(ref caps) = snap.caps {
+        let min_ms = caps.lease_min_ms.max(3000);
+        let max_ms = caps.lease_max_ms.max(min_ms);
+        let lease = if caps.lease_default_ms > 0 {
+            caps.lease_default_ms.clamp(min_ms, max_ms)
+        } else {
+            15000u16.clamp(min_ms, max_ms)
+        };
+        let renew = if caps.renew_default_ms >= 1000 && caps.renew_default_ms < lease {
+            caps.renew_default_ms
+        } else {
+            (lease / 3).max(2000)
+        };
+        return (lease, renew);
+    }
+    (15000, 4000)
+}
+
+fn build_status_params(
+    win: &ArbitrationWinner,
+    source_epoch: u32,
+    status_instance_id: u32,
+    lease_ms: u16,
+) -> StatusSetV2Params {
+    let state_rule = win.profile.states.get(win.state.as_key());
+
+    // 自定义表情槽位 1..=32 映射为 wire_id 0x0300_0001..=0x0300_0020；为空则使用 AUTO (0x0000_0000)
+    let action_ids: Vec<u32> = match state_rule.and_then(|r| r.face_ids.as_ref()) {
+        Some(slots) if !slots.is_empty() => slots
+            .iter()
+            .filter(|&&s| (1..=32).contains(&s))
+            .take(16)
+            .map(|&s| 0x0300_0000u32 + s)
+            .collect(),
+        _ => vec![0x0000_0000],
+    };
+
+    let dot_rgb565 = Some(hex_to_rgb565(&win.profile.dot_color));
+    let chip_style = match (
+        win.profile.chip_bg_color.as_deref().map(hex_to_rgb565),
+        win.profile.chip_fg_color.as_deref().map(hex_to_rgb565),
+    ) {
+        (Some(bg), Some(fg)) => Some((bg, fg)),
+        _ => None,
+    };
+
+    let bar_hex = state_rule
+        .and_then(|r| r.bar_color.as_deref())
+        .unwrap_or_else(|| win.state.default_bar_hex());
+    let status_bar = Some((hex_to_rgb565(bar_hex), 0u8, 0u8));
+
+    let status_text = match (
+        state_rule
+            .and_then(|r| r.text_top_color.as_deref())
+            .map(hex_to_rgb565),
+        state_rule
+            .and_then(|r| r.text_bottom_color.as_deref())
+            .map(hex_to_rgb565),
+    ) {
+        (Some(top), Some(bottom)) => Some((top, bottom)),
+        _ => None,
+    };
+
+    let agent_instance_id = stable_agent_instance_id(&win.agent_id, &win.session_id);
+
+    StatusSetV2Params {
+        source_epoch,
+        status_instance_id,
+        agent_instance_id,
+        elapsed_sec: win.elapsed_sec,
+        lease_ms,
+        state_id: win.state.to_firmware_state_id(),
+        confidence: 100,
+        face_repeat: if action_ids.len() > 1 { 1 } else { 0 },
+        action_ids,
+        source_label: Some(win.formatted_label.clone()),
+        source_dot_rgb565: dot_rgb565,
+        chip_style,
+        status_bar,
+        status_text,
+    }
+}
+
+fn stable_agent_instance_id(agent_id: &str, session_id: &str) -> u32 {
+    let mut hash: u32 = 2166136261;
+    for b in agent_id.bytes().chain(std::iter::once(b':')).chain(session_id.bytes()) {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    hash.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parallel_label_appends_bracket_count_within_16_bytes() {
+        assert_eq!(format_source_label_with_parallel("Codex", 1), "Codex");
+        assert_eq!(format_source_label_with_parallel("Codex", 3), "Codex [3]");
+        assert_eq!(
+            format_source_label_with_parallel("VeryLongAgentNameHere", 12),
+            "VeryLongAge [12]"
+        );
+        assert!(format_source_label_with_parallel("VeryLongAgentNameHere", 12).len() <= 16);
+    }
+
+    #[test]
+    fn tool_finished_does_not_end_turn_and_approval_preempts_working() {
+        let pipe = AgentArbitratorPipeline::new();
+        let mut cfg = DaemonConfig::default();
+        if let Some(pi) = cfg.agent_runtime.agent_profiles.get_mut("pi") {
+            pi.mode = AgentSourceMode::File;
+        }
+
+        // Pi 执行工具结束不应进入 completed，仍保持 working
+        pipe.ingest_fact(
+            "tool.observed",
+            "pi",
+            Some("s1"),
+            &json!({"phase": "finished", "outcome": "completed"}),
+        );
+        // Codex 也在 working -> 并行 2 个
+        pipe.ingest_fact("tool.observed", "codex", Some("s2"), &json!({"phase": "requested"}));
+
+        let now = Instant::now();
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            let win = arbitrate_winner(&mut inner, &cfg, now).expect("should have winner");
+            assert_eq!(win.state, AgentDisplayState::Working);
+            assert_eq!(win.parallel_active_count, 2);
+            assert!(win.formatted_label.ends_with(" [2]"));
+        }
+
+        // Pi 触发等待确认 -> 必须立刻抢占
+        pipe.ingest_fact("approval.observed", "pi", Some("s1"), &json!({"resolved": false}));
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            let win = arbitrate_winner(&mut inner, &cfg, now).expect("should preempt");
+            assert_eq!(win.agent_id, "pi");
+            assert_eq!(win.state, AgentDisplayState::WaitingConfirmation);
+            assert_eq!(win.formatted_label, "Pi [2]");
+        }
+    }
+
+    #[test]
+    fn fresh_completed_notice_preempts_working_temporarily() {
+        let pipe = AgentArbitratorPipeline::new();
+        let cfg = DaemonConfig::default();
+
+        pipe.ingest_fact("tool.observed", "codex", Some("s1"), &json!({}));
+        pipe.ingest_fact(
+            "lifecycle.observed",
+            "claude",
+            Some("s2"),
+            &json!({"state": "completed"}),
+        );
+
+        let now = Instant::now();
+        let mut inner = pipe.inner.write().unwrap();
+        let win = arbitrate_winner(&mut inner, &cfg, now).expect("completed should preempt");
+        assert_eq!(win.agent_id, "claude");
+        assert_eq!(win.state, AgentDisplayState::Completed);
+    }
+
+    #[test]
+    fn working_max_display_seconds_exits_after_timeout_and_resumes_on_refresh() {
+        let pipe = AgentArbitratorPipeline::new();
+        let mut cfg = DaemonConfig::default();
+        if let Some(codex) = cfg.agent_runtime.agent_profiles.get_mut("codex") {
+            if let Some(rule) = codex.states.get_mut("working") {
+                rule.max_display_seconds = Some(10);
+            }
+        }
+
+        pipe.ingest_fact(
+            "tool.observed",
+            "codex",
+            Some("s1"),
+            &json!({"phase": "requested"}),
+        );
+
+        let t0 = Instant::now();
+        // 5 秒时仍在 10 秒窗口内，保持 working
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            let mut stale = Vec::new();
+            prune_sessions(&mut inner.sessions, &cfg, t0 + Duration::from_secs(5), &mut stale);
+            let win = arbitrate_winner(&mut inner, &cfg, t0 + Duration::from_secs(5))
+                .expect("within 10s should remain working");
+            assert_eq!(win.state, AgentDisplayState::Working);
+        }
+
+        // 11 秒无刷新 -> 退出显示
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            let mut stale = Vec::new();
+            prune_sessions(&mut inner.sessions, &cfg, t0 + Duration::from_secs(11), &mut stale);
+            assert!(arbitrate_winner(&mut inner, &cfg, t0 + Duration::from_secs(11)).is_none());
+            assert_eq!(stale.len(), 1);
+        }
+
+        // 后续工具事件刷新 -> 恢复显示 working
+        pipe.ingest_fact(
+            "tool.observed",
+            "codex",
+            Some("s1"),
+            &json!({"phase": "finished", "outcome": "completed"}),
+        );
+        {
+            let mut inner = pipe.inner.write().unwrap();
+            let win = arbitrate_winner(&mut inner, &cfg, Instant::now())
+                .expect("refresh event should resume working");
+            assert_eq!(win.state, AgentDisplayState::Working);
+        }
+    }
+
+    #[test]
+    fn assistant_message_silence_infers_completed_when_no_tools_in_flight() {
+        let pipe = AgentArbitratorPipeline::new();
+        let mut cfg = DaemonConfig::default();
+        if let Some(pi) = cfg.agent_runtime.agent_profiles.get_mut("pi") {
+            pi.mode = AgentSourceMode::File;
+        }
+
+        pipe.ingest_fact(
+            "message.observed",
+            "pi",
+            Some("s1"),
+            &json!({"role": "assistant"}),
+        );
+
+        let t0 = Instant::now();
+        let mut inner = pipe.inner.write().unwrap();
+        let mut stale = Vec::new();
+        // 1 秒时尚未静默满 3 秒，保持 working
+        prune_sessions(&mut inner.sessions, &cfg, t0 + Duration::from_secs(1), &mut stale);
+        assert_eq!(
+            inner.sessions.get(&("pi".to_string(), "s1".to_string())).unwrap().state,
+            AgentDisplayState::Working
+        );
+
+        // 4 秒后无后续工具 -> 推断为 completed
+        prune_sessions(&mut inner.sessions, &cfg, t0 + Duration::from_secs(4), &mut stale);
+        assert_eq!(
+            inner.sessions.get(&("pi".to_string(), "s1".to_string())).unwrap().state,
+            AgentDisplayState::Completed
+        );
+    }
+}

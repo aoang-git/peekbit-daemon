@@ -26,6 +26,7 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
+use crate::pipelines::AgentArbitratorPipeline;
 use crate::state::AppState;
 
 const MAX_CONNECTION_FILE_BYTES: u64 = 16 * 1024;
@@ -238,6 +239,18 @@ impl AgentIngressManager {
         self.push_log("push", "info", agent_id, event_type, summary, data_preview);
     }
 
+    /// 将裁决管线的真实会话状态与活跃会话数同步回各 Agent 卡片视图
+    pub fn sync_agent_live_states(&self, states: &BTreeMap<String, (&'static str, u32)>) {
+        self.update_snapshot(|s| {
+            for (agent_id, (live_state, active_sessions)) in states {
+                if let Some(entry) = s.agents.get_mut(agent_id) {
+                    entry.live_state = (*live_state).to_string();
+                    entry.active_sessions = *active_sessions;
+                }
+            }
+        });
+    }
+
     pub fn cache_launch_spec_from_pid(&self, pid: u32) -> Option<String> {
         let spec = inspect_runtime_process(pid)?;
         let exe = spec.exe_path.clone();
@@ -439,7 +452,12 @@ impl AgentIngressManager {
         Ok(epoch)
     }
 
-    fn handle_sse_event(&self, event_name: &str, data: &str) {
+    fn handle_sse_event(
+        &self,
+        event_name: &str,
+        data: &str,
+        pipeline: Option<&AgentArbitratorPipeline>,
+    ) {
         let now = now_ms();
         match event_name {
             "ready" => {
@@ -475,6 +493,9 @@ impl AgentIngressManager {
                 });
             }
             "gap" => {
+                if let Some(pipe) = pipeline {
+                    pipe.reset_sessions();
+                }
                 self.push_log(
                     "ingress",
                     "warn",
@@ -503,7 +524,7 @@ impl AgentIngressManager {
                 let Ok(val) = serde_json::from_str::<Value>(data) else {
                     return;
                 };
-                self.apply_fact(&val, now);
+                self.apply_fact(&val, now, pipeline);
             }
             _ => {
                 self.update_snapshot(|s| {
@@ -513,7 +534,12 @@ impl AgentIngressManager {
         }
     }
 
-    fn apply_fact(&self, val: &Value, now: u64) {
+    fn apply_fact(
+        &self,
+        val: &Value,
+        now: u64,
+        pipeline: Option<&AgentArbitratorPipeline>,
+    ) {
         let kind = val
             .get("kind")
             .or_else(|| val.get("type"))
@@ -543,6 +569,10 @@ impl AgentIngressManager {
         };
 
         let session_id = extract_session_id(val, payload);
+
+        if let Some(pipe) = pipeline {
+            pipe.ingest_fact(&kind, &agent_id, session_id.as_deref(), payload);
+        }
 
         let active_sessions = if let Ok(mut tracker) = self.tracker.write() {
             let set = tracker.sessions.entry(agent_id.clone()).or_default();
@@ -1097,6 +1127,7 @@ pub fn spawn_agent_ingress_loop(state: Arc<AppState>) {
                                 &mut cur_event,
                                 &mut cur_data,
                                 &state.ingress,
+                                Some(&state.pipeline),
                             );
                         }
                     }
@@ -1121,6 +1152,7 @@ pub fn spawn_agent_ingress_loop(state: Arc<AppState>) {
 
             if let Some(reason) = disconnect_reason {
                 warn!("Agent_Status_Runtime SSE 断开: {}", reason);
+                state.pipeline.reset_sessions();
                 state.ingress.set_disconnected_state(
                     "service_offline",
                     "连接已断开",
@@ -1144,6 +1176,7 @@ fn process_sse_line(
     cur_event: &mut String,
     cur_data: &mut String,
     manager: &AgentIngressManager,
+    pipeline: Option<&AgentArbitratorPipeline>,
 ) {
     if line.is_empty() {
         if !cur_event.is_empty() || !cur_data.is_empty() {
@@ -1153,7 +1186,7 @@ fn process_sse_line(
                 std::mem::take(cur_event)
             };
             let data = std::mem::take(cur_data);
-            manager.handle_sse_event(&ev, &data);
+            manager.handle_sse_event(&ev, &data, pipeline);
         }
         return;
     }
@@ -1249,7 +1282,48 @@ fn normalize_state_str(raw: &str) -> Option<&'static str> {
 }
 
 fn infer_live_state(kind: &str, payload: &Value) -> Option<&'static str> {
-    // 优先检查 payload 内显式 state / status / phase
+    // 单次工具调用结束不代表整个 Agent 回合完成，统一保持 working
+    if kind == "tool.observed" || kind == "input.observed" {
+        return Some("working");
+    }
+    if kind == "approval.observed" {
+        return if payload
+            .get("resolved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            Some("working")
+        } else {
+            Some("waiting_confirmation")
+        };
+    }
+    if kind == "message.observed" {
+        let is_final = payload
+            .get("final")
+            .or_else(|| payload.get("isFinal"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if is_final {
+            return Some("completed");
+        }
+        if let Some(reason) = payload
+            .get("stopReason")
+            .or_else(|| payload.get("stop_reason"))
+            .or_else(|| payload.get("finishReason"))
+            .or_else(|| payload.get("finish_reason"))
+            .and_then(|v| v.as_str())
+        {
+            match reason.trim().to_lowercase().as_str() {
+                "stop" | "end_turn" | "completed" | "length" => return Some("completed"),
+                "aborted" | "cancelled" | "canceled" | "interrupted" => return Some("interrupted"),
+                "error" | "failed" => return Some("failed"),
+                _ => {}
+            }
+        }
+        return Some("working");
+    }
+
+    // lifecycle.observed / state.reported 等检查显式 state / status / phase
     for key in ["state", "status", "phase", "lifecycle", "outcome"] {
         if let Some(raw) = payload.get(key).and_then(|v| v.as_str()) {
             if let Some(norm) = normalize_state_str(raw) {
@@ -1259,30 +1333,6 @@ fn infer_live_state(kind: &str, payload: &Value) -> Option<&'static str> {
     }
 
     match kind {
-        "approval.observed" => {
-            if payload
-                .get("resolved")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                Some("working")
-            } else {
-                Some("waiting_confirmation")
-            }
-        }
-        "tool.observed" | "input.observed" => Some("working"),
-        "message.observed" => {
-            let is_final = payload
-                .get("final")
-                .or_else(|| payload.get("isFinal"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if is_final {
-                Some("completed")
-            } else {
-                Some("working")
-            }
-        }
         "session.observed" => Some("idle"),
         _ => None,
     }
@@ -1442,6 +1492,10 @@ fn sanitize_fact_preview(val: &Value) -> Option<String> {
         "resolved",
         "final",
         "isFinal",
+        "stopReason",
+        "stop_reason",
+        "finishReason",
+        "finish_reason",
         "epoch",
         "schema",
         "version",
@@ -1690,10 +1744,11 @@ mod tests {
     #[test]
     fn sse_fact_updates_agent_live_status() {
         let mgr = AgentIngressManager::new();
-        mgr.handle_sse_event("ready", r#"{"epoch":"ep-42"}"#);
+        mgr.handle_sse_event("ready", r#"{"epoch":"ep-42"}"#, None);
         mgr.handle_sse_event(
             "fact",
             r#"{"kind":"tool.observed","agent":"Codex","sessionId":"s1"}"#,
+            None,
         );
         let snap = mgr.snapshot();
         assert_eq!(snap.status, "connected");
@@ -1705,6 +1760,7 @@ mod tests {
         mgr.handle_sse_event(
             "fact",
             r#"{"kind":"approval.observed","agent":"codex","sessionId":"s1"}"#,
+            None,
         );
         let snap2 = mgr.snapshot();
         assert_eq!(
@@ -1715,6 +1771,7 @@ mod tests {
         mgr.handle_sse_event(
             "fact",
             r#"{"kind":"lifecycle.observed","agent":"codex","sessionId":"s1","payload":{"state":"completed"}}"#,
+            None,
         );
         let snap3 = mgr.snapshot();
         let codex3 = snap3.agents.get("codex").unwrap();

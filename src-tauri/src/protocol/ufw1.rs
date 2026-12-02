@@ -32,6 +32,7 @@ pub mod cmd {
     pub const SET_FACE_EXT: u8 = 0x59;
     pub const GET_PERSIST_TAGS: u8 = 0x5C;
     pub const SET_PERSIST_TAGS: u8 = 0x5D;
+    pub const STATUS_SET: u8 = 0x60;
     pub const STATUS_CLEAR: u8 = 0x61;
 }
 
@@ -605,6 +606,111 @@ pub fn connect_success_beep_payload() -> Vec<u8> {
     )
 }
 
+/// 0x60 STATUS_SET v2 载荷参数（22 B 核心头 + 4*count B 动作 ID + TLV 0x01..0x05）
+#[derive(Debug, Clone)]
+pub struct StatusSetV2Params {
+    pub source_epoch: u32,
+    pub status_instance_id: u32,
+    pub agent_instance_id: u32,
+    pub elapsed_sec: u32,
+    pub lease_ms: u16,
+    /// 1=WORKING, 2=WAITING_CONFIRMATION, 3=COMPLETED, 4=FAILED, 5=INTERRUPTED, 6=UNKNOWN, 7=WAITING, 9=STANDBY
+    pub state_id: u8,
+    pub confidence: u8,
+    /// 0=LOOP_LAST, 1=LOOP_ALL
+    pub face_repeat: u8,
+    pub action_ids: Vec<u32>,
+    /// TLV 0x01: 1..16 B 可打印 ASCII（省略时固件兜底 SRC UNKNOWN）
+    pub source_label: Option<String>,
+    /// TLV 0x02: 来源圆点 RGB565
+    pub source_dot_rgb565: Option<u16>,
+    /// TLV 0x03: 胶囊底色 + 字色 RGB565
+    pub chip_style: Option<(u16, u16)>,
+    /// TLV 0x04: 状态提示条 (bar_rgb565, effect, param)
+    pub status_bar: Option<(u16, u8, u8)>,
+    /// TLV 0x05: 状态主字渐变 (top_rgb565, bottom_rgb565)
+    pub status_text: Option<(u16, u16)>,
+}
+
+/// 构造 0x60 STATUS_SET v2 载荷（对齐 peekbit-spec/contracts/UFW1_PROTOCOL.md 与黄金向量 seq9/seq10）
+pub fn build_status_set_v2_payload(params: &StatusSetV2Params) -> Vec<u8> {
+    let mut tlvs: Vec<u8> = Vec::new();
+    // state_id == 9 (STANDBY) 规范禁止携带任何 TLV
+    if params.state_id != 9 {
+        if let Some(ref label) = params.source_label {
+            let ascii: Vec<u8> = label
+                .bytes()
+                .filter(|b| (0x20..=0x7E).contains(b))
+                .take(16)
+                .collect();
+            if !ascii.is_empty() && ascii.iter().any(|&b| b != 0x20) {
+                tlvs.push(0x01);
+                tlvs.push(ascii.len() as u8);
+                tlvs.extend_from_slice(&ascii);
+            }
+        }
+        if let Some(dot) = params.source_dot_rgb565 {
+            tlvs.push(0x02);
+            tlvs.push(2);
+            tlvs.extend_from_slice(&dot.to_le_bytes());
+        }
+        if let Some((bg, fg)) = params.chip_style {
+            tlvs.push(0x03);
+            tlvs.push(4);
+            tlvs.extend_from_slice(&bg.to_le_bytes());
+            tlvs.extend_from_slice(&fg.to_le_bytes());
+        }
+        if let Some((bar, effect, param)) = params.status_bar {
+            tlvs.push(0x04);
+            tlvs.push(4);
+            tlvs.extend_from_slice(&bar.to_le_bytes());
+            tlvs.push(effect);
+            tlvs.push(param);
+        }
+        if let Some((top, bottom)) = params.status_text {
+            tlvs.push(0x05);
+            tlvs.push(4);
+            tlvs.extend_from_slice(&top.to_le_bytes());
+            tlvs.extend_from_slice(&bottom.to_le_bytes());
+        }
+    }
+
+    let actions: &[u32] = if params.action_ids.is_empty() {
+        &[0x0000_0000]
+    } else {
+        &params.action_ids[..params.action_ids.len().min(16)]
+    };
+
+    let mut buf = Vec::with_capacity(22 + actions.len() * 4 + tlvs.len());
+    buf.extend_from_slice(&params.source_epoch.to_le_bytes());
+    buf.extend_from_slice(&params.status_instance_id.to_le_bytes());
+    buf.extend_from_slice(&params.agent_instance_id.to_le_bytes());
+    buf.extend_from_slice(&params.elapsed_sec.to_le_bytes());
+    buf.extend_from_slice(&params.lease_ms.to_le_bytes());
+    buf.push(params.state_id);
+    buf.push(params.confidence);
+    buf.push(params.face_repeat);
+    buf.push(actions.len() as u8);
+    for &id in actions {
+        buf.extend_from_slice(&id.to_le_bytes());
+    }
+    buf.extend_from_slice(&tlvs);
+    buf
+}
+
+/// 构造 0x61 STATUS_CLEAR 载荷（12 B：epoch:u32, status_instance_id:u32, reason:u8, 0, 0, 0）
+pub fn build_status_clear_payload(
+    source_epoch: u32,
+    status_instance_id: u32,
+    reason: u8,
+) -> [u8; 12] {
+    let mut buf = [0u8; 12];
+    buf[0..4].copy_from_slice(&source_epoch.to_le_bytes());
+    buf[4..8].copy_from_slice(&status_instance_id.to_le_bytes());
+    buf[8] = reason;
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,5 +756,55 @@ mod tests {
         // 2026-12-06 23:59:58（周日，weekday=7）
         let sun = Local.with_ymd_and_hms(2026, 12, 6, 23, 59, 58).unwrap();
         assert_eq!(build_set_time_payload(sun), [26, 12, 6, 7, 23, 59, 58, 0]);
+    }
+
+    #[test]
+    fn status_set_v2_fallback_seq9_matches_golden_vector() {
+        let payload = build_status_set_v2_payload(&StatusSetV2Params {
+            source_epoch: 1,
+            status_instance_id: 1,
+            agent_instance_id: 1,
+            elapsed_sec: 0,
+            lease_ms: 60000,
+            state_id: 1,
+            confidence: 100,
+            face_repeat: 0,
+            action_ids: vec![0],
+            source_label: None,
+            source_dot_rgb565: None,
+            chip_style: None,
+            status_bar: None,
+            status_text: None,
+        });
+        let wire = encode_wire_frame(cmd::STATUS_SET, 9, &payload).unwrap();
+        let expected = hex_to_bytes(
+            "07 55 46 57 31 60 09 02 1A 02 01 01 01 02 01 01 01 02 01 01 01 01 01 01 01 05 60 EA 01 64 02 01 01 01 01 05 29 6F 43 29 00",
+        );
+        assert_eq!(wire, expected);
+    }
+
+    #[test]
+    fn status_set_v2_tlv_seq10_matches_golden_vector() {
+        let payload = build_status_set_v2_payload(&StatusSetV2Params {
+            source_epoch: 1,
+            status_instance_id: 2,
+            agent_instance_id: 1,
+            elapsed_sec: 0,
+            lease_ms: 60000,
+            state_id: 1,
+            confidence: 100,
+            face_repeat: 0,
+            action_ids: vec![0],
+            source_label: Some("DeepSeek DSH".to_string()),
+            source_dot_rgb565: Some(0x05DF),
+            chip_style: Some((0x2124, 0xFFFF)),
+            status_bar: Some((0x45BF, 0, 0)),
+            status_text: Some((0xFFFF, 0x867F)),
+        });
+        let wire = encode_wire_frame(cmd::STATUS_SET, 10, &payload).unwrap();
+        let expected = hex_to_bytes(
+            "07 55 46 57 31 60 0A 02 3E 02 01 01 01 02 02 01 01 02 01 01 01 01 01 01 01 05 60 EA 01 64 02 01 01 01 01 1D 01 0C 44 65 65 70 53 65 65 6B 20 44 53 48 02 02 DF 05 03 04 24 21 FF FF 04 04 BF 45 01 0B 05 04 FF FF 7F 86 E5 1A 96 DD 00",
+        );
+        assert_eq!(wire, expected);
     }
 }

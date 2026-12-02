@@ -74,6 +74,8 @@ pub struct AgentStateOverride {
     pub text_bottom_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_display_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_timeout_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -273,6 +275,7 @@ fn default_agent_profile(
             text_top_color: None,
             text_bottom_color: None,
             max_display_seconds: Some(0),
+            stale_timeout_seconds: Some(300),
         },
     );
     states.insert(
@@ -283,6 +286,7 @@ fn default_agent_profile(
             text_top_color: None,
             text_bottom_color: None,
             max_display_seconds: Some(0),
+            stale_timeout_seconds: Some(1800),
         },
     );
     states.insert(
@@ -293,6 +297,7 @@ fn default_agent_profile(
             text_top_color: None,
             text_bottom_color: None,
             max_display_seconds: Some(10),
+            stale_timeout_seconds: Some(0),
         },
     );
     states.insert(
@@ -303,6 +308,7 @@ fn default_agent_profile(
             text_top_color: None,
             text_bottom_color: None,
             max_display_seconds: Some(15),
+            stale_timeout_seconds: Some(0),
         },
     );
     states.insert(
@@ -313,6 +319,7 @@ fn default_agent_profile(
             text_top_color: None,
             text_bottom_color: None,
             max_display_seconds: Some(10),
+            stale_timeout_seconds: Some(0),
         },
     );
 
@@ -524,6 +531,13 @@ impl DaemonConfig {
                     if sec > 3600 {
                         return Err(ConfigError::Validation(format!(
                             "Agent [{agent_id}].{state_key} 的最长显示时长不能超过 3600 秒"
+                        )));
+                    }
+                }
+                if let Some(sec) = rule.stale_timeout_seconds {
+                    if sec > 86400 {
+                        return Err(ConfigError::Validation(format!(
+                            "Agent [{agent_id}].{state_key} 的超时时长不能超过 86400 秒"
                         )));
                     }
                 }

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  Download,
   FolderOpen,
   Plus,
   Power,
@@ -15,6 +17,7 @@ import {
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
   clearAgentStatusLogs,
+  exportAgentStatusLogs,
   getAgentIngressStatus,
   openAgentRuntimeDir,
   reconnectAgentRuntime,
@@ -82,14 +85,23 @@ const STATE_TABS: Array<{
   screenText: string;
   defaultBar: string;
   defaultSec: number;
+  defaultTimeoutSec: number;
 }> = [
-  { key: 'working', label: '工作中', screenText: 'WORKING', defaultBar: '#38BDF8', defaultSec: 0 },
+  {
+    key: 'working',
+    label: '工作中',
+    screenText: 'WORKING',
+    defaultBar: '#38BDF8',
+    defaultSec: 0,
+    defaultTimeoutSec: 300,
+  },
   {
     key: 'waiting_confirmation',
     label: '等待确认',
     screenText: 'WAIT CONFIRM',
     defaultBar: '#F5A524',
     defaultSec: 0,
+    defaultTimeoutSec: 1800,
   },
   {
     key: 'completed',
@@ -97,14 +109,23 @@ const STATE_TABS: Array<{
     screenText: 'COMPLETED',
     defaultBar: '#2FBF71',
     defaultSec: 10,
+    defaultTimeoutSec: 0,
   },
-  { key: 'failed', label: '失败', screenText: 'FAILED', defaultBar: '#EF4444', defaultSec: 15 },
+  {
+    key: 'failed',
+    label: '失败',
+    screenText: 'FAILED',
+    defaultBar: '#EF4444',
+    defaultSec: 15,
+    defaultTimeoutSec: 0,
+  },
   {
     key: 'interrupted',
     label: '中断',
     screenText: 'INTERRUPTED',
     defaultBar: '#A855F7',
     defaultSec: 10,
+    defaultTimeoutSec: 0,
   },
 ];
 
@@ -149,6 +170,7 @@ export function AgentSettingsPanel({
   const [reconnecting, setReconnecting] = useState(false);
   const [serviceBusy, setServiceBusy] = useState<'stop' | 'restart' | null>(null);
   const [logFilter, setLogFilter] = useState<'all' | 'ingress' | 'push' | 'system'>('all');
+  const [logActionHint, setLogActionHint] = useState<string | null>(null);
   const [serviceActionMsg, setServiceActionMsg] = useState<{
     text: string;
     isError?: boolean;
@@ -237,10 +259,18 @@ export function AgentSettingsPanel({
     }
   };
 
+  const flashLogHint = (text: string) => {
+    setLogActionHint(text);
+    window.setTimeout(() => {
+      setLogActionHint((cur) => (cur === text ? null : cur));
+    }, 3000);
+  };
+
   const handleClearLogs = async () => {
     try {
       await clearAgentStatusLogs();
       setIngress((prev) => (prev ? { ...prev, recentLogs: [] } : prev));
+      flashLogHint('已清空日志');
     } catch {
       // ignore
     }
@@ -252,12 +282,59 @@ export function AgentSettingsPanel({
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
   };
 
+  const formatLogDateTime = (tsMs: number): string => {
+    const d = new Date(tsMs);
+    const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${formatLogTime(tsMs)}`;
+  };
+
   const allLogs: AgentStatusLogEntry[] = ingress?.recentLogs ?? [];
-  const visibleLogs = (
-    logFilter === 'all' ? allLogs : allLogs.filter((item) => item.channel === logFilter)
-  )
-    .slice()
-    .reverse();
+  const filteredChronological =
+    logFilter === 'all' ? allLogs : allLogs.filter((item) => item.channel === logFilter);
+  const visibleLogs = filteredChronological.slice().reverse();
+
+  const buildLogExportText = (entries: AgentStatusLogEntry[]): string =>
+    entries
+      .map((entry) => {
+        const ch =
+          entry.channel === 'push' ? '推送' : entry.channel === 'ingress' ? '传入' : '系统';
+        const agentPart = entry.agentId ? ` [${entry.agentId}]` : '';
+        const dataPart = entry.dataPreview ? ` | ${entry.dataPreview}` : '';
+        return `[${formatLogDateTime(entry.timestampMs)}] [${ch}]${agentPart} [${entry.eventType}] ${entry.summary}${dataPart}`;
+      })
+      .join('\n');
+
+  const handleCopyLogs = async () => {
+    if (filteredChronological.length === 0) return;
+    const text = buildLogExportText(filteredChronological);
+    try {
+      await navigator.clipboard.writeText(text);
+      flashLogHint(`已复制 ${filteredChronological.length} 条日志`);
+    } catch {
+      // WebView2 剪贴板回退
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      flashLogHint(`已复制 ${filteredChronological.length} 条日志`);
+    }
+  };
+
+  const handleExportLogs = async () => {
+    if (filteredChronological.length === 0) return;
+    const text = buildLogExportText(filteredChronological);
+    try {
+      const savedPath = await exportAgentStatusLogs(text);
+      const shortName = savedPath.split(/[/\\]/).pop() ?? savedPath;
+      flashLogHint(`已导出: ${shortName}`);
+    } catch (e) {
+      flashLogHint(`导出失败: ${String(e)}`);
+    }
+  };
 
   const handleSaveRuntimeDir = (nextDir: string | null) => {
     const cleaned = nextDir?.trim() ? nextDir.trim() : null;
@@ -338,11 +415,36 @@ export function AgentSettingsPanel({
             chipBgColor: '#132433',
             chipFgColor: '#BAE6FD',
             states: {
-              working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0 },
-              waiting_confirmation: { faceIds: [2], barColor: '#F5A524', maxDisplaySeconds: 0 },
-              completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10 },
-              failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15 },
-              interrupted: { faceIds: [4], barColor: '#A855F7', maxDisplaySeconds: 10 },
+              working: {
+                faceIds: [1],
+                barColor: '#38BDF8',
+                maxDisplaySeconds: 0,
+                staleTimeoutSeconds: 300,
+              },
+              waiting_confirmation: {
+                faceIds: [2],
+                barColor: '#F5A524',
+                maxDisplaySeconds: 0,
+                staleTimeoutSeconds: 1800,
+              },
+              completed: {
+                faceIds: [3],
+                barColor: '#2FBF71',
+                maxDisplaySeconds: 10,
+                staleTimeoutSeconds: 0,
+              },
+              failed: {
+                faceIds: [4],
+                barColor: '#EF4444',
+                maxDisplaySeconds: 15,
+                staleTimeoutSeconds: 0,
+              },
+              interrupted: {
+                faceIds: [4],
+                barColor: '#A855F7',
+                maxDisplaySeconds: 10,
+                staleTimeoutSeconds: 0,
+              },
             },
           },
         },
@@ -550,6 +652,8 @@ export function AgentSettingsPanel({
   const barColor = currentStateRule.barColor ?? stateTabMeta.defaultBar;
   const faceIds = currentStateRule.faceIds ?? [];
   const maxSec = currentStateRule.maxDisplaySeconds ?? stateTabMeta.defaultSec;
+  const staleTimeoutSec =
+    currentStateRule.staleTimeoutSeconds ?? stateTabMeta.defaultTimeoutSec;
   const supportsLocal = effectiveSelectedId
     ? LOCAL_FILE_MONITOR_SUPPORTED.has(effectiveSelectedId)
     : false;
@@ -1151,26 +1255,50 @@ export function AgentSettingsPanel({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="text-[12px] font-medium text-slate-700">最长显示</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={3600}
-                    value={maxSec}
-                    onChange={(e) => {
-                      const parsed = Math.max(
-                        0,
-                        Math.min(3600, Number(e.target.value) || 0),
-                      );
-                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                        ...r,
-                        maxDisplaySeconds: parsed,
-                      }));
-                    }}
-                    className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-                  />
-                  <span className="text-[11.5px] text-slate-500">秒（0 不限）</span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5" title="从进入该状态起算，最长显示 N 秒（0 不限）">
+                    <span className="text-[12px] font-medium text-slate-700">最长显示</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3600}
+                      value={maxSec}
+                      onChange={(e) => {
+                        const parsed = Math.max(
+                          0,
+                          Math.min(3600, Number(e.target.value) || 0),
+                        );
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          maxDisplaySeconds: parsed,
+                        }));
+                      }}
+                      className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+                    />
+                    <span className="text-[11px] text-slate-500">秒</span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5" title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）">
+                    <span className="text-[12px] font-medium text-slate-700">超时时长</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={86400}
+                      value={staleTimeoutSec}
+                      onChange={(e) => {
+                        const parsed = Math.max(
+                          0,
+                          Math.min(86400, Number(e.target.value) || 0),
+                        );
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          staleTimeoutSeconds: parsed,
+                        }));
+                      }}
+                      className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+                    />
+                    <span className="text-[11px] text-slate-500">秒（0 不限）</span>
+                  </div>
                 </div>
               </div>
 
@@ -1253,7 +1381,10 @@ export function AgentSettingsPanel({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {logActionHint && (
+              <span className="text-[11px] font-medium text-emerald-700">{logActionHint}</span>
+            )}
             <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5 text-[11px]">
               {(
                 [
@@ -1277,6 +1408,26 @@ export function AgentSettingsPanel({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              disabled={visibleLogs.length === 0}
+              onClick={() => void handleCopyLogs()}
+              className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Copy className="h-3 w-3" />
+              复制
+            </button>
+
+            <button
+              type="button"
+              disabled={visibleLogs.length === 0}
+              onClick={() => void handleExportLogs()}
+              className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Download className="h-3 w-3" />
+              导出
+            </button>
 
             <button
               type="button"

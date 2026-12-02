@@ -7,6 +7,7 @@ use crate::collectors::TagCollectorEngine;
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 use crate::ingress::AgentIngressManager;
+use crate::pipelines::AgentArbitratorPipeline;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +68,7 @@ pub struct AppState {
     pub device: Arc<DeviceManager>,
     pub collector: Arc<TagCollectorEngine>,
     pub ingress: Arc<AgentIngressManager>,
+    pub pipeline: Arc<AgentArbitratorPipeline>,
 }
 
 impl AppState {
@@ -80,6 +82,7 @@ impl AppState {
             device: DeviceManager::new(),
             collector: Arc::new(TagCollectorEngine::new()),
             ingress: AgentIngressManager::new(),
+            pipeline: AgentArbitratorPipeline::new(),
         })
     }
 
@@ -115,6 +118,15 @@ impl AppState {
         let ingress_snap = self.ingress.snapshot();
         s.agent_runtime_connected = ingress_snap.status == "connected";
         s.agent_runtime_epoch = ingress_snap.epoch;
+        if let Some(active) = self.pipeline.active_display_summary() {
+            s.active_agent_label = Some(active.label);
+            s.active_agent_state = Some(active.state);
+            s.active_agent_elapsed_sec = active.elapsed_sec;
+        } else {
+            s.active_agent_label = None;
+            s.active_agent_state = None;
+            s.active_agent_elapsed_sec = 0;
+        }
         if let Some(dev) = snap {
             s.device_connected = true;
             s.device_mode = Some(dev.mode);

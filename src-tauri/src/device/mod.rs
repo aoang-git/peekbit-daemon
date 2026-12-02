@@ -15,13 +15,13 @@ use crate::protocol::ufw1::{
     self, build_hello_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
     build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
     build_set_persist_tag_payload, build_set_styled_tag_payload,
-    build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload, cmd,
-    connect_success_beep_payload, decode_response_frame, encode_wire_frame, hex_to_rgb565,
-    parse_brightness_response, parse_caps_response, parse_device_settings_response,
-    parse_face_ext_response, parse_hello_response, parse_persist_tags_response,
-    parse_tag_color_profile_response, rgb565_to_hex, BrightnessData, DeviceCaps,
-    DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot, PersistTagsData, ProtocolError,
-    Ufw1Response,
+    build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload,
+    build_status_clear_payload, build_status_set_v2_payload, cmd, connect_success_beep_payload,
+    decode_response_frame, encode_wire_frame, hex_to_rgb565, parse_brightness_response,
+    parse_caps_response, parse_device_settings_response, parse_face_ext_response,
+    parse_hello_response, parse_persist_tags_response, parse_tag_color_profile_response,
+    rgb565_to_hex, BrightnessData, DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo,
+    PersistTagSlot, PersistTagsData, ProtocolError, StatusSetV2Params, Ufw1Response,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -1006,6 +1006,51 @@ impl DeviceManager {
         let view = cache.to_view();
         guard.hw_cache = Some(cache);
         Ok(view)
+    }
+
+    /// 下发 0x60 STATUS_SET v2（Agent 实时状态与 TLV 视觉样式）
+    pub fn push_agent_status(&self, params: &StatusSetV2Params) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let payload = build_status_set_v2_payload(params);
+        let mut seq = guard.seq;
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            exchange_on_port(port.as_mut(), &mut seq, cmd::STATUS_SET, &payload, 1500)
+        };
+        guard.seq = seq;
+        match res {
+            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 下发 0x61 STATUS_CLEAR（清除当前 Agent 状态，退回主时钟）
+    pub fn clear_agent_status(
+        &self,
+        source_epoch: u32,
+        status_instance_id: u32,
+        reason: u8,
+    ) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let payload = build_status_clear_payload(source_epoch, status_instance_id, reason);
+        let mut seq = guard.seq;
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            exchange_on_port(port.as_mut(), &mut seq, cmd::STATUS_CLEAR, &payload, 1500)
+        };
+        guard.seq = seq;
+        match res {
+            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+            Err(e) => Err(e),
+        }
     }
 
     /// 手动连接指定串口：连接成功后解除手动断开锁存
