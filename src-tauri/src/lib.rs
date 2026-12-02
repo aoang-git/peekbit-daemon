@@ -163,6 +163,18 @@ async fn get_hardware_face_resources(
 }
 
 #[tauri::command]
+async fn get_hardware_font_resources(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> Result<device::HardwareFontResources, String> {
+    let state_bg = Arc::clone(state.inner());
+    let do_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || state_bg.device.get_hardware_font_resources(do_refresh))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn preview_hardware_face(
     state: State<'_, Arc<AppState>>,
     wire_id: u32,
@@ -501,6 +513,7 @@ pub fn run() {
             sync_device_time,
             get_hardware_display_settings,
             get_hardware_face_resources,
+            get_hardware_font_resources,
             preview_hardware_face,
             play_buzzer_steps,
             stop_buzzer_now,

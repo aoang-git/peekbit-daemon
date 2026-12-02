@@ -437,7 +437,7 @@ export function AlertsSettingsPanel({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* 1. 全局提醒开关 + 夜间静音时段 */}
+      {/* 1. 全局提醒开关 */}
       <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -449,80 +449,18 @@ export function AlertsSettingsPanel({
                 提醒与蜂鸣器总开关
               </div>
               <p className="text-[11.5px] text-slate-500">
-                统一控制下方多功能闹钟提醒与 Agent 页面各状态单独配置的提示音
+                统一控制下方多功能闹钟提醒与 Agent 页面各状态单独配置的提示音（夜间静音已移至「显示 → 夜间控制」）
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-2 font-mono-num text-[12px] text-slate-600">
-              <label className="flex cursor-pointer items-center gap-1.5 font-sans text-[12px] text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={config.alerts.quietStartHour !== config.alerts.quietEndHour}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    onUpdateConfig((c) => ({
-                      ...c,
-                      alerts: {
-                        ...c.alerts,
-                        quietStartHour: enabled ? 22 : 0,
-                        quietEndHour: enabled ? 8 : 0,
-                      },
-                    }));
-                  }}
-                  className="h-3.5 w-3.5 accent-[#ff5b1c]"
-                />
-                <span>夜间静音</span>
-              </label>
-              {config.alerts.quietStartHour !== config.alerts.quietEndHour && (
-                <>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={config.alerts.quietStartHour}
-                    onChange={(e) =>
-                      onUpdateConfig((c) => ({
-                        ...c,
-                        alerts: {
-                          ...c.alerts,
-                          quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                        },
-                      }))
-                    }
-                    className="mica-btn w-13 rounded-[7px] px-1.5 py-0.5 text-center outline-none"
-                  />
-                  <span>:00–</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={config.alerts.quietEndHour}
-                    onChange={(e) =>
-                      onUpdateConfig((c) => ({
-                        ...c,
-                        alerts: {
-                          ...c.alerts,
-                          quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                        },
-                      }))
-                    }
-                    className="mica-btn w-13 rounded-[7px] px-1.5 py-0.5 text-center outline-none"
-                  />
-                  <span>:00</span>
-                </>
-              )}
-            </div>
-
-            <ToggleSwitch
-              checked={config.alerts.enabled}
-              ariaLabel="启用提醒与蜂鸣器"
-              onChange={(val) =>
-                onUpdateConfig((c) => ({ ...c, alerts: { ...c.alerts, enabled: val } }))
-              }
-            />
-          </div>
+          <ToggleSwitch
+            checked={config.alerts.enabled}
+            ariaLabel="启用提醒与蜂鸣器"
+            onChange={(val) =>
+              onUpdateConfig((c) => ({ ...c, alerts: { ...c.alerts, enabled: val } }))
+            }
+          />
         </div>
       </section>
 
@@ -715,25 +653,31 @@ export function AlertsSettingsPanel({
                     </div>
                   </div>
 
-                  {/* 展开的详细配置区 */}
+                  {/* 展开的详细配置区（2 行 12 栅格对齐：4 | 3 | 5，空间紧凑平衡） */}
                   {isExpanded && (
-                    <div className="flex flex-col gap-3 border-t border-black/[0.06] bg-white/50 px-3.5 py-3">
-                      {/* 1. 基础名称 + 模式 + 时间参数 */}
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-16 shrink-0 text-[12px] text-slate-600">名称</span>
+                    <div className="flex flex-col gap-3 border-t border-black/[0.06] bg-black/[0.02] px-4 py-3.5">
+                      {/* 第一行：名称 (4) | 触发模式 (3) | 蜂鸣音效 (5) */}
+                      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-12">
+                        <div className="flex flex-col gap-1.5 sm:col-span-4">
+                          <div className="flex h-5 items-center">
+                            <label className="text-[11.5px] font-medium text-slate-600">名称</label>
+                          </div>
                           <input
                             type="text"
                             value={rule.name}
                             onChange={(e) =>
                               updateReminder(rule.id, (r) => ({ ...r, name: e.target.value }))
                             }
-                            className="mica-btn flex-1 rounded-[7px] px-2.5 py-1 text-[12px] outline-none"
+                            className="mica-btn w-full rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-900 outline-none"
                           />
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="w-16 shrink-0 text-[12px] text-slate-600">模式</span>
+                        <div className="flex flex-col gap-1.5 sm:col-span-3">
+                          <div className="flex h-5 items-center">
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              触发模式
+                            </label>
+                          </div>
                           <select
                             value={rule.kind}
                             onChange={(e) =>
@@ -742,269 +686,336 @@ export function AlertsSettingsPanel({
                                 kind: e.target.value as ReminderKind,
                               }))
                             }
-                            className="mica-btn flex-1 rounded-[7px] px-2.5 py-1 text-[12px] outline-none"
+                            className="mica-btn w-full rounded-[8px] px-2 py-1.5 text-[12px] text-slate-900 outline-none"
                           >
                             <option value="timer_once">一次性计时</option>
-                            <option value="timer_interval">周期重复计时（每 X 分钟）</option>
-                            <option value="schedule_daily">每天定时提醒</option>
-                            <option value="schedule_once">单次定时提醒</option>
+                            <option value="timer_interval">循环计时</option>
+                            <option value="schedule_daily">每天定时</option>
+                            <option value="schedule_once">单次定时</option>
                             <option value="hourly">整点报时</option>
                           </select>
                         </div>
 
+                        <div className="flex flex-col gap-1.5 sm:col-span-5">
+                          <div className="flex h-5 items-center justify-between gap-2">
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              蜂鸣音效
+                            </label>
+                            {normSound && (
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10.5px] text-slate-400">重复</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={5}
+                                  value={rule.soundRepeat}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      soundRepeat: Math.max(
+                                        1,
+                                        Math.min(5, Number(e.target.value) || 1),
+                                      ),
+                                    }))
+                                  }
+                                  className="mica-btn h-5 w-10 rounded-[6px] px-1 text-center font-mono-num text-[11px] outline-none"
+                                />
+                                <span className="text-[10.5px] text-slate-400">次</span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleTestSoundId(normSound, rule.soundRepeat)}
+                                  className="mica-btn inline-flex h-5 cursor-pointer items-center gap-1 rounded-[6px] px-1.5 text-[10.5px] text-slate-700"
+                                >
+                                  <Play className="h-2.5 w-2.5 fill-current" />
+                                  试听
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <select
+                            value={normSound}
+                            onChange={(e) =>
+                              updateReminder(rule.id, (r) => ({
+                                ...r,
+                                soundId: e.target.value || null,
+                              }))
+                            }
+                            className="mica-btn w-full rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-900 outline-none"
+                          >
+                            {renderSoundOptions()}
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* 第二行：时间参数 (4) | 展示时长 (3) | 提醒内容 (5) */}
+                      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-12">
+                        {/* 模式专属时间参数 */}
                         {isTimer && (
-                          <div className="flex items-center gap-2">
-                            <span className="w-16 shrink-0 text-[12px] text-slate-600">
-                              {rule.kind === 'timer_once' ? '计时时长' : '间隔时长'}
-                            </span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={1440}
-                              value={rule.intervalMinutes}
-                              onChange={(e) =>
-                                updateReminder(rule.id, (r) => ({
-                                  ...r,
-                                  intervalMinutes: Math.max(
-                                    1,
-                                    Math.min(1440, Number(e.target.value) || 1),
-                                  ),
-                                }))
-                              }
-                              className="mica-btn w-20 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-                            />
-                            <span className="text-[11.5px] text-slate-500">分钟</span>
+                          <div className="flex flex-col gap-1.5 sm:col-span-4">
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              {rule.kind === 'timer_once' ? '计时时长' : '循环间隔'}
+                            </label>
+                            <div className="relative flex items-center">
+                              <input
+                                type="number"
+                                min={1}
+                                max={1440}
+                                value={rule.intervalMinutes}
+                                onChange={(e) =>
+                                  updateReminder(rule.id, (r) => ({
+                                    ...r,
+                                    intervalMinutes: Math.max(
+                                      1,
+                                      Math.min(1440, Number(e.target.value) || 1),
+                                    ),
+                                  }))
+                                }
+                                className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-11 font-mono-num text-[12px] text-slate-900 outline-none"
+                              />
+                              <span className="pointer-events-none absolute right-2.5 text-[11px] text-slate-400">
+                                分钟
+                              </span>
+                            </div>
                           </div>
                         )}
 
                         {(rule.kind === 'schedule_daily' || rule.kind === 'schedule_once') && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="w-16 shrink-0 text-[12px] text-slate-600">
-                              提醒时间
-                            </span>
-                            {rule.kind === 'schedule_once' && (
-                              <input
-                                type="date"
-                                value={rule.onceDate ?? todayDateString()}
-                                onChange={(e) =>
-                                  updateReminder(rule.id, (r) => ({
-                                    ...r,
-                                    onceDate: e.target.value || null,
-                                  }))
-                                }
-                                className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[12px] outline-none"
-                              />
-                            )}
-                            <input
-                              type="number"
-                              min={0}
-                              max={23}
-                              value={rule.hour}
-                              onChange={(e) =>
-                                updateReminder(rule.id, (r) => ({
-                                  ...r,
-                                  hour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                                }))
-                              }
-                              className="mica-btn w-14 rounded-[7px] px-1.5 py-1 text-center font-mono-num text-[12px] outline-none"
-                            />
-                            <span>:</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={59}
-                              value={rule.minute}
-                              onChange={(e) =>
-                                updateReminder(rule.id, (r) => ({
-                                  ...r,
-                                  minute: Math.max(0, Math.min(59, Number(e.target.value) || 0)),
-                                }))
-                              }
-                              className="mica-btn w-14 rounded-[7px] px-1.5 py-1 text-center font-mono-num text-[12px] outline-none"
-                            />
+                          <div
+                            className={`flex flex-col gap-1.5 ${
+                              rule.kind === 'schedule_once' ? 'sm:col-span-5' : 'sm:col-span-4'
+                            }`}
+                          >
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              {rule.kind === 'schedule_once' ? '触发日期与时间' : '每天触发时间'}
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              {rule.kind === 'schedule_once' && (
+                                <input
+                                  type="date"
+                                  value={rule.onceDate ?? todayDateString()}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      onceDate: e.target.value || null,
+                                    }))
+                                  }
+                                  className="mica-btn min-w-[122px] flex-1 rounded-[8px] px-2 py-1.5 font-mono-num text-[11.5px] text-slate-900 outline-none"
+                                />
+                              )}
+                              <div
+                                className={`flex items-center gap-1 ${
+                                  rule.kind === 'schedule_once' ? 'shrink-0' : 'flex-1'
+                                }`}
+                              >
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={23}
+                                  value={rule.hour}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      hour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
+                                    }))
+                                  }
+                                  className={`mica-btn rounded-[8px] px-1 py-1.5 text-center font-mono-num text-[12px] text-slate-900 outline-none ${
+                                    rule.kind === 'schedule_once' ? 'w-11' : 'w-full'
+                                  }`}
+                                />
+                                <span className="font-mono-num text-[12px] text-slate-400">:</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={59}
+                                  value={rule.minute}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      minute: Math.max(
+                                        0,
+                                        Math.min(59, Number(e.target.value) || 0),
+                                      ),
+                                    }))
+                                  }
+                                  className={`mica-btn rounded-[8px] px-1 py-1.5 text-center font-mono-num text-[12px] text-slate-900 outline-none ${
+                                    rule.kind === 'schedule_once' ? 'w-11' : 'w-full'
+                                  }`}
+                                />
+                              </div>
+                            </div>
                           </div>
                         )}
 
                         {rule.kind === 'hourly' && (
-                          <div className="flex items-center gap-2">
-                            <span className="w-16 shrink-0 text-[12px] text-slate-600">
+                          <div className="flex flex-col gap-1.5 sm:col-span-4">
+                            <label className="text-[11.5px] font-medium text-slate-600">
                               报时时段
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={23}
-                              value={rule.hourlyStartHour}
-                              onChange={(e) =>
-                                updateReminder(rule.id, (r) => ({
-                                  ...r,
-                                  hourlyStartHour: Math.max(
-                                    0,
-                                    Math.min(23, Number(e.target.value) || 0),
-                                  ),
-                                }))
-                              }
-                              className="mica-btn w-14 rounded-[7px] px-1.5 py-1 text-center font-mono-num text-[12px] outline-none"
-                            />
-                            <span className="text-[11.5px] text-slate-500">:00 至</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={23}
-                              value={rule.hourlyEndHour}
-                              onChange={(e) =>
-                                updateReminder(rule.id, (r) => ({
-                                  ...r,
-                                  hourlyEndHour: Math.max(
-                                    0,
-                                    Math.min(23, Number(e.target.value) || 0),
-                                  ),
-                                }))
-                              }
-                              className="mica-btn w-14 rounded-[7px] px-1.5 py-1 text-center font-mono-num text-[12px] outline-none"
-                            />
-                            <span className="text-[11.5px] text-slate-500">:00</span>
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <div className="relative flex flex-1 items-center">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={23}
+                                  value={rule.hourlyStartHour}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      hourlyStartHour: Math.max(
+                                        0,
+                                        Math.min(23, Number(e.target.value) || 0),
+                                      ),
+                                    }))
+                                  }
+                                  className="mica-btn w-full rounded-[8px] py-1.5 pl-2 pr-8 font-mono-num text-[12px] text-slate-900 outline-none"
+                                />
+                                <span className="pointer-events-none absolute right-1.5 text-[10.5px] text-slate-400">
+                                  :00
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-slate-400">至</span>
+                              <div className="relative flex flex-1 items-center">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={23}
+                                  value={rule.hourlyEndHour}
+                                  onChange={(e) =>
+                                    updateReminder(rule.id, (r) => ({
+                                      ...r,
+                                      hourlyEndHour: Math.max(
+                                        0,
+                                        Math.min(23, Number(e.target.value) || 0),
+                                      ),
+                                    }))
+                                  }
+                                  className="mica-btn w-full rounded-[8px] py-1.5 pl-2 pr-8 font-mono-num text-[12px] text-slate-900 outline-none"
+                                />
+                                <span className="pointer-events-none absolute right-1.5 text-[10.5px] text-slate-400">
+                                  :00
+                                </span>
+                              </div>
+                            </div>
                           </div>
                         )}
 
-                        <div className="flex items-center gap-2">
-                          <span className="w-16 shrink-0 text-[12px] text-slate-600">
-                            展示时长
-                          </span>
-                          <input
-                            type="number"
-                            min={3}
-                            max={60}
-                            value={rule.displaySeconds}
-                            onChange={(e) =>
-                              updateReminder(rule.id, (r) => ({
-                                ...r,
-                                displaySeconds: Math.max(
-                                  3,
-                                  Math.min(60, Number(e.target.value) || 10),
-                                ),
-                              }))
-                            }
-                            className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-                          />
-                          <span className="text-[11.5px] text-slate-500">秒（表情与胶囊）</span>
-                        </div>
-                      </div>
-
-                      {/* 2. 蜂鸣音效与播放次数 */}
-                      <div className="flex flex-wrap items-center gap-2.5 border-t border-black/[0.05] pt-2.5">
-                        <span className="w-16 shrink-0 text-[12px] text-slate-600">蜂鸣音效</span>
-                        <select
-                          value={normSound}
-                          onChange={(e) =>
-                            updateReminder(rule.id, (r) => ({
-                              ...r,
-                              soundId: e.target.value || null,
-                            }))
-                          }
-                          className="mica-btn min-w-[175px] rounded-[7px] px-2.5 py-1 text-[12px] outline-none"
+                        <div
+                          className={`flex flex-col gap-1.5 ${
+                            rule.kind === 'schedule_once' ? 'sm:col-span-2' : 'sm:col-span-3'
+                          }`}
                         >
-                          {renderSoundOptions()}
-                        </select>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              展示时长
+                            </label>
+                            {rule.kind !== 'schedule_once' && (
+                              <span className="text-[10px] text-slate-400">表情/胶囊</span>
+                            )}
+                          </div>
+                          <div className="relative flex items-center">
+                            <input
+                              type="number"
+                              min={3}
+                              max={60}
+                              value={rule.displaySeconds}
+                              onChange={(e) =>
+                                updateReminder(rule.id, (r) => ({
+                                  ...r,
+                                  displaySeconds: Math.max(
+                                    3,
+                                    Math.min(60, Number(e.target.value) || 10),
+                                  ),
+                                }))
+                              }
+                              className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-7 font-mono-num text-[12px] text-slate-900 outline-none"
+                            />
+                            <span className="pointer-events-none absolute right-2 text-[11px] text-slate-400">
+                              秒
+                            </span>
+                          </div>
+                        </div>
 
-                        {normSound && (
-                          <>
-                            <div className="flex items-center gap-1 text-[12px] text-slate-600">
-                              <span>播放</span>
+                        {/* 提醒内容（原临时胶囊） */}
+                        <div className="flex flex-col gap-1.5 sm:col-span-5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11.5px] font-medium text-slate-600">
+                              提醒内容
+                            </label>
+                            {rule.tagText ? (
+                              <span
+                                className="max-w-[140px] truncate rounded-full px-2 py-0.2 font-mono-num text-[10.5px] font-bold shadow-xs"
+                                style={{
+                                  backgroundColor: rule.tagBgColor ?? '#FF5B1C',
+                                  color: rule.tagFgColor ?? '#FFFFFF',
+                                }}
+                              >
+                                {rule.tagText}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-400">留空不显示胶囊</span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={rule.tagText ?? ''}
+                              placeholder="1-40 位 ASCII"
+                              onChange={(e) =>
+                                updateReminder(rule.id, (r) => ({
+                                  ...r,
+                                  tagText: sanitizeAsciiTag(e.target.value) || null,
+                                }))
+                              }
+                              className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-900 outline-none"
+                            />
+                            <label
+                              title="胶囊底色"
+                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-[11px] text-slate-600"
+                            >
+                              <span>底</span>
+                              <span
+                                className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                                style={{ backgroundColor: rule.tagBgColor ?? '#FF5B1C' }}
+                              />
                               <input
-                                type="number"
-                                min={1}
-                                max={5}
-                                value={rule.soundRepeat}
+                                type="color"
+                                value={rule.tagBgColor ?? '#FF5B1C'}
                                 onChange={(e) =>
                                   updateReminder(rule.id, (r) => ({
                                     ...r,
-                                    soundRepeat: Math.max(
-                                      1,
-                                      Math.min(5, Number(e.target.value) || 1),
-                                    ),
+                                    tagBgColor: e.target.value.toUpperCase(),
                                   }))
                                 }
-                                className="mica-btn w-12 rounded-[7px] px-1.5 py-0.5 text-center font-mono-num outline-none"
+                                className="sr-only"
                               />
-                              <span>次</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleTestSoundId(normSound, rule.soundRepeat)}
-                              className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-700"
+                            </label>
+                            <label
+                              title="胶囊字色"
+                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-[11px] text-slate-600"
                             >
-                              <Play className="h-3 w-3 fill-current" />
-                              试听音效
-                            </button>
-                          </>
-                        )}
+                              <span>字</span>
+                              <span
+                                className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                                style={{ backgroundColor: rule.tagFgColor ?? '#FFFFFF' }}
+                              />
+                              <input
+                                type="color"
+                                value={rule.tagFgColor ?? '#FFFFFF'}
+                                onChange={(e) =>
+                                  updateReminder(rule.id, (r) => ({
+                                    ...r,
+                                    tagFgColor: e.target.value.toUpperCase(),
+                                  }))
+                                }
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        </div>
                       </div>
 
-                      {/* 3. 触发时临时接管主页胶囊标签 */}
-                      <div className="flex flex-wrap items-center gap-2.5 border-t border-black/[0.05] pt-2.5">
-                        <span className="w-16 shrink-0 text-[12px] text-slate-600">临时胶囊</span>
-                        <input
-                          type="text"
-                          value={rule.tagText ?? ''}
-                          placeholder="留空不接管（1-40 位 ASCII，如 DRINK WATER）"
-                          onChange={(e) =>
-                            updateReminder(rule.id, (r) => ({
-                              ...r,
-                              tagText: sanitizeAsciiTag(e.target.value) || null,
-                            }))
-                          }
-                          className="mica-btn min-w-[200px] flex-1 rounded-[7px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
-                        />
-                        <label
-                          title="胶囊底色"
-                          className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600"
-                        >
-                          底
-                          <input
-                            type="color"
-                            value={rule.tagBgColor ?? '#FF5B1C'}
-                            onChange={(e) =>
-                              updateReminder(rule.id, (r) => ({
-                                ...r,
-                                tagBgColor: e.target.value.toUpperCase(),
-                              }))
-                            }
-                            className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                        </label>
-                        <label
-                          title="胶囊字色"
-                          className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600"
-                        >
-                          字
-                          <input
-                            type="color"
-                            value={rule.tagFgColor ?? '#FFFFFF'}
-                            onChange={(e) =>
-                              updateReminder(rule.id, (r) => ({
-                                ...r,
-                                tagFgColor: e.target.value.toUpperCase(),
-                              }))
-                            }
-                            className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                          />
-                        </label>
-                        {rule.tagText && (
-                          <span
-                            className="inline-flex items-center rounded-full px-2.5 py-0.5 font-mono-num text-[11.5px] font-bold shadow-xs"
-                            style={{
-                              backgroundColor: rule.tagBgColor ?? '#FF5B1C',
-                              color: rule.tagFgColor ?? '#FFFFFF',
-                            }}
-                          >
-                            {rule.tagText}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* 4. 触发时播放的表情/图片播放列表（可视化拖拽） */}
-                      <div className="border-t border-black/[0.05] pt-2.5">
+                      {/* 3. 触发时播放的表情/图片播放列表（可视化拖拽） */}
+                      <div className="border-t border-black/[0.06] pt-3">
                         <FacePlaylistEditor
                           compact
                           title="触发时播放的表情 / 图片列表"

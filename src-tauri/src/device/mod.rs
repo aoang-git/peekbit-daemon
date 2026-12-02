@@ -431,6 +431,24 @@ pub struct HardwareFaceCatalogItemView {
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct HardwareFontSlotView {
+    pub slot: u8,
+    pub available: bool,
+    pub incompatible: bool,
+    pub crc32c: u32,
+    pub sfnt_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareFontResources {
+    pub connected: bool,
+    pub synced_from_device: bool,
+    pub slots: Vec<HardwareFontSlotView>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct HardwareFaceResources {
     pub connected: bool,
     pub synced_from_device: bool,
@@ -451,6 +469,7 @@ struct DeviceInner {
     snapshot: Option<ConnectedDeviceSnapshot>,
     hw_cache: Option<HardwareSettingsCache>,
     face_resources: Option<HardwareFaceResources>,
+    font_resources: Option<HardwareFontResources>,
     seq: u16,
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
@@ -471,6 +490,7 @@ impl Default for DeviceInner {
             snapshot: None,
             hw_cache: None,
             face_resources: None,
+            font_resources: None,
             seq: 1,
             manual_disconnect_latched: false,
             last_ping: Instant::now(),
@@ -513,6 +533,7 @@ impl DeviceManager {
         guard.snapshot = None;
         guard.hw_cache = None;
         guard.face_resources = None;
+        guard.font_resources = None;
         guard.last_pushed_dynamic_ids.clear();
         guard.last_tag_color_entries = None;
         guard.online_takeover_active = false;
@@ -1139,6 +1160,41 @@ impl DeviceManager {
             })
     }
 
+    /// 获取已回读的硬件自定义字体槽位（SFNT v2，refresh=true 时强制重读）
+    pub fn get_hardware_font_resources(&self, refresh: bool) -> HardwareFontResources {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return HardwareFontResources::default();
+        }
+        let is_boot = guard
+            .snapshot
+            .as_ref()
+            .map(|s| s.mode == "boot")
+            .unwrap_or(true);
+        if is_boot {
+            return HardwareFontResources {
+                connected: true,
+                ..Default::default()
+            };
+        }
+        if refresh || guard.font_resources.is_none() {
+            let mut seq = guard.seq;
+            let resources = {
+                let port = guard.port.as_mut().unwrap();
+                read_hardware_font_resources(port.as_mut(), &mut seq)
+            };
+            guard.seq = seq;
+            guard.font_resources = Some(resources);
+        }
+        guard
+            .font_resources
+            .clone()
+            .unwrap_or_else(|| HardwareFontResources {
+                connected: true,
+                ..Default::default()
+            })
+    }
+
     /// 在实机上临时预览指定 wire_id（8 秒租约，不写入 Flash）
     pub fn preview_hardware_face(&self, wire_id: u32, lease_ms: u16) -> Result<(), DeviceError> {
         self.preview_hardware_face_playlist(&[wire_id], lease_ms)
@@ -1373,6 +1429,7 @@ impl DeviceManager {
                         guard.snapshot = None;
                         guard.hw_cache = None;
                         guard.face_resources = None;
+                        guard.font_resources = None;
                         // 注意：非手动断开不置 manual_disconnect_latched！
                         return true;
                     }
@@ -1570,6 +1627,108 @@ fn save_cached_sgpk(crc: u32, body: &[u8]) {
         }
         let _ = std::fs::write(&path, body);
     }
+}
+
+fn read_hardware_font_resources(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+) -> HardwareFontResources {
+    const RESOURCE_KIND_SFNT: u8 = 2;
+    const SFNT_TOTAL_BYTES: usize = 5740;
+
+    let mut out = HardwareFontResources {
+        connected: true,
+        synced_from_device: false,
+        slots: vec![
+            HardwareFontSlotView {
+                slot: 0,
+                ..Default::default()
+            },
+            HardwareFontSlotView {
+                slot: 1,
+                ..Default::default()
+            },
+        ],
+    };
+
+    // 1. 查询 0x70 RESOURCE_INFO (kind=2 SFNT v2)
+    let info_resp = match exchange_on_port(
+        port,
+        seq,
+        cmd::RESOURCE_INFO,
+        &[RESOURCE_KIND_SFNT],
+        1500,
+    ) {
+        Ok(resp) if resp.status == 0 && resp.data.len() >= 28 => resp.data,
+        _ => return out,
+    };
+
+    let font_bytes = u16::from_le_bytes([info_resp[2], info_resp[3]]) as usize;
+    let chunk_max = (u16::from_le_bytes([info_resp[4], info_resp[5]]) as usize)
+        .clamp(1, RESOURCE_MAX_CHUNK_BYTES);
+    let target_len = if font_bytes == SFNT_TOTAL_BYTES {
+        SFNT_TOTAL_BYTES
+    } else {
+        SFNT_TOTAL_BYTES
+    };
+
+    for slot_idx in 0u8..2u8 {
+        let base = 8 + (slot_idx as usize) * 10;
+        let available = info_resp[base] != 0;
+        let incompatible = info_resp[base + 1] != 0;
+        let crc32c = u32::from_le_bytes([
+            info_resp[base + 6],
+            info_resp[base + 7],
+            info_resp[base + 8],
+            info_resp[base + 9],
+        ]);
+
+        let mut sfnt_bytes: Option<Vec<u8>> = None;
+        if available && !incompatible {
+            let mut buf = Vec::with_capacity(target_len);
+            let mut offset = 0usize;
+            let mut ok = true;
+            while offset < target_len {
+                let count = (target_len - offset).min(chunk_max) as u8;
+                let off_le = (offset as u16).to_le_bytes();
+                let req = [RESOURCE_KIND_SFNT, slot_idx, off_le[0], off_le[1], count];
+                match exchange_on_port(port, seq, cmd::RESOURCE_READ, &req, 2000) {
+                    Ok(resp) if resp.status == 0 && resp.data.len() >= 5 => {
+                        let resp_off = u16::from_le_bytes([resp.data[2], resp.data[3]]) as usize;
+                        let resp_cnt = resp.data[4] as usize;
+                        if resp_off == offset
+                            && resp_cnt > 0
+                            && resp.data.len() >= 5 + resp_cnt
+                        {
+                            buf.extend_from_slice(&resp.data[5..5 + resp_cnt]);
+                            offset += resp_cnt;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && buf.len() == target_len {
+                sfnt_bytes = Some(buf);
+            }
+        }
+
+        out.slots[slot_idx as usize] = HardwareFontSlotView {
+            slot: slot_idx,
+            available,
+            incompatible,
+            crc32c,
+            sfnt_bytes,
+        };
+    }
+
+    out.synced_from_device = true;
+    out
 }
 
 fn read_hardware_face_resources(

@@ -8,6 +8,7 @@ import type {
   DaemonRuntimeSummary,
   HardwareDisplaySettings,
   HardwareFaceResources,
+  HardwareFontResources,
   OfflineTagsSettings,
   ReminderRuleConfig,
   ReminderRuntimeStatus,
@@ -241,6 +242,22 @@ export async function getHardwareFaceResources(
 ): Promise<HardwareFaceResources> {
   if (!isTauri()) return { ...defaultHwFaceResources };
   return invoke<HardwareFaceResources>('get_hardware_face_resources', { refresh });
+}
+
+const defaultHwFontResources: HardwareFontResources = {
+  connected: false,
+  syncedFromDevice: false,
+  slots: [
+    { slot: 0, available: false, incompatible: false, crc32c: 0, sfntBytes: null },
+    { slot: 1, available: false, incompatible: false, crc32c: 0, sfntBytes: null },
+  ],
+};
+
+export async function getHardwareFontResources(
+  refresh = false,
+): Promise<HardwareFontResources> {
+  if (!isTauri()) return { ...defaultHwFontResources };
+  return invoke<HardwareFontResources>('get_hardware_font_resources', { refresh });
 }
 
 export async function previewHardwareFace(wireId: number, leaseMs = 8000): Promise<void> {

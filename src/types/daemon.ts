@@ -244,6 +244,20 @@ export interface HardwareDisplaySettings {
   startupBeep: boolean;
 }
 
+export interface HardwareFontSlotView {
+  slot: number;
+  available: boolean;
+  incompatible: boolean;
+  crc32c: number;
+  sfntBytes: number[] | null;
+}
+
+export interface HardwareFontResources {
+  connected: boolean;
+  syncedFromDevice: boolean;
+  slots: HardwareFontSlotView[];
+}
+
 export interface HardwareMediaSlotView {
   slotIndex: number;
   wireId: number;
