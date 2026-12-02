@@ -55,7 +55,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'device', label: '设备', icon: Monitor },
   { id: 'agent', label: 'Agent', icon: Bot },
   { id: 'monitor', label: '标签', icon: Tag },
-  { id: 'display', label: '显示', icon: SlidersHorizontal },
+  { id: 'display', label: '硬件设置', icon: SlidersHorizontal },
   { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'maintenance', label: '维护', icon: Settings },
 ];
@@ -290,7 +290,7 @@ export default function App() {
           ? { title: '性能监控', desc: '配置外部 PC 硬件监控数据源（仅性能监视器固件启用）。' }
           : { title: '标签', desc: '管理连接后在线接管的底部轮播标签、排序与配色（最多 5 个）。' };
       case 'display':
-        return { title: '显示', desc: '调整屏幕亮度、夜间控制（分时调暗与静音）、时钟皮肤与方向。' };
+        return { title: '硬件设置', desc: '调整屏幕亮度、夜间控制（分时调暗与静音）、时钟字体与显示方向。' };
       case 'alerts':
         return { title: '提醒', desc: '配置多功能闹钟、蜂鸣器状态跳变联动音效与自定义调音台。' };
       case 'maintenance':
@@ -848,24 +848,38 @@ export default function App() {
 
           {activeTab === 'display' && (
             <div className="flex flex-col gap-3.5">
-              {/* 顶部同步状态与写入操作条 */}
-              <section className="mica-card flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-4 py-3">
+              {/* 顶部同步状态与写入操作条（有未写入修改时高亮提醒） */}
+              <section
+                className={`flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-4 py-3 transition ${
+                  hwDirty && summary.deviceConnected
+                    ? 'border border-amber-400/80 bg-amber-50/90 shadow-xs'
+                    : 'mica-card'
+                }`}
+              >
                 <div className="flex items-center gap-2 text-[12.5px]">
                   <span
-                    className={`h-2 w-2 rounded-full ${
-                      summary.deviceConnected && hwDisplay.syncedFromDevice
-                        ? 'bg-[#2fbf71]'
-                        : 'bg-[#f5a524]'
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                      !summary.deviceConnected
+                        ? 'bg-[#f5a524]'
+                        : hwDirty
+                          ? 'bg-[#ff5b1c] animate-pulse'
+                          : hwDisplay.syncedFromDevice
+                            ? 'bg-[#2fbf71]'
+                            : 'bg-[#f5a524]'
                     }`}
                   />
-                  <span className="font-medium text-slate-800">
+                  <span
+                    className={`font-medium ${
+                      hwDirty && summary.deviceConnected ? 'text-amber-950' : 'text-slate-800'
+                    }`}
+                  >
                     {!summary.deviceConnected
                       ? '未连接设备（连接后自动回读硬件配置）'
-                      : hwDisplay.syncedFromDevice
-                        ? hwDirty
-                          ? '已回读设备配置 · 有未写入修改'
-                          : '已与设备硬件配置同步'
-                        : '已连接设备（点击回读获取当前硬件配置）'}
+                      : hwDirty
+                        ? '配置已修改，请点击右侧「写入设备 Flash」保存生效'
+                        : hwDisplay.syncedFromDevice
+                          ? '已与设备硬件配置同步'
+                          : '已连接设备（点击同步设置获取当前硬件配置）'}
                   </span>
                 </div>
 
@@ -877,13 +891,17 @@ export default function App() {
                     className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-3 py-1.5 text-[12px] font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
-                    重新回读
+                    同步设置
                   </button>
                   <button
                     type="button"
                     disabled={!summary.deviceConnected || busyAction !== null}
                     onClick={() => void handleApplyHwDisplay()}
-                    className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
+                    className={`relative cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45 ${
+                      hwDirty && summary.deviceConnected
+                        ? 'ring-2 ring-[#ff5b1c]/40 ring-offset-1'
+                        : ''
+                    }`}
                   >
                     {busyAction === 'hw-save' ? '写入中...' : '写入设备 Flash'}
                   </button>
@@ -981,15 +999,36 @@ export default function App() {
                     />
                   </div>
 
-                  {/* 2. 夜间亮度（分时调暗，写入设备 Flash） */}
-                  <div className="flex flex-col gap-2.5 border-t border-black/[0.05] pt-2.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[12.5px] font-medium text-slate-800">夜间亮度</span>
-                        <span className="rounded-full bg-black/[0.05] px-2 py-0.2 text-[10px] text-slate-500">
-                          分时调暗 · 需写入 Flash
-                        </span>
-                      </div>
+                  {/* 2. 夜间亮度（滑块与开关同行水平对齐，写入设备 Flash） */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.05] pt-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12.5px] font-medium text-slate-800">夜间亮度</span>
+                      <span className="rounded-full bg-black/[0.05] px-2 py-0.2 text-[10px] text-slate-500">
+                        分时调暗 · 需写入 Flash
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {hwDisplay.nightDimEnabled && (
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={hwDisplay.nightBrightness}
+                            onChange={(e) => {
+                              const val = Number(e.target.value);
+                              updateHwDraft((d) => ({ ...d, nightBrightness: val }));
+                              if (summary.deviceConnected) {
+                                void previewHardwareBrightness(val, true).catch(() => {});
+                              }
+                            }}
+                            className="w-36 accent-[#ff5b1c] sm:w-44"
+                          />
+                          <span className="w-9 text-right font-mono-num text-[12px] font-medium text-slate-700">
+                            {hwDisplay.nightBrightness}%
+                          </span>
+                        </div>
+                      )}
                       <ToggleSwitch
                         checked={hwDisplay.nightDimEnabled}
                         onChange={(val) =>
@@ -1005,31 +1044,6 @@ export default function App() {
                         ariaLabel="夜间分时调暗"
                       />
                     </div>
-
-                    {hwDisplay.nightDimEnabled && (
-                      <div className="flex items-center justify-between gap-4">
-                        <span className="text-[12px] text-slate-500">调暗目标亮度</span>
-                        <div className="flex items-center gap-3">
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={hwDisplay.nightBrightness}
-                            onChange={(e) => {
-                              const val = Number(e.target.value);
-                              updateHwDraft((d) => ({ ...d, nightBrightness: val }));
-                              if (summary.deviceConnected) {
-                                void previewHardwareBrightness(val, true).catch(() => {});
-                              }
-                            }}
-                            className="w-48 accent-[#ff5b1c]"
-                          />
-                          <span className="w-10 text-right font-mono-num text-[12px] font-medium text-slate-700">
-                            {hwDisplay.nightBrightness}%
-                          </span>
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   {/* 3. 统一夜间时间设定（写入 Flash，且夜间静音开启时同步更新上位机静音时段） */}
@@ -1198,7 +1212,12 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center justify-between border-t border-black/[0.05] pt-3">
-                  <span className="font-medium text-slate-800">屏幕安装方向</span>
+                  <div>
+                    <span className="font-medium text-slate-800">显示方向</span>
+                    <span className="ml-2 text-[11px] text-slate-400">
+                      本项写入后需要重启才会生效
+                    </span>
+                  </div>
                   <div className="flex gap-1 rounded-[8px] bg-black/5 p-1">
                     {([0, 1] as const).map((ori) => (
                       <button

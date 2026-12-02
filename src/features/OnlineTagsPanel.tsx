@@ -455,8 +455,12 @@ export function OnlineTagsPanel({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
                       <span>底</span>
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                        style={{ backgroundColor: local.bgColor }}
+                      />
                       <input
                         type="color"
                         value={local.bgColor}
@@ -472,11 +476,15 @@ export function OnlineTagsPanel({
                           }));
                           setOfflineDirty(true);
                         }}
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                        className="sr-only"
                       />
                     </label>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
                       <span>字</span>
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                        style={{ backgroundColor: local.fgColor }}
+                      />
                       <input
                         type="color"
                         value={local.fgColor}
@@ -492,7 +500,7 @@ export function OnlineTagsPanel({
                           }));
                           setOfflineDirty(true);
                         }}
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                        className="sr-only"
                       />
                     </label>
                     {local.customColor && (
@@ -601,8 +609,12 @@ export function OnlineTagsPanel({
                     placeholder="输入 1–40 位 ASCII 字符"
                     className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                   />
-                  <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
                     <span>底</span>
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                      style={{ backgroundColor: slot.bgColor }}
+                    />
                     <input
                       type="color"
                       value={slot.bgColor}
@@ -616,11 +628,15 @@ export function OnlineTagsPanel({
                         }));
                         setOfflineDirty(true);
                       }}
-                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      className="sr-only"
                     />
                   </label>
-                  <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
                     <span>字</span>
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
+                      style={{ backgroundColor: slot.fgColor }}
+                    />
                     <input
                       type="color"
                       value={slot.fgColor}
@@ -634,7 +650,7 @@ export function OnlineTagsPanel({
                         }));
                         setOfflineDirty(true);
                       }}
-                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      className="sr-only"
                     />
                   </label>
                 </div>

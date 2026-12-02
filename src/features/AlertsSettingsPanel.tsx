@@ -449,7 +449,7 @@ export function AlertsSettingsPanel({
                 提醒与蜂鸣器总开关
               </div>
               <p className="text-[11.5px] text-slate-500">
-                统一控制下方多功能闹钟提醒与 Agent 页面各状态单独配置的提示音（夜间静音已移至「显示 → 夜间控制」）
+                统一控制下方多功能闹钟提醒与 Agent 页面各状态单独配置的提示音（夜间静音已移至「硬件设置 → 夜间控制」）
               </p>
             </div>
           </div>
