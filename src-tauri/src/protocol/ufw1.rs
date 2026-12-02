@@ -22,6 +22,8 @@ pub mod cmd {
     pub const SET_TAG: u8 = 0x33;
     pub const GET_DEVICE_SETTINGS: u8 = 0x37;
     pub const SET_DEVICE_SETTINGS: u8 = 0x38;
+    pub const GET_FACE_CATALOG: u8 = 0x41;
+    pub const FACE_PLAY: u8 = 0x43;
     pub const GET_TAG_COLOR_PROFILE: u8 = 0x52;
     pub const SET_TAG_COLOR_PROFILE: u8 = 0x53;
     pub const GET_BRIGHTNESS: u8 = 0x54;
@@ -34,6 +36,34 @@ pub mod cmd {
     pub const SET_PERSIST_TAGS: u8 = 0x5D;
     pub const STATUS_SET: u8 = 0x60;
     pub const STATUS_CLEAR: u8 = 0x61;
+    pub const RESOURCE_INFO: u8 = 0x70;
+    pub const RESOURCE_READ: u8 = 0x75;
+}
+
+pub const FACE_WIRE_AUTO: u32 = 0x0000_0000;
+pub const FACE_WIRE_RANDOM: u32 = 0xFFFF_FFFF;
+pub const FACE_WIRE_CUSTOM_BASE: u32 = 0x0300_0001;
+pub const RESOURCE_KIND_SGPK: u8 = 1;
+pub const RESOURCE_MAX_CHUNK_BYTES: usize = 248;
+
+/// 将配置中保存的 faceId 归一化为固件 0x60 wire_id：
+/// - 兼容旧配置中的短槽位号 1..=32 -> 0x0300_0001..=0x0300_0020
+/// - 支持 AUTO(0)、RANDOM(0xFFFFFFFF)、内置表情(0x01xxxxxx)、内置图标(0x02xxxxxx)、自定义槽(0x03000001..=0x03000020)
+pub fn normalize_face_wire_id(raw: u32) -> Option<u32> {
+    if raw == FACE_WIRE_AUTO || raw == FACE_WIRE_RANDOM {
+        return Some(raw);
+    }
+    if (1..=32).contains(&raw) {
+        return Some(0x0300_0000 + raw);
+    }
+    if (FACE_WIRE_CUSTOM_BASE..FACE_WIRE_CUSTOM_BASE + 32).contains(&raw) {
+        return Some(raw);
+    }
+    let kind = (raw >> 24) & 0xFF;
+    if kind == 0x01 || kind == 0x02 {
+        return Some(raw);
+    }
+    None
 }
 
 #[derive(Debug, Error)]
@@ -709,6 +739,178 @@ pub fn build_status_clear_payload(
     buf[4..8].copy_from_slice(&status_instance_id.to_le_bytes());
     buf[8] = reason;
     buf
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceCatalogItem {
+    pub wire_id: u32,
+    pub slot_handle: u8,
+    pub caps: u8,
+    pub key: String,
+    /// "auto" | "builtin-face" | "builtin-icon" | "custom"
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaceCatalogPage {
+    pub next_cursor: u8,
+    pub entries: Vec<FaceCatalogItem>,
+}
+
+/// 0x41 GET_FACE_CATALOG 请求（1 B）：cursor(u8)
+pub fn build_get_face_catalog_payload(cursor: u8) -> [u8; 1] {
+    [cursor]
+}
+
+/// 0x41 GET_FACE_CATALOG 响应：[next_cursor:u8, count:u8, (wire_id:u32, handle:u8, caps:u8, key_len:u8, key[])*]
+pub fn parse_get_face_catalog_response(data: &[u8]) -> Result<FaceCatalogPage, ProtocolError> {
+    if data.len() < 2 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_FACE_CATALOG 响应长度不足: {} B (期望 >= 2 B)",
+            data.len()
+        )));
+    }
+    let next_cursor = data[0];
+    let count = data[1] as usize;
+    let mut entries = Vec::with_capacity(count);
+    let mut off = 2usize;
+    for i in 0..count {
+        if off + 7 > data.len() {
+            return Err(ProtocolError::InvalidResponse(format!(
+                "GET_FACE_CATALOG 第 {i} 项头部截断"
+            )));
+        }
+        let wire_id = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+        let slot_handle = data[off + 4];
+        let caps = data[off + 5];
+        let key_len = data[off + 6] as usize;
+        off += 7;
+        if off + key_len > data.len() {
+            return Err(ProtocolError::InvalidResponse(format!(
+                "GET_FACE_CATALOG 第 {i} 项 key 截断"
+            )));
+        }
+        let key = String::from_utf8_lossy(&data[off..off + key_len]).to_string();
+        off += key_len;
+
+        let kind_byte = (wire_id >> 24) & 0xFF;
+        let kind = if wire_id == FACE_WIRE_AUTO {
+            "auto"
+        } else if (FACE_WIRE_CUSTOM_BASE..FACE_WIRE_CUSTOM_BASE + 32).contains(&wire_id) {
+            "custom"
+        } else if kind_byte == 0x02 {
+            "builtin-icon"
+        } else {
+            "builtin-face"
+        }
+        .to_string();
+
+        entries.push(FaceCatalogItem {
+            wire_id,
+            slot_handle,
+            caps,
+            key,
+            kind,
+        });
+    }
+    Ok(FaceCatalogPage {
+        next_cursor,
+        entries,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaResourceInfo {
+    pub schema: u8,
+    pub available: bool,
+    pub uploading: bool,
+    pub width: u8,
+    pub height: u8,
+    pub max_slots: u8,
+    pub slot_count: u8,
+    pub chunk_max: u8,
+    pub total_frames: u16,
+    pub slot_mask: u32,
+    pub body_length: u32,
+    pub crc32c: u32,
+    pub generation: u32,
+    pub body_max: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaReadChunk {
+    pub schema: u8,
+    pub offset: u32,
+    pub count: u8,
+    pub data: Vec<u8>,
+}
+
+/// 0x70 RESOURCE_INFO (kind=1 SGPK) 请求：1 B
+pub fn build_media_info_payload() -> [u8; 1] {
+    [RESOURCE_KIND_SGPK]
+}
+
+/// 0x70 RESOURCE_INFO (kind=1 SGPK) 响应：32 B
+pub fn parse_media_info_response(data: &[u8]) -> Result<MediaResourceInfo, ProtocolError> {
+    if data.len() < 32 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "SGPK RESOURCE_INFO 响应长度不足: {} B (期望 32 B)",
+            data.len()
+        )));
+    }
+    let rd_u32 = |off: usize| -> u32 {
+        u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+    };
+    Ok(MediaResourceInfo {
+        schema: data[0],
+        available: data[1] != 0,
+        uploading: data[2] != 0,
+        width: data[3],
+        height: data[4],
+        max_slots: data[5],
+        slot_count: data[6],
+        chunk_max: data[7],
+        total_frames: u16::from_le_bytes([data[8], data[9]]),
+        slot_mask: rd_u32(12),
+        body_length: rd_u32(16),
+        crc32c: rd_u32(20),
+        generation: rd_u32(24),
+        body_max: rd_u32(28),
+    })
+}
+
+/// 0x75 RESOURCE_READ (kind=1 SGPK) 请求：6 B = [kind=1, offset:u32, count:u8]
+pub fn build_media_read_payload(offset: u32, count: u8) -> [u8; 6] {
+    let mut buf = [0u8; 6];
+    buf[0] = RESOURCE_KIND_SGPK;
+    buf[1..5].copy_from_slice(&offset.to_le_bytes());
+    buf[5] = count.clamp(1, RESOURCE_MAX_CHUNK_BYTES as u8);
+    buf
+}
+
+/// 0x75 RESOURCE_READ (kind=1 SGPK) 响应：[schema:u8, offset:u32, count:u8, data[count]]
+pub fn parse_media_read_response(data: &[u8]) -> Result<MediaReadChunk, ProtocolError> {
+    if data.len() < 6 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "SGPK RESOURCE_READ 响应过短: {} B",
+            data.len()
+        )));
+    }
+    let schema = data[0];
+    let offset = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+    let count = data[5] as usize;
+    if data.len() < 6 + count {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "SGPK RESOURCE_READ 数据截断: 声明 {count} B，实际 {} B",
+            data.len() - 6
+        )));
+    }
+    Ok(MediaReadChunk {
+        schema,
+        offset,
+        count: count as u8,
+        data: data[6..6 + count].to_vec(),
+    })
 }
 
 #[cfg(test)]

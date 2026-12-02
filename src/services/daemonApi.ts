@@ -6,6 +6,7 @@ import type {
   DaemonConfig,
   DaemonRuntimeSummary,
   HardwareDisplaySettings,
+  HardwareFaceResources,
   OfflineTagsSettings,
   SerialPortInfo,
   TagPreviewResult,
@@ -196,6 +197,33 @@ export async function getHardwareDisplaySettings(
 ): Promise<HardwareDisplaySettings> {
   if (!isTauri()) return { ...defaultHwDisplay };
   return invoke<HardwareDisplaySettings>('get_hardware_display_settings', { refresh });
+}
+
+const defaultHwFaceResources: HardwareFaceResources = {
+  connected: false,
+  syncedFromDevice: false,
+  mediaAvailable: false,
+  mediaCrc32c: null,
+  mediaSlotCount: 0,
+  mediaMaxSlots: 32,
+  mediaTotalFrames: 0,
+  mediaBodyLength: 0,
+  mediaBodyMax: 98048,
+  mediaSlots: [],
+  builtinFaces: [],
+  lastError: null,
+};
+
+export async function getHardwareFaceResources(
+  refresh = false,
+): Promise<HardwareFaceResources> {
+  if (!isTauri()) return { ...defaultHwFaceResources };
+  return invoke<HardwareFaceResources>('get_hardware_face_resources', { refresh });
+}
+
+export async function previewHardwareFace(wireId: number, leaseMs = 8000): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('preview_hardware_face', { wireId, leaseMs });
 }
 
 export async function previewHardwareBrightness(

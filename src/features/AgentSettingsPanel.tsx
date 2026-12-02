@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,21 +7,40 @@ import {
   Copy,
   Download,
   FolderOpen,
+  Image as ImageIcon,
+  ListVideo,
+  Play,
   Plus,
   Power,
   RefreshCw,
   RotateCcw,
   ScrollText,
+  Shapes,
+  Shuffle,
+  Smile,
+  Sparkles,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
+  AGENT_PLAYLIST_MAX,
+  DEFAULT_BUILTIN_FACES,
+  FACE_WIRE_AUTO,
+  FACE_WIRE_RANDOM,
+  customSlotIndexFromWireId,
+  formatBuiltinFaceLabel,
+  normalizeFaceWireId,
+  renderSgpkSlotThumbnail,
+} from '../lib/sgpkPreview';
+import {
   clearAgentStatusLogs,
   exportAgentStatusLogs,
   getAgentIngressStatus,
+  getHardwareFaceResources,
   openAgentRuntimeDir,
+  previewHardwareFace,
   reconnectAgentRuntime,
   restartAgentRuntime,
   stopAgentRuntime,
@@ -35,6 +55,9 @@ import type {
   AgentVisualStateKey,
   DaemonConfig,
   DaemonRuntimeSummary,
+  HardwareFaceCatalogItemView,
+  HardwareFaceResources,
+  HardwareMediaSlotView,
 } from '../types/daemon';
 
 /** 与附件一致的纵向三滑块配置图标 */
@@ -164,7 +187,14 @@ export function AgentSettingsPanel({
   const [addingCustom, setAddingCustom] = useState(false);
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentLabel, setNewAgentLabel] = useState('');
-  const [slotDraft, setSlotDraft] = useState<number>(1);
+
+  // 硬件已保存的图片/GIF 槽位与内置表情目录回读状态
+  const [hwFaces, setHwFaces] = useState<HardwareFaceResources | null>(null);
+  const [hwFacesLoading, setHwFacesLoading] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [plDragFrom, setPlDragFrom] = useState<number | null>(null);
+  const [plDragOver, setPlDragOver] = useState<number | null>(null);
+  const [previewPlayingId, setPreviewPlayingId] = useState<number | null>(null);
 
   // Agent_Status_Runtime 实时连接与配置入口状态
   const [ingress, setIngress] = useState<AgentIngressSnapshot | null>(null);
@@ -411,6 +441,131 @@ export function AgentSettingsPanel({
         },
       };
     });
+  };
+
+  // 设备连接后自动回读硬件已保存的图片/GIF 槽位与内置表情目录
+  useEffect(() => {
+    if (!summary.deviceConnected || summary.deviceMode === 'boot') {
+      setHwFaces(null);
+      return;
+    }
+    let cancelled = false;
+    setHwFacesLoading(true);
+    void getHardwareFaceResources(false)
+      .then((res) => {
+        if (!cancelled) setHwFaces(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHwFacesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [summary.deviceConnected, summary.deviceMode, summary.uid]);
+
+  const handleRefreshHwFaces = async () => {
+    if (!summary.deviceConnected) return;
+    setHwFacesLoading(true);
+    try {
+      const res = await getHardwareFaceResources(true);
+      setHwFaces(res);
+    } catch {
+      // ignore
+    } finally {
+      setHwFacesLoading(false);
+    }
+  };
+
+  const handlePreviewFace = async (wireId: number) => {
+    if (!summary.deviceConnected) return;
+    setPreviewPlayingId(wireId >>> 0);
+    try {
+      await previewHardwareFace(wireId >>> 0, 8000);
+    } catch {
+      // ignore
+    } finally {
+      window.setTimeout(() => {
+        setPreviewPlayingId((cur) => (cur === (wireId >>> 0) ? null : cur));
+      }, 1000);
+    }
+  };
+
+  const mediaSlotList = hwFaces?.mediaSlots ?? [];
+  const mediaSlotMap = useMemo(() => {
+    const map = new Map<number, { slot: HardwareMediaSlotView; thumbUrl: string | null }>();
+    for (const slot of mediaSlotList) {
+      map.set(slot.slotIndex, {
+        slot,
+        thumbUrl: renderSgpkSlotThumbnail(slot, hwFaces?.mediaCrc32c ?? null),
+      });
+    }
+    return map;
+  }, [mediaSlotList, hwFaces?.mediaCrc32c]);
+
+  const builtinFaces: readonly HardwareFaceCatalogItemView[] = useMemo(() => {
+    if (hwFaces && hwFaces.builtinFaces.length > 0) {
+      return hwFaces.builtinFaces;
+    }
+    return DEFAULT_BUILTIN_FACES;
+  }, [hwFaces]);
+
+  const builtinFaceMap = useMemo(() => {
+    const map = new Map<number, HardwareFaceCatalogItemView>();
+    for (const item of builtinFaces) {
+      map.set(item.wireId >>> 0, item);
+    }
+    return map;
+  }, [builtinFaces]);
+
+  const formatWireIdShort = (rawId: number): string => {
+    const u = normalizeFaceWireId(rawId);
+    if (u === FACE_WIRE_AUTO) return 'AUTO';
+    if (u === FACE_WIRE_RANDOM) return '随机';
+    const slotIdx = customSlotIndexFromWireId(u);
+    if (slotIdx !== null) return `#${String(slotIdx + 1).padStart(2, '0')}`;
+    const builtin = builtinFaceMap.get(u);
+    if (builtin) return formatBuiltinFaceLabel(builtin.key);
+    return `0x${u.toString(16).toUpperCase()}`;
+  };
+
+  const appendPlaylistItem = (wireId: number) => {
+    if (!effectiveSelectedId) return;
+    const normalized = normalizeFaceWireId(wireId);
+    updateStateRule(effectiveSelectedId, activeStateKey, (r) => {
+      const prev = (r.faceIds ?? []).map(normalizeFaceWireId);
+      if (prev.length >= AGENT_PLAYLIST_MAX) return r;
+      return { ...r, faceIds: [...prev, normalized] };
+    });
+  };
+
+  const removePlaylistItem = (index: number) => {
+    if (!effectiveSelectedId) return;
+    updateStateRule(effectiveSelectedId, activeStateKey, (r) => {
+      const prev = (r.faceIds ?? []).map(normalizeFaceWireId);
+      return { ...r, faceIds: prev.filter((_, i) => i !== index) };
+    });
+  };
+
+  const reorderPlaylistItem = (fromIdx: number, toIdx: number) => {
+    if (!effectiveSelectedId || fromIdx === toIdx) return;
+    updateStateRule(effectiveSelectedId, activeStateKey, (r) => {
+      const next = (r.faceIds ?? []).map(normalizeFaceWireId);
+      if (fromIdx < 0 || fromIdx >= next.length || toIdx < 0 || toIdx >= next.length) {
+        return r;
+      }
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return { ...r, faceIds: next };
+    });
+  };
+
+  const clearPlaylist = () => {
+    if (!effectiveSelectedId) return;
+    updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+      ...r,
+      faceIds: [],
+    }));
   };
 
   const handleAddCustomAgent = () => {
@@ -1261,11 +1416,31 @@ export function AgentSettingsPanel({
                 </div>
               </div>
 
-              <div className="flex flex-col items-end gap-0.5 text-right">
-                <span className="text-[10.5px] text-slate-400">点击左侧元素调色</span>
-                <span className="font-mono-num text-[11px] text-slate-500">
-                  表情：{faceIds.length > 0 ? faceIds.map((n) => `#${n}`).join(' → ') : '默认'}
-                </span>
+              <div className="flex items-center gap-3">
+                {(() => {
+                  const firstRaw = faceIds[0];
+                  const firstSlotIdx =
+                    firstRaw !== undefined ? customSlotIndexFromWireId(firstRaw) : null;
+                  const firstThumb =
+                    firstSlotIdx !== null ? mediaSlotMap.get(firstSlotIdx)?.thumbUrl : null;
+                  return firstThumb ? (
+                    <img
+                      src={firstThumb}
+                      alt="首帧预览"
+                      className="h-9 w-12 rounded-[6px] border border-white/15 bg-black object-contain"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  ) : null;
+                })()}
+                <div className="flex flex-col items-end gap-0.5 text-right">
+                  <span className="text-[10.5px] text-slate-400">点击左侧元素调色</span>
+                  <span className="max-w-[200px] truncate font-mono-num text-[11px] text-slate-400">
+                    播放：
+                    {faceIds.length > 0
+                      ? faceIds.map(formatWireIdShort).join(' → ')
+                      : '跟随默认'}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1581,68 +1756,237 @@ export function AgentSettingsPanel({
 
             <div className="flex flex-col gap-3">
 
-              {/* 表情/图片播放列表 */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-1 text-[12px] font-medium text-slate-700">
-                    表情/图片播放列表
-                  </span>
-                  {faceIds.length === 0 ? (
-                    <span className="text-[11.5px] text-slate-400">
-                      未指定（跟随默认动画）
+              {/* 表情/图片可视化拖拽播放列表（仅上位机保存，按状态实时推送） */}
+              <div className="flex flex-col gap-2.5 border-t border-black/[0.05] pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ListVideo className="h-3.5 w-3.5 text-[#ff5b1c]" />
+                    <span className="text-[12px] font-semibold text-slate-800">
+                      表情 / 图片播放列表
                     </span>
-                  ) : (
-                    faceIds.map((slot, idx) => (
-                      <span
-                        key={`${slot}-${idx}`}
-                        className="mica-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-num text-[11.5px] text-slate-800"
+                    <span className="rounded-full bg-black/[0.06] px-2 py-0.5 font-mono-num text-[10.5px] text-slate-600">
+                      {faceIds.length}/{AGENT_PLAYLIST_MAX}
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      上位机保存 · 不写设备 Flash
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {summary.deviceConnected ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono-num text-[10.5px] text-emerald-700">
+                        <ImageIcon className="h-3 w-3" />
+                        {hwFacesLoading
+                          ? '正在回读硬件资源…'
+                          : hwFaces?.mediaAvailable
+                            ? `设备 ${mediaSlotList.length}/${hwFaces.mediaMaxSlots} 槽 · ${hwFaces.mediaTotalFrames} 帧`
+                            : '设备暂无自定义图'}
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[10.5px] text-slate-500">
+                        未连接设备（仅显示内置表情）
+                      </span>
+                    )}
+
+                    {summary.deviceConnected && (
+                      <button
+                        type="button"
+                        disabled={hwFacesLoading}
+                        onClick={() => void handleRefreshHwFaces()}
+                        title="重新回读设备中保存的图片/GIF 与内置表情目录"
+                        className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] font-medium text-slate-700 disabled:opacity-50"
                       >
-                        槽位 {slot}
+                        <RefreshCw
+                          className={`h-3 w-3 ${hwFacesLoading ? 'animate-spin' : ''}`}
+                        />
+                        刷新资源
+                      </button>
+                    )}
+
+                    {faceIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearPlaylist}
+                        title="清空播放列表，恢复跟随默认动画"
+                        className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 拖拽式播放列表磁贴网格 */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {faceIds.map((rawId, idx) => {
+                    const u = normalizeFaceWireId(rawId);
+                    const isAuto = u === FACE_WIRE_AUTO;
+                    const isRandom = u === FACE_WIRE_RANDOM;
+                    const customSlotIdx = customSlotIndexFromWireId(u);
+                    const slotEntry =
+                      customSlotIdx !== null ? mediaSlotMap.get(customSlotIdx) : undefined;
+                    const builtinItem = builtinFaceMap.get(u);
+                    const isDragTarget =
+                      plDragOver === idx && plDragFrom !== null && plDragFrom !== idx;
+
+                    return (
+                      <div
+                        key={`${idx}-${u}`}
+                        draggable
+                        onDragStart={(e) => {
+                          setPlDragFrom(idx);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (plDragOver !== idx) setPlDragOver(idx);
+                        }}
+                        onDragLeave={() => {
+                          if (plDragOver === idx) setPlDragOver(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (plDragFrom !== null && plDragFrom !== idx) {
+                            reorderPlaylistItem(plDragFrom, idx);
+                          }
+                          setPlDragFrom(null);
+                          setPlDragOver(null);
+                        }}
+                        onDragEnd={() => {
+                          setPlDragFrom(null);
+                          setPlDragOver(null);
+                        }}
+                        title={
+                          isAuto
+                            ? 'AUTO（默认动画，可拖拽排序）'
+                            : isRandom
+                              ? '随机内置表情（可拖拽排序）'
+                              : customSlotIdx !== null
+                                ? `设备槽 #${String(customSlotIdx + 1).padStart(2, '0')}${slotEntry ? (slotEntry.slot.isGif ? ` · GIF ${slotEntry.slot.frameCount}帧` : ' · 静图') : '（当前设备未检测到该槽位）'}（可拖拽排序）`
+                                : `内置：${builtinItem ? formatBuiltinFaceLabel(builtinItem.key) : formatWireIdShort(u)}（可拖拽排序）`
+                        }
+                        className={`group relative flex h-[72px] w-[72px] cursor-grab flex-col items-center justify-center overflow-hidden rounded-[10px] border transition active:cursor-grabbing ${
+                          isDragTarget
+                            ? 'scale-105 border-[#ff5b1c] ring-2 ring-[#ff5b1c]/40'
+                            : customSlotIdx !== null && slotEntry?.thumbUrl
+                              ? 'border-slate-800/80 bg-[#0b0c0f]'
+                              : customSlotIdx !== null
+                                ? 'border-amber-400/70 bg-amber-50/80'
+                                : 'border-black/10 bg-white/90 hover:border-black/20'
+                        } ${plDragFrom === idx ? 'opacity-45' : 'opacity-100'}`}
+                      >
+                        {/* 左上序号 */}
+                        <span
+                          className={`pointer-events-none absolute left-1 top-1 z-10 rounded px-1 py-0.2 font-mono-num text-[9.5px] font-bold ${
+                            customSlotIdx !== null && slotEntry?.thumbUrl
+                              ? 'bg-black/65 text-white/90'
+                              : 'bg-black/[0.06] text-slate-500'
+                          }`}
+                        >
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+
+                        {/* 右上角删除按钮 */}
                         <button
                           type="button"
-                          onClick={() =>
-                            updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                              ...r,
-                              faceIds: (r.faceIds ?? []).filter((_, i) => i !== idx),
-                            }))
-                          }
-                          className="cursor-pointer text-slate-400 hover:text-red-500"
+                          title="移除此项"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removePlaylistItem(idx);
+                          }}
+                          className="absolute right-1 top-1 z-10 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-black/60 text-white opacity-80 transition hover:bg-red-500 hover:opacity-100"
                         >
-                          <X className="h-3 w-3" />
+                          <X className="h-2.5 w-2.5" />
                         </button>
-                      </span>
-                    ))
+
+                        {/* 主体内容 */}
+                        {isAuto ? (
+                          <>
+                            <Sparkles className="h-4 w-4 text-[#ff5b1c]" />
+                            <span className="mt-1 text-[11px] font-bold text-slate-800">
+                              AUTO
+                            </span>
+                            <span className="text-[9.5px] text-slate-400">默认</span>
+                          </>
+                        ) : isRandom ? (
+                          <>
+                            <Shuffle className="h-4 w-4 text-sky-500" />
+                            <span className="mt-1 text-[11px] font-bold text-slate-800">
+                              随机
+                            </span>
+                            <span className="text-[9.5px] text-slate-400">内置</span>
+                          </>
+                        ) : customSlotIdx !== null ? (
+                          slotEntry?.thumbUrl ? (
+                            <>
+                              <img
+                                src={slotEntry.thumbUrl}
+                                alt={`槽位 #${customSlotIdx + 1}`}
+                                draggable={false}
+                                className="h-full w-full object-contain p-1"
+                                style={{ imageRendering: 'pixelated' }}
+                              />
+                              <span className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between rounded bg-black/70 px-1 py-0.2 font-mono-num text-[9.5px] font-bold text-white">
+                                <span>#{String(customSlotIdx + 1).padStart(2, '0')}</span>
+                                {slotEntry.slot.isGif && (
+                                  <span className="rounded bg-[#ff5b1c] px-1 text-[8px] leading-tight text-white">
+                                    GIF
+                                  </span>
+                                )}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <ImageIcon className="h-4 w-4 text-amber-600" />
+                              <span className="mt-1 font-mono-num text-[11px] font-bold text-amber-900">
+                                #{String(customSlotIdx + 1).padStart(2, '0')}
+                              </span>
+                              <span className="text-[9px] text-amber-700">
+                                {summary.deviceConnected ? '未安装' : '需连机'}
+                              </span>
+                            </>
+                          )
+                        ) : (
+                          <>
+                            {builtinItem?.kind === 'builtin-icon' ? (
+                              <Shapes className="h-4 w-4 text-sky-500" />
+                            ) : (
+                              <Smile className="h-4 w-4 text-amber-500" />
+                            )}
+                            <span className="mt-1 max-w-[62px] truncate text-[11px] font-semibold text-slate-800">
+                              {builtinItem
+                                ? formatBuiltinFaceLabel(builtinItem.key)
+                                : formatWireIdShort(u)}
+                            </span>
+                            <span className="text-[9.5px] text-slate-400">
+                              {builtinItem?.kind === 'builtin-icon' ? '图标' : '表情'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* + 添加按钮磁贴 */}
+                  {faceIds.length < AGENT_PLAYLIST_MAX && (
+                    <button
+                      type="button"
+                      onClick={() => setPickerOpen(true)}
+                      className="flex h-[72px] w-[72px] cursor-pointer flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-black/20 bg-white/50 text-slate-500 transition hover:border-[#ff5b1c] hover:bg-[#ff5b1c]/[0.04] hover:text-[#ff5b1c]"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span className="text-[11px] font-medium">添加</span>
+                    </button>
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={slotDraft}
-                    onChange={(e) => setSlotDraft(Number(e.target.value))}
-                    className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
-                  >
-                    {Array.from({ length: 32 }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n}>
-                        槽位 {n}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={faceIds.length >= 16}
-                    onClick={() =>
-                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => {
-                        const prev = r.faceIds ?? [];
-                        if (prev.length >= 16) return r;
-                        return { ...r, faceIds: [...prev, slotDraft] };
-                      })
-                    }
-                    className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Plus className="h-3 w-3" />
-                    加入序列
-                  </button>
-                </div>
+                <span className="text-[11px] text-slate-400">
+                  {faceIds.length === 0
+                    ? '当前未指定播放列表（跟随设备默认动画）。点击「+ 添加」从设备已保存图片/GIF 或内置表情中选取。'
+                    : '按列表顺序循环播放，支持拖拽卡片调整顺序；静态图片约 1 秒切换，GIF 播放一轮，可重复添加。'}
+                </span>
               </div>
             </div>
           </div>
@@ -1778,6 +2122,280 @@ export function AgentSettingsPanel({
           )}
         </div>
       </section>
+
+      {/* 播放列表资源选择弹窗（展示设备实机回读的图片/GIF 与内置表情目录） */}
+      {pickerOpen &&
+        selectedProfile &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setPickerOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[82vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[16px] border border-black/10 bg-[#faf9f6] shadow-2xl"
+            >
+              {/* 弹窗顶栏 */}
+              <div className="flex items-center justify-between gap-3 border-b border-black/[0.07] bg-white/80 px-5 py-3.5">
+                <div className="flex items-center gap-2.5">
+                  <ListVideo className="h-4.5 w-4.5 text-[#ff5b1c]" />
+                  <div>
+                    <div className="text-[14px] font-semibold text-slate-900">
+                      选择要追加的播放内容
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {selectedProfile.label} · {stateTabMeta.label}（上位机播放列表，不写设备 Flash）
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-black/[0.06] px-2.5 py-0.5 font-mono-num text-[11px] font-medium text-slate-700">
+                    已选 {faceIds.length} / {AGENT_PLAYLIST_MAX}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen(false)}
+                    className="cursor-pointer rounded-lg p-1.5 text-slate-500 hover:bg-black/[0.06] hover:text-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 弹窗内容区 */}
+              <div className="flex flex-col gap-5 overflow-y-auto p-5">
+                {/* 1. 设备已保存的自定义图片 / GIF */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
+                      <ImageIcon className="h-3.5 w-3.5 text-[#ff5b1c]" />
+                      <span>设备已保存的图片 / GIF</span>
+                      <span className="font-mono-num text-[11px] font-normal text-slate-500">
+                        {summary.deviceConnected
+                          ? `${mediaSlotList.length} / ${hwFaces?.mediaMaxSlots ?? 32} 槽`
+                          : '未连接'}
+                      </span>
+                    </div>
+                    {summary.deviceConnected && (
+                      <button
+                        type="button"
+                        disabled={hwFacesLoading}
+                        onClick={() => void handleRefreshHwFaces()}
+                        className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px] text-slate-600"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${hwFacesLoading ? 'animate-spin' : ''}`}
+                        />
+                        重新回读
+                      </button>
+                    )}
+                  </div>
+
+                  {!summary.deviceConnected ? (
+                    <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
+                      连接 PeekBit 设备后将自动回读硬件中已保存的图片与 GIF 槽位。
+                    </div>
+                  ) : hwFacesLoading && mediaSlotList.length === 0 ? (
+                    <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
+                      正在从设备回读媒体资源…
+                    </div>
+                  ) : mediaSlotList.length === 0 ? (
+                    <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
+                      设备当前未写入自定义图片 / GIF（可前往 PeekBit Studio 上传后点击「重新回读」）。
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-5 gap-2.5">
+                      {mediaSlotList.map((slot) => {
+                        const entry = mediaSlotMap.get(slot.slotIndex);
+                        const disabled = faceIds.length >= AGENT_PLAYLIST_MAX;
+                        return (
+                          <div
+                            key={slot.slotIndex}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (!disabled) appendPlaylistItem(slot.wireId);
+                            }}
+                            onKeyDown={(e) => {
+                              if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                appendPlaylistItem(slot.wireId);
+                              }
+                            }}
+                            className={`group relative flex flex-col overflow-hidden rounded-[10px] border border-slate-800/80 bg-[#0b0c0f] transition ${
+                              disabled
+                                ? 'cursor-not-allowed opacity-50'
+                                : 'cursor-pointer hover:border-[#ff5b1c] hover:ring-2 hover:ring-[#ff5b1c]/30'
+                            }`}
+                          >
+                            <span className="absolute left-1.5 top-1.5 z-10 rounded bg-black/70 px-1 py-0.2 font-mono-num text-[9.5px] font-bold text-white/90">
+                              #{String(slot.slotIndex + 1).padStart(2, '0')}
+                            </span>
+
+                            <button
+                              type="button"
+                              title="在实机上预览 8 秒"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handlePreviewFace(slot.wireId);
+                              }}
+                              className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-[#ff5b1c] ${
+                                previewPlayingId === (slot.wireId >>> 0)
+                                  ? 'bg-[#ff5b1c]'
+                                  : 'opacity-80 group-hover:opacity-100'
+                              }`}
+                            >
+                              <Play className="h-2.5 w-2.5 fill-current" />
+                            </button>
+
+                            <div className="flex h-[74px] w-full items-center justify-center p-1.5">
+                              {entry?.thumbUrl ? (
+                                <img
+                                  src={entry.thumbUrl}
+                                  alt={`槽位 #${slot.slotIndex + 1}`}
+                                  className="h-full w-full object-contain"
+                                  style={{ imageRendering: 'pixelated' }}
+                                />
+                              ) : (
+                                <ImageIcon className="h-5 w-5 text-slate-500" />
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between bg-black/60 px-2 py-1 text-[10px] text-slate-300">
+                              <span className="font-mono-num">
+                                {slot.isGif ? `${slot.frameCount}帧` : '静图'}
+                              </span>
+                              {slot.isGif && (
+                                <span className="rounded bg-[#ff5b1c] px-1 text-[8.5px] font-bold text-white">
+                                  GIF
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. 内置动态表情与图标 */}
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
+                      <Smile className="h-3.5 w-3.5 text-amber-500" />
+                      <span>内置动态表情与图标</span>
+                      <span className="font-mono-num text-[11px] font-normal text-slate-500">
+                        ×{builtinFaces.length}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      点击卡片追加 · 右上角 ▶ 实机预览
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2">
+                    {builtinFaces.map((face) => {
+                      const zh = formatBuiltinFaceLabel(face.key);
+                      const isIcon = face.kind === 'builtin-icon';
+                      const disabled = faceIds.length >= AGENT_PLAYLIST_MAX;
+                      return (
+                        <div
+                          key={face.wireId}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            if (!disabled) appendPlaylistItem(face.wireId);
+                          }}
+                          onKeyDown={(e) => {
+                            if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              appendPlaylistItem(face.wireId);
+                            }
+                          }}
+                          className={`group relative flex flex-col items-center justify-center gap-1 rounded-[10px] border border-black/[0.08] bg-white px-2 py-2.5 transition ${
+                            disabled
+                              ? 'cursor-not-allowed opacity-50'
+                              : 'cursor-pointer hover:border-[#ff5b1c] hover:bg-[#ff5b1c]/[0.03]'
+                          }`}
+                        >
+                          {summary.deviceConnected && (
+                            <button
+                              type="button"
+                              title={`在实机上预览「${zh}」`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handlePreviewFace(face.wireId);
+                              }}
+                              className={`absolute right-1.5 top-1.5 flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full bg-black/[0.06] text-slate-600 transition hover:bg-[#ff5b1c] hover:text-white ${
+                                previewPlayingId === (face.wireId >>> 0)
+                                  ? 'bg-[#ff5b1c] text-white'
+                                  : 'opacity-70 group-hover:opacity-100'
+                              }`}
+                            >
+                              <Play className="h-2.5 w-2.5 fill-current" />
+                            </button>
+                          )}
+                          {isIcon ? (
+                            <Shapes className="h-4 w-4 text-sky-500" />
+                          ) : (
+                            <Smile className="h-4 w-4 text-amber-500" />
+                          )}
+                          <span className="max-w-full truncate text-[12px] font-semibold text-slate-800">
+                            {zh}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {isIcon ? '内置图标' : '内置表情'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. 特殊模式：AUTO 与 随机 */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
+                    <Sparkles className="h-3.5 w-3.5 text-[#ff5b1c]" />
+                    <span>特殊模式</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={faceIds.length >= AGENT_PLAYLIST_MAX}
+                      onClick={() => appendPlaylistItem(FACE_WIRE_AUTO)}
+                      className="flex cursor-pointer items-center gap-3 rounded-[10px] border border-black/[0.08] bg-white px-3.5 py-2.5 text-left transition hover:border-[#ff5b1c] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Sparkles className="h-4.5 w-4.5 shrink-0 text-[#ff5b1c]" />
+                      <div>
+                        <div className="text-[12.5px] font-semibold text-slate-800">AUTO</div>
+                        <div className="text-[11px] text-slate-500">
+                          由设备按当前状态自动匹配默认动画
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={faceIds.length >= AGENT_PLAYLIST_MAX}
+                      onClick={() => appendPlaylistItem(FACE_WIRE_RANDOM)}
+                      className="flex cursor-pointer items-center gap-3 rounded-[10px] border border-black/[0.08] bg-white px-3.5 py-2.5 text-left transition hover:border-[#ff5b1c] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Shuffle className="h-4.5 w-4.5 shrink-0 text-sky-500" />
+                      <div>
+                        <div className="text-[12.5px] font-semibold text-slate-800">随机内置</div>
+                        <div className="text-[11px] text-slate-500">
+                          从设备内置表情池中随机挑选 1 个
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

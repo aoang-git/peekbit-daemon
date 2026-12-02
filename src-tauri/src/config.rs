@@ -544,9 +544,13 @@ impl DaemonConfig {
             }
             for (state_key, rule) in &profile.states {
                 if let Some(faces) = &rule.face_ids {
-                    if faces.len() > 16 || faces.iter().any(|&id| id == 0 || id > 32) {
+                    if faces.len() > 16
+                        || faces
+                            .iter()
+                            .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
+                    {
                         return Err(ConfigError::Validation(format!(
-                            "Agent [{agent_id}].{state_key} 的表情槽位需在 1..=32 且最多 16 项"
+                            "Agent [{agent_id}].{state_key} 的表情/图片播放列表包含无效 wire_id 或超过 16 项"
                         )));
                     }
                 }

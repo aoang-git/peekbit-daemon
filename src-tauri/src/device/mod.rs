@@ -1,6 +1,7 @@
 //! USB 串口枚举、UFW1 握手连接、心跳守护、手动断开锁存与连接提示音
 
 use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -11,17 +12,22 @@ use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::config::DaemonConfig;
+use crate::protocol::crc32c::crc32c;
+use crate::protocol::sgpk::{decode_sgpk_v3, encode_base64};
 use crate::protocol::ufw1::{
-    self, build_hello_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
+    self, build_get_face_catalog_payload, build_hello_payload, build_media_info_payload,
+    build_media_read_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
     build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
     build_set_persist_tag_payload, build_set_styled_tag_payload,
     build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload,
     build_status_clear_payload, build_status_set_v2_payload, cmd, connect_success_beep_payload,
     decode_response_frame, encode_wire_frame, hex_to_rgb565, parse_brightness_response,
     parse_caps_response, parse_device_settings_response, parse_face_ext_response,
-    parse_hello_response, parse_persist_tags_response, parse_tag_color_profile_response,
+    parse_get_face_catalog_response, parse_hello_response, parse_media_info_response,
+    parse_media_read_response, parse_persist_tags_response, parse_tag_color_profile_response,
     rgb565_to_hex, BrightnessData, DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo,
     PersistTagSlot, PersistTagsData, ProtocolError, StatusSetV2Params, Ufw1Response,
+    FACE_WIRE_CUSTOM_BASE, RESOURCE_MAX_CHUNK_BYTES,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -398,10 +404,53 @@ impl HardwareSettingsCache {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareMediaSlotView {
+    pub slot_index: u8,
+    pub wire_id: u32,
+    pub frame_count: u8,
+    pub fps: u8,
+    pub is_gif: bool,
+    pub encoded_bytes: usize,
+    pub palette_rgb565: Vec<u16>,
+    /// 每帧 5,733 B 紧凑 4bpp 的 Base64 编码，前端 canvas 还原 125x91 缩略图与 GIF 预览
+    pub frames_4bpp_b64: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareFaceCatalogItemView {
+    pub wire_id: u32,
+    pub slot_handle: u8,
+    pub caps: u8,
+    pub key: String,
+    /// "builtin-face" | "builtin-icon"
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareFaceResources {
+    pub connected: bool,
+    pub synced_from_device: bool,
+    pub media_available: bool,
+    pub media_crc32c: Option<u32>,
+    pub media_slot_count: u8,
+    pub media_max_slots: u8,
+    pub media_total_frames: u16,
+    pub media_body_length: u32,
+    pub media_body_max: u32,
+    pub media_slots: Vec<HardwareMediaSlotView>,
+    pub builtin_faces: Vec<HardwareFaceCatalogItemView>,
+    pub last_error: Option<String>,
+}
+
 struct DeviceInner {
     port: Option<Box<dyn SerialPort>>,
     snapshot: Option<ConnectedDeviceSnapshot>,
     hw_cache: Option<HardwareSettingsCache>,
+    face_resources: Option<HardwareFaceResources>,
     seq: u16,
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
@@ -421,6 +470,7 @@ impl Default for DeviceInner {
             port: None,
             snapshot: None,
             hw_cache: None,
+            face_resources: None,
             seq: 1,
             manual_disconnect_latched: false,
             last_ping: Instant::now(),
@@ -462,6 +512,7 @@ impl DeviceManager {
         guard.port = None;
         guard.snapshot = None;
         guard.hw_cache = None;
+        guard.face_resources = None;
         guard.last_pushed_dynamic_ids.clear();
         guard.last_tag_color_entries = None;
         guard.online_takeover_active = false;
@@ -1053,6 +1104,90 @@ impl DeviceManager {
         }
     }
 
+    /// 获取已回读的硬件图片/GIF 槽位与内置表情目录（refresh=true 时强制重读）
+    pub fn get_hardware_face_resources(&self, refresh: bool) -> HardwareFaceResources {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return HardwareFaceResources::default();
+        }
+        let is_boot = guard
+            .snapshot
+            .as_ref()
+            .map(|s| s.mode == "boot")
+            .unwrap_or(true);
+        if is_boot {
+            return HardwareFaceResources {
+                connected: true,
+                ..Default::default()
+            };
+        }
+        if refresh || guard.face_resources.is_none() {
+            let mut seq = guard.seq;
+            let resources = {
+                let port = guard.port.as_mut().unwrap();
+                read_hardware_face_resources(port.as_mut(), &mut seq)
+            };
+            guard.seq = seq;
+            guard.face_resources = Some(resources);
+        }
+        guard
+            .face_resources
+            .clone()
+            .unwrap_or_else(|| HardwareFaceResources {
+                connected: true,
+                ..Default::default()
+            })
+    }
+
+    /// 在实机上临时预览指定 wire_id（8 秒租约，不写入 Flash）
+    pub fn preview_hardware_face(&self, wire_id: u32, lease_ms: u16) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let mut seq = guard.seq;
+        let status_payload = build_status_set_v2_payload(&StatusSetV2Params {
+            source_epoch: 1,
+            status_instance_id: (seq as u32).max(1),
+            agent_instance_id: 1,
+            elapsed_sec: 0,
+            lease_ms: lease_ms.clamp(3000, 15000),
+            state_id: 9, // STANDBY（无 TLV，按 lease_ms 定时退回时钟）
+            confidence: 100,
+            face_repeat: 1,
+            action_ids: vec![wire_id],
+            source_label: None,
+            source_dot_rgb565: None,
+            chip_style: None,
+            status_bar: None,
+            status_text: None,
+        });
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            match exchange_on_port(
+                port.as_mut(),
+                &mut seq,
+                cmd::STATUS_SET,
+                &status_payload,
+                1500,
+            ) {
+                Ok(resp) if resp.status == 0 => Ok(()),
+                _ => {
+                    // 回退至 0x43 FACE_PLAY
+                    let fallback = wire_id.to_le_bytes();
+                    match exchange_on_port(port.as_mut(), &mut seq, cmd::FACE_PLAY, &fallback, 1500)
+                    {
+                        Ok(resp) if resp.status == 0 => Ok(()),
+                        Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+        };
+        guard.seq = seq;
+        res
+    }
+
     /// 手动连接指定串口：连接成功后解除手动断开锁存
     pub fn manual_connect(
         &self,
@@ -1124,6 +1259,7 @@ impl DeviceManager {
                         guard.port = None;
                         guard.snapshot = None;
                         guard.hw_cache = None;
+                        guard.face_resources = None;
                         // 注意：非手动断开不置 manual_disconnect_latched！
                         return true;
                     }
@@ -1262,11 +1398,13 @@ impl DeviceManager {
             }
         }
 
-        // 5. 应用模式下自动回读硬件持久化显示设置（单命令容错，不影响连接本身）
-        let hw_cache = if !is_boot {
-            Some(read_all_hardware_settings(port.as_mut(), &mut seq))
+        // 5. 应用模式下自动回读硬件持久化显示设置与图片/GIF 资源（单命令容错，不影响连接本身）
+        let (hw_cache, face_resources) = if !is_boot {
+            let cache = read_all_hardware_settings(port.as_mut(), &mut seq);
+            let faces = read_hardware_face_resources(port.as_mut(), &mut seq);
+            (Some(cache), Some(faces))
         } else {
-            None
+            (None, None)
         };
 
         let snapshot = build_snapshot(port_name, &hello, caps, mode);
@@ -1275,6 +1413,7 @@ impl DeviceManager {
         guard.port = Some(port);
         guard.snapshot = Some(snapshot.clone());
         guard.hw_cache = hw_cache;
+        guard.face_resources = face_resources;
         guard.seq = seq;
         guard.last_ping = Instant::now();
         // 无论是手动连接还是自动连接成功，锁存态此时必为 false
@@ -1282,6 +1421,216 @@ impl DeviceManager {
 
         Ok(snapshot)
     }
+}
+
+fn sgpk_cache_path(crc: u32) -> Option<PathBuf> {
+    let base = directories::BaseDirs::new()?;
+    Some(
+        base.config_dir()
+            .join("PeekBit")
+            .join("daemon")
+            .join("cache")
+            .join(format!("sgpk_{crc:08X}.bin")),
+    )
+}
+
+fn load_cached_sgpk(crc: u32) -> Option<Vec<u8>> {
+    if crc == 0 {
+        return None;
+    }
+    let path = sgpk_cache_path(crc)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if crc32c(&bytes) == crc {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn save_cached_sgpk(crc: u32, body: &[u8]) {
+    if crc == 0 || body.is_empty() {
+        return;
+    }
+    if let Some(path) = sgpk_cache_path(crc) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, body);
+    }
+}
+
+fn read_hardware_face_resources(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+) -> HardwareFaceResources {
+    let mut out = HardwareFaceResources {
+        connected: true,
+        synced_from_device: false,
+        media_available: false,
+        media_crc32c: None,
+        media_slot_count: 0,
+        media_max_slots: 32,
+        media_total_frames: 0,
+        media_body_length: 0,
+        media_body_max: 98048,
+        media_slots: Vec::new(),
+        builtin_faces: Vec::new(),
+        last_error: None,
+    };
+
+    // 1. 回读 0x41 GET_FACE_CATALOG 内置表情/图标目录（分页读取）
+    let mut cursor: u8 = 0;
+    let mut catalog_ok = false;
+    for _ in 0..16 {
+        let req = build_get_face_catalog_payload(cursor);
+        match exchange_on_port(port, seq, cmd::GET_FACE_CATALOG, &req, 1500) {
+            Ok(resp) if resp.status == 0 => {
+                if let Ok(page) = parse_get_face_catalog_response(&resp.data) {
+                    catalog_ok = true;
+                    for item in page.entries {
+                        if item.kind == "builtin-face" || item.kind == "builtin-icon" {
+                            out.builtin_faces.push(HardwareFaceCatalogItemView {
+                                wire_id: item.wire_id,
+                                slot_handle: item.slot_handle,
+                                caps: item.caps,
+                                key: item.key,
+                                kind: item.kind,
+                            });
+                        }
+                    }
+                    if page.next_cursor == 0 || page.next_cursor == cursor {
+                        break;
+                    }
+                    cursor = page.next_cursor;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    // 2. 查询 0x70 RESOURCE_INFO (kind=1 SGPK v3)
+    let media_info = match exchange_on_port(
+        port,
+        seq,
+        cmd::RESOURCE_INFO,
+        &build_media_info_payload(),
+        1500,
+    ) {
+        Ok(resp) if resp.status == 0 => parse_media_info_response(&resp.data).ok(),
+        _ => None,
+    };
+
+    if let Some(info) = media_info {
+        out.synced_from_device = true;
+        out.media_available = info.available && info.body_length > 0;
+        out.media_crc32c = if info.available {
+            Some(info.crc32c)
+        } else {
+            None
+        };
+        out.media_slot_count = info.slot_count;
+        out.media_max_slots = info.max_slots.max(1);
+        out.media_total_frames = info.total_frames;
+        out.media_body_length = info.body_length;
+        out.media_body_max = info.body_max.max(1);
+
+        if info.available && info.body_length > 0 {
+            let cached = load_cached_sgpk(info.crc32c);
+            let body_res: Result<Vec<u8>, String> = if let Some(hit) = cached {
+                info!(
+                    "SGPK v3 命中本地 CRC 缓存 (0x{:08X}, {} B)",
+                    info.crc32c,
+                    hit.len()
+                );
+                Ok(hit)
+            } else {
+                let total = info.body_length as usize;
+                let chunk_max = (info.chunk_max as usize)
+                    .clamp(1, RESOURCE_MAX_CHUNK_BYTES);
+                let mut body = vec![0u8; total];
+                let mut offset = 0usize;
+                let mut read_err: Option<String> = None;
+
+                while offset < total {
+                    let count = (total - offset).min(chunk_max) as u8;
+                    let req = build_media_read_payload(offset as u32, count);
+                    let mut chunk_ok = None;
+                    for _attempt in 0..3 {
+                        match exchange_on_port(port, seq, cmd::RESOURCE_READ, &req, 2000) {
+                            Ok(resp) if resp.status == 0 => {
+                                if let Ok(chunk) = parse_media_read_response(&resp.data) {
+                                    if chunk.offset as usize == offset && chunk.count > 0 {
+                                        chunk_ok = Some(chunk);
+                                        break;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(chunk) = chunk_ok {
+                        let end = (offset + chunk.data.len()).min(total);
+                        body[offset..end].copy_from_slice(&chunk.data[..end - offset]);
+                        offset = end;
+                    } else {
+                        read_err = Some(format!("回读设备媒体包分片失败 (offset={offset})"));
+                        break;
+                    }
+                }
+
+                if let Some(err) = read_err {
+                    Err(err)
+                } else {
+                    let actual_crc = crc32c(&body);
+                    if info.crc32c != 0 && actual_crc != info.crc32c {
+                        Err(format!(
+                            "媒体包回读 CRC32C 校验失败: 期望 0x{:08X}，实际 0x{:08X}",
+                            info.crc32c, actual_crc
+                        ))
+                    } else {
+                        save_cached_sgpk(info.crc32c, &body);
+                        info!(
+                            "已从设备回读 SGPK v3 媒体包 ({} 槽 / {} 帧 / {} B, CRC=0x{:08X})",
+                            info.slot_count, info.total_frames, total, actual_crc
+                        );
+                        Ok(body)
+                    }
+                }
+            };
+
+            match body_res.and_then(|body| decode_sgpk_v3(&body)) {
+                Ok(decoded_slots) => {
+                    out.media_slots = decoded_slots
+                        .into_iter()
+                        .map(|s| HardwareMediaSlotView {
+                            slot_index: s.slot_index,
+                            wire_id: FACE_WIRE_CUSTOM_BASE + (s.slot_index as u32),
+                            frame_count: s.frame_count,
+                            fps: s.fps,
+                            is_gif: s.frame_count > 1,
+                            encoded_bytes: s.encoded_bytes,
+                            palette_rgb565: s.palette_rgb565.to_vec(),
+                            frames_4bpp_b64: s
+                                .frames_raw_4bpp
+                                .iter()
+                                .map(|f| encode_base64(f))
+                                .collect(),
+                        })
+                        .collect();
+                }
+                Err(err) => {
+                    warn!("回读/解码设备 SGPK v3 媒体包失败: {err}");
+                    out.last_error = Some(err);
+                }
+            }
+        }
+    } else if catalog_ok {
+        out.synced_from_device = true;
+    }
+
+    out
 }
 
 fn read_all_hardware_settings(

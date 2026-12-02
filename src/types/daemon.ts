@@ -184,6 +184,40 @@ export interface HardwareDisplaySettings {
   startupBeep: boolean;
 }
 
+export interface HardwareMediaSlotView {
+  slotIndex: number;
+  wireId: number;
+  frameCount: number;
+  fps: number;
+  isGif: boolean;
+  encodedBytes: number;
+  paletteRgb565: number[];
+  frames4bppB64: string[];
+}
+
+export interface HardwareFaceCatalogItemView {
+  wireId: number;
+  slotHandle: number;
+  caps: number;
+  key: string;
+  kind: 'builtin-face' | 'builtin-icon' | string;
+}
+
+export interface HardwareFaceResources {
+  connected: boolean;
+  syncedFromDevice: boolean;
+  mediaAvailable: boolean;
+  mediaCrc32c: number | null;
+  mediaSlotCount: number;
+  mediaMaxSlots: number;
+  mediaTotalFrames: number;
+  mediaBodyLength: number;
+  mediaBodyMax: number;
+  mediaSlots: HardwareMediaSlotView[];
+  builtinFaces: HardwareFaceCatalogItemView[];
+  lastError: string | null;
+}
+
 export interface SerialPortInfo {
   portName: string;
   vid: number | null;

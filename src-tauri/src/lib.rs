@@ -19,8 +19,8 @@ use tracing::info;
 use crate::collectors::{resolve_tag_assignments, TagPreviewResult};
 use crate::config::DaemonConfig;
 use crate::device::{
-    scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, OfflineTagsSettings,
-    SerialPortInfo,
+    scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, HardwareFaceResources,
+    OfflineTagsSettings, SerialPortInfo,
 };
 use crate::ingress::{
     resolve_connection_file_path, spawn_agent_ingress_loop, AgentIngressSnapshot,
@@ -147,6 +147,32 @@ fn get_hardware_display_settings(
     state
         .device
         .get_hardware_display_settings(refresh.unwrap_or(false))
+}
+
+#[tauri::command]
+async fn get_hardware_face_resources(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> Result<HardwareFaceResources, String> {
+    let state_bg = Arc::clone(state.inner());
+    let do_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || state_bg.device.get_hardware_face_resources(do_refresh))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn preview_hardware_face(
+    state: State<'_, Arc<AppState>>,
+    wire_id: u32,
+    lease_ms: Option<u16>,
+) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    let lease = lease_ms.unwrap_or(8000);
+    tokio::task::spawn_blocking(move || state_bg.device.preview_hardware_face(wire_id, lease))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -382,6 +408,8 @@ pub fn run() {
             disconnect_device,
             sync_device_time,
             get_hardware_display_settings,
+            get_hardware_face_resources,
+            preview_hardware_face,
             preview_hardware_brightness,
             apply_hardware_display_settings,
             get_offline_tags_settings,

@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::config::{AgentProfileConfig, AgentSourceMode, DaemonConfig};
 use crate::device::{ConnectedDeviceSnapshot, DeviceManager};
 use crate::ingress::AgentIngressManager;
-use crate::protocol::ufw1::{hex_to_rgb565, StatusSetV2Params};
+use crate::protocol::ufw1::{hex_to_rgb565, normalize_face_wire_id, StatusSetV2Params};
 
 const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
 const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -1020,14 +1020,21 @@ fn build_status_params(
 ) -> StatusSetV2Params {
     let state_rule = win.profile.states.get(win.state.as_key());
 
-    // 自定义表情槽位 1..=32 映射为 wire_id 0x0300_0001..=0x0300_0020；为空则使用 AUTO (0x0000_0000)
+    // 支持完整 wire_id（自定义图片/GIF 槽位 0x03000001..=0x03000020、内置表情 0x01xxxxxx、内置图标 0x02xxxxxx、AUTO 0、RANDOM 0xFFFFFFFF）
+    // 同时兼容旧配置短槽位号 1..=32；为空则回退 AUTO (0x0000_0000)
     let action_ids: Vec<u32> = match state_rule.and_then(|r| r.face_ids.as_ref()) {
-        Some(slots) if !slots.is_empty() => slots
-            .iter()
-            .filter(|&&s| (1..=32).contains(&s))
-            .take(16)
-            .map(|&s| 0x0300_0000u32 + s)
-            .collect(),
+        Some(items) if !items.is_empty() => {
+            let mapped: Vec<u32> = items
+                .iter()
+                .filter_map(|&raw| normalize_face_wire_id(raw))
+                .take(16)
+                .collect();
+            if mapped.is_empty() {
+                vec![0x0000_0000]
+            } else {
+                mapped
+            }
+        }
         _ => vec![0x0000_0000],
     };
 
