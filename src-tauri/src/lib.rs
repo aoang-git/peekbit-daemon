@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::info;
 
+use crate::alerts::{resolve_buzzer_sound, steps_from_config, ReminderRuntimeStatus};
 use crate::collectors::{resolve_tag_assignments, TagPreviewResult};
-use crate::config::DaemonConfig;
+use crate::config::{BuzzerStepConfig, DaemonConfig, ReminderRuleConfig};
 use crate::device::{
     scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, HardwareFaceResources,
     OfflineTagsSettings, SerialPortInfo,
@@ -173,6 +174,97 @@ async fn preview_hardware_face(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn play_buzzer_steps(
+    state: State<'_, Arc<AppState>>,
+    repeat: u8,
+    steps: Vec<BuzzerStepConfig>,
+) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let converted = steps_from_config(&steps);
+        state_bg
+            .device
+            .play_buzzer(repeat.clamp(1, 5), &converted)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn stop_buzzer_now(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || state_bg.device.stop_buzzer().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn play_buzzer_preset(
+    state: State<'_, Arc<AppState>>,
+    sound_id: String,
+    repeat: Option<u8>,
+) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let cfg = state_bg.get_config();
+        let Some((rep, steps)) =
+            resolve_buzzer_sound(&sound_id, repeat, &cfg.alerts.custom_presets)
+        else {
+            return Ok(());
+        };
+        state_bg
+            .device
+            .play_buzzer(rep, &steps)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn test_reminder_rule(
+    state: State<'_, Arc<AppState>>,
+    rule: ReminderRuleConfig,
+) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let cfg = state_bg.get_config();
+        let sum = state_bg.get_summary();
+        if !sum.device_connected {
+            return Err("当前未连接设备".to_string());
+        }
+        state_bg.alerts.trigger_reminder_now(
+            &cfg,
+            &state_bg.device,
+            sum.capabilities.supports_buzzer,
+            &rule,
+            true,
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn reset_reminder_timer(
+    state: State<'_, Arc<AppState>>,
+    rule_id: String,
+    interval_minutes: u32,
+) {
+    state.alerts.reset_timer(&rule_id, interval_minutes);
+}
+
+#[tauri::command]
+fn get_reminder_runtime_statuses(
+    state: State<'_, Arc<AppState>>,
+) -> BTreeMap<String, ReminderRuntimeStatus> {
+    let cfg = state.get_config();
+    state.alerts.runtime_statuses(&cfg.alerts.reminders)
 }
 
 #[tauri::command]
@@ -410,6 +502,12 @@ pub fn run() {
             get_hardware_display_settings,
             get_hardware_face_resources,
             preview_hardware_face,
+            play_buzzer_steps,
+            stop_buzzer_now,
+            play_buzzer_preset,
+            test_reminder_rule,
+            reset_reminder_timer,
+            get_reminder_runtime_statuses,
             preview_hardware_brightness,
             apply_hardware_display_settings,
             get_offline_tags_settings,
@@ -463,16 +561,52 @@ pub fn run() {
                         }
                     }
 
-                    // 多 Agent 裁决与 0x60 STATUS_SET v2 / 0x61 STATUS_CLEAR 实时推送
+                    // 多 Agent 裁决与 0x60 STATUS_SET v2 / 0x61 STATUS_CLEAR + Agent 状态蜂鸣联动
                     daemon_state.pipeline.tick_and_push(
                         &cfg,
                         &daemon_state.device,
                         dev_snap.as_ref(),
                         sum.capabilities.supports_agent_status,
+                        sum.capabilities.supports_buzzer,
                         &daemon_state.ingress,
+                        &daemon_state.alerts,
                     );
 
-                    // 仅在 Clock + Agent 固件在线且已连接且未停留在离线预览页时推送在线标签
+                    // 多功能闹钟 / 计时 / 整点提醒调度与临时胶囊到期恢复
+                    let alert_outcome = daemon_state.alerts.tick(
+                        &cfg,
+                        &daemon_state.device,
+                        sum.device_connected,
+                        sum.capabilities.supports_buzzer,
+                    );
+                    if !alert_outcome.auto_disable_rule_ids.is_empty() {
+                        let mut next_cfg = daemon_state.get_config();
+                        let mut modified = false;
+                        for rule in &mut next_cfg.alerts.reminders {
+                            if alert_outcome.auto_disable_rule_ids.contains(&rule.id) && rule.enabled {
+                                rule.enabled = false;
+                                modified = true;
+                            }
+                        }
+                        if modified {
+                            let _ = daemon_state.update_config(next_cfg);
+                        }
+                    }
+                    if alert_outcome.tag_takeover_just_expired && sum.device_connected {
+                        if cfg.collectors.online_tags_enabled && sum.capabilities.supports_online_tags {
+                            let previews = daemon_state
+                                .collector
+                                .collect_all(&cfg.collectors.online_tags);
+                            let assignments =
+                                resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
+                            let _ = daemon_state.device.push_online_tags(&assignments, true);
+                        } else {
+                            let _ = daemon_state.device.clear_temporary_alert_tag();
+                        }
+                        last_tag_push = Instant::now();
+                    }
+
+                    // 仅在 Clock + Agent 固件在线且已连接、未停留在离线预览页且未被提醒临时接管胶囊时推送在线标签
                     let has_fast_tag = cfg
                         .collectors
                         .online_tags
@@ -487,6 +621,7 @@ pub fn run() {
                     if sum.device_connected
                         && sum.capabilities.supports_online_tags
                         && !daemon_state.device.is_offline_preview_hold()
+                        && !daemon_state.alerts.is_tag_takeover_active()
                         && (changed || last_tag_push.elapsed() >= push_interval)
                     {
                         if cfg.collectors.online_tags_enabled {

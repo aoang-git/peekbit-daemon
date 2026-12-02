@@ -15,19 +15,19 @@ use crate::config::DaemonConfig;
 use crate::protocol::crc32c::crc32c;
 use crate::protocol::sgpk::{decode_sgpk_v3, encode_base64};
 use crate::protocol::ufw1::{
-    self, build_get_face_catalog_payload, build_hello_payload, build_media_info_payload,
-    build_media_read_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
-    build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
-    build_set_persist_tag_payload, build_set_styled_tag_payload,
-    build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload,
-    build_status_clear_payload, build_status_set_v2_payload, cmd, connect_success_beep_payload,
-    decode_response_frame, encode_wire_frame, hex_to_rgb565, parse_brightness_response,
-    parse_caps_response, parse_device_settings_response, parse_face_ext_response,
-    parse_get_face_catalog_response, parse_hello_response, parse_media_info_response,
-    parse_media_read_response, parse_persist_tags_response, parse_tag_color_profile_response,
-    rgb565_to_hex, BrightnessData, DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo,
-    PersistTagSlot, PersistTagsData, ProtocolError, StatusSetV2Params, Ufw1Response,
-    FACE_WIRE_CUSTOM_BASE, RESOURCE_MAX_CHUNK_BYTES,
+    self, build_buzzer_play_payload, build_get_face_catalog_payload, build_hello_payload,
+    build_media_info_payload, build_media_read_payload, build_set_brightness_payload,
+    build_set_brightness_preview_payload, build_set_device_settings_payload,
+    build_set_face_ext_payload, build_set_home_payload, build_set_persist_tag_payload,
+    build_set_styled_tag_payload, build_set_tag_color_profile_payload, build_set_tag_payload,
+    build_set_time_payload, build_status_clear_payload, build_status_set_v2_payload, cmd,
+    connect_success_beep_payload, decode_response_frame, encode_wire_frame, hex_to_rgb565,
+    parse_brightness_response, parse_caps_response, parse_device_settings_response,
+    parse_face_ext_response, parse_get_face_catalog_response, parse_hello_response,
+    parse_media_info_response, parse_media_read_response, parse_persist_tags_response,
+    parse_tag_color_profile_response, rgb565_to_hex, BrightnessData, BuzzerStep, DeviceCaps,
+    DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot, PersistTagsData, ProtocolError,
+    StatusSetV2Params, Ufw1Response, FACE_WIRE_CUSTOM_BASE, RESOURCE_MAX_CHUNK_BYTES,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -1141,21 +1141,35 @@ impl DeviceManager {
 
     /// 在实机上临时预览指定 wire_id（8 秒租约，不写入 Flash）
     pub fn preview_hardware_face(&self, wire_id: u32, lease_ms: u16) -> Result<(), DeviceError> {
+        self.preview_hardware_face_playlist(&[wire_id], lease_ms)
+    }
+
+    /// 在实机上临时播放表情/图片播放列表（0x60 STANDBY=9，按 lease_ms 定时退回主时钟，不写 Flash）
+    pub fn preview_hardware_face_playlist(
+        &self,
+        wire_ids: &[u32],
+        lease_ms: u16,
+    ) -> Result<(), DeviceError> {
         let mut guard = self.inner.lock().unwrap();
         if guard.port.is_none() {
             return Err(DeviceError::NotConnected);
         }
+        let actions: Vec<u32> = if wire_ids.is_empty() {
+            vec![0x0000_0000]
+        } else {
+            wire_ids.iter().copied().take(16).collect()
+        };
         let mut seq = guard.seq;
         let status_payload = build_status_set_v2_payload(&StatusSetV2Params {
             source_epoch: 1,
             status_instance_id: (seq as u32).max(1),
-            agent_instance_id: 1,
+            agent_instance_id: 2,
             elapsed_sec: 0,
-            lease_ms: lease_ms.clamp(3000, 15000),
+            lease_ms: lease_ms.clamp(3000, 30000),
             state_id: 9, // STANDBY（无 TLV，按 lease_ms 定时退回时钟）
             confidence: 100,
-            face_repeat: 1,
-            action_ids: vec![wire_id],
+            face_repeat: if actions.len() > 1 { 1 } else { 0 },
+            action_ids: actions.clone(),
             source_label: None,
             source_dot_rgb565: None,
             chip_style: None,
@@ -1174,7 +1188,7 @@ impl DeviceManager {
                 Ok(resp) if resp.status == 0 => Ok(()),
                 _ => {
                     // 回退至 0x43 FACE_PLAY
-                    let fallback = wire_id.to_le_bytes();
+                    let fallback = actions[0].to_le_bytes();
                     match exchange_on_port(port.as_mut(), &mut seq, cmd::FACE_PLAY, &fallback, 1500)
                     {
                         Ok(resp) if resp.status == 0 => Ok(()),
@@ -1186,6 +1200,105 @@ impl DeviceManager {
         };
         guard.seq = seq;
         res
+    }
+
+    /// 0x57 BUZZER_PLAY：播放无源蜂鸣器音序（steps 为空时立即静音）
+    pub fn play_buzzer(&self, repeat: u8, steps: &[BuzzerStep]) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let payload = build_buzzer_play_payload(repeat, steps);
+        let mut seq = guard.seq;
+        let res = {
+            let port = guard.port.as_mut().unwrap();
+            exchange_on_port(port.as_mut(), &mut seq, cmd::BUZZER_PLAY, &payload, 1500)
+        };
+        guard.seq = seq;
+        match res {
+            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 0x57 BUZZER_PLAY (count=0)：立即静音停止蜂鸣器
+    pub fn stop_buzzer(&self) -> Result<(), DeviceError> {
+        self.play_buzzer(1, &[])
+    }
+
+    /// 提醒触发时临时接管主页胶囊标签（纯 RAM 动态槽 13，零 Flash 擦写）
+    pub fn push_temporary_alert_tag(
+        &self,
+        text: &str,
+        bg_hex: &str,
+        fg_hex: &str,
+        ttl_sec: u16,
+    ) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Err(DeviceError::NotConnected);
+        }
+        let clean: String = text
+            .bytes()
+            .filter(|b| (0x20..=0x7E).contains(b))
+            .take(40)
+            .map(|b| b as char)
+            .collect();
+        if clean.trim().is_empty() {
+            return Ok(());
+        }
+        let skin = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        let mut seq = guard.seq;
+        let tag_payload = build_set_styled_tag_payload(
+            13,
+            ttl_sec.clamp(3, 120),
+            hex_to_rgb565(bg_hex),
+            hex_to_rgb565(fg_hex),
+            &clean,
+        );
+        let home_payload = build_set_home_payload(skin, &[13]);
+        {
+            let port = guard.port.as_mut().unwrap();
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &tag_payload, 1000)?;
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000)?;
+        }
+        guard.seq = seq;
+        Ok(())
+    }
+
+    /// 临时提醒胶囊到期后清除槽 13 并恢复离线主页标签（若在线标签开启，守护循环随后自动接管）
+    pub fn clear_temporary_alert_tag(&self) -> Result<(), DeviceError> {
+        let mut guard = self.inner.lock().unwrap();
+        if guard.port.is_none() {
+            return Ok(());
+        }
+        let skin = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        let offline_ids = guard
+            .hw_cache
+            .as_ref()
+            .map(HardwareSettingsCache::offline_home_tag_ids)
+            .unwrap_or_else(|| vec![1, 2, 3]);
+        let mut seq = guard.seq;
+        {
+            let port = guard.port.as_mut().unwrap();
+            let clear_payload = build_set_tag_payload(13, 0x10, 0, "");
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
+            let home_payload = build_set_home_payload(skin, &offline_ids);
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+        }
+        guard.seq = seq;
+        Ok(())
     }
 
     /// 手动连接指定串口：连接成功后解除手动断开锁存

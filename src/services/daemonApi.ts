@@ -3,11 +3,14 @@ import type {
   AgentIngressSnapshot,
   AgentProfileConfig,
   AgentSourceMode,
+  BuzzerStepConfig,
   DaemonConfig,
   DaemonRuntimeSummary,
   HardwareDisplaySettings,
   HardwareFaceResources,
   OfflineTagsSettings,
+  ReminderRuleConfig,
+  ReminderRuntimeStatus,
   SerialPortInfo,
   TagPreviewResult,
 } from '../types/daemon';
@@ -98,10 +101,15 @@ let mockConfig: DaemonConfig = {
     quietStartHour: 22,
     quietEndHour: 8,
     eventPresets: {
-      waiting_confirmation: 'double_beep',
-      completed: 'triad_up',
-      failed: 'low_warn',
+      working: null,
+      waiting_confirmation: 'alert',
+      completed: 'done',
+      failed: 'error',
+      interrupted: null,
     },
+    eventRepeats: {},
+    reminders: [],
+    customPresets: [],
   },
   bridge: {
     port: 17307,
@@ -224,6 +232,47 @@ export async function getHardwareFaceResources(
 export async function previewHardwareFace(wireId: number, leaseMs = 8000): Promise<void> {
   if (!isTauri()) return;
   await invoke('preview_hardware_face', { wireId, leaseMs });
+}
+
+export async function playBuzzerSteps(
+  repeat: number,
+  steps: BuzzerStepConfig[],
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('play_buzzer_steps', { repeat, steps });
+}
+
+export async function stopBuzzerNow(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('stop_buzzer_now');
+}
+
+export async function playBuzzerPreset(
+  soundId: string,
+  repeat?: number,
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('play_buzzer_preset', { soundId, repeat: repeat ?? null });
+}
+
+export async function testReminderRule(rule: ReminderRuleConfig): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('test_reminder_rule', { rule });
+}
+
+export async function resetReminderTimer(
+  ruleId: string,
+  intervalMinutes: number,
+): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('reset_reminder_timer', { ruleId, intervalMinutes });
+}
+
+export async function getReminderRuntimeStatuses(): Promise<
+  Record<string, ReminderRuntimeStatus>
+> {
+  if (!isTauri()) return {};
+  return invoke<Record<string, ReminderRuntimeStatus>>('get_reminder_runtime_statuses');
 }
 
 export async function previewHardwareBrightness(

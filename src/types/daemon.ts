@@ -106,6 +106,8 @@ export interface AgentStateOverride {
   textBottomColor?: string;
   maxDisplaySeconds?: number;
   staleTimeoutSeconds?: number;
+  soundId?: string | null;
+  soundRepeat?: number;
 }
 
 export interface AgentProfileConfig {
@@ -118,6 +120,52 @@ export interface AgentProfileConfig {
 }
 
 /** 严格对齐 peekbit-spec/schemas/daemon-config.schema.json */
+export interface BuzzerStepConfig {
+  startHz: number;
+  endHz: number;
+  dutyPermille: number;
+  durationMs: number;
+}
+
+export interface CustomBuzzerPreset {
+  id: string;
+  name: string;
+  repeat: number;
+  steps: BuzzerStepConfig[];
+}
+
+export type ReminderKind =
+  | 'timer_once'
+  | 'timer_interval'
+  | 'schedule_daily'
+  | 'schedule_once'
+  | 'hourly';
+
+export interface ReminderRuleConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  kind: ReminderKind;
+  intervalMinutes: number;
+  hour: number;
+  minute: number;
+  onceDate?: string | null;
+  hourlyStartHour: number;
+  hourlyEndHour: number;
+  soundId?: string | null;
+  soundRepeat: number;
+  faceIds: number[];
+  displaySeconds: number;
+  tagText?: string | null;
+  tagBgColor?: string | null;
+  tagFgColor?: string | null;
+}
+
+export interface ReminderRuntimeStatus {
+  remainingSeconds: number | null;
+  nextFireMs: number | null;
+}
+
 export interface DaemonConfig {
   schemaVersion: 1;
   device: {
@@ -163,6 +211,9 @@ export interface DaemonConfig {
     quietStartHour: number;
     quietEndHour: number;
     eventPresets?: Record<string, string | null>;
+    eventRepeats?: Record<string, number>;
+    reminders: ReminderRuleConfig[];
+    customPresets: CustomBuzzerPreset[];
   };
   bridge: {
     port: 17307;

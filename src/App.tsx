@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
+import { AlertsSettingsPanel } from './features/AlertsSettingsPanel';
 import { OnlineTagsPanel } from './features/OnlineTagsPanel';
 import {
   applyHardwareDisplaySettings,
@@ -1036,62 +1037,11 @@ export default function App() {
           )}
 
           {activeTab === 'alerts' && (
-            <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="font-semibold text-slate-900">启用蜂鸣器事件提醒</div>
-                  <p className="text-[12px] text-slate-500">
-                    在 Agent 等待确认、完成或失败时触发设备蜂鸣器
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={config.alerts.enabled}
-                  ariaLabel="启用蜂鸣器事件提醒"
-                  onChange={(val) =>
-                    persistConfig((c) => ({ ...c, alerts: { ...c.alerts, enabled: val } }))
-                  }
-                />
-              </div>
-              <div className="flex items-center justify-between border-t border-black/5 pt-3">
-                <span className="text-slate-800">夜间静音时段</span>
-                <div className="flex items-center gap-2 font-mono-num text-[12.5px]">
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={config.alerts.quietStartHour}
-                    onChange={(e) =>
-                      persistConfig((c) => ({
-                        ...c,
-                        alerts: {
-                          ...c.alerts,
-                          quietStartHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                        },
-                      }))
-                    }
-                    className="mica-btn w-16 rounded-[8px] px-2 py-1 text-center outline-none"
-                  />
-                  <span>:00 至</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={config.alerts.quietEndHour}
-                    onChange={(e) =>
-                      persistConfig((c) => ({
-                        ...c,
-                        alerts: {
-                          ...c.alerts,
-                          quietEndHour: Math.max(0, Math.min(23, Number(e.target.value) || 0)),
-                        },
-                      }))
-                    }
-                    className="mica-btn w-16 rounded-[8px] px-2 py-1 text-center outline-none"
-                  />
-                  <span>:00</span>
-                </div>
-              </div>
-            </section>
+            <AlertsSettingsPanel
+              config={config}
+              summary={summary}
+              onUpdateConfig={persistConfig}
+            />
           )}
 
           {activeTab === 'maintenance' && (

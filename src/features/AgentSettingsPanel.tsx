@@ -21,9 +21,16 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import {
+  BUILTIN_BUZZER_PRESETS,
+  normalizeLegacySoundId,
+  previewBuzzerInBrowser,
+  resolveSoundForBrowser,
+} from '../lib/buzzerPresets';
 import {
   AGENT_PLAYLIST_MAX,
   DEFAULT_BUILTIN_FACES,
@@ -40,6 +47,7 @@ import {
   getAgentIngressStatus,
   getHardwareFaceResources,
   openAgentRuntimeDir,
+  playBuzzerPreset,
   previewHardwareFace,
   reconnectAgentRuntime,
   restartAgentRuntime,
@@ -1755,6 +1763,140 @@ export function AgentSettingsPanel({
             </div>
 
             <div className="flex flex-col gap-3">
+              {/* 状态提示音（按 Agent + 状态独立配置，默认关闭） */}
+              {(() => {
+                const customPresets = config.alerts.customPresets ?? [];
+                const stRule = selectedProfile.states?.[activeStateKey];
+                const currentSoundId = normalizeLegacySoundId(stRule?.soundId);
+                const currentSoundRepeat = stRule?.soundRepeat ?? 1;
+                const nowHour = new Date().getHours();
+                const qStart = config.alerts.quietStartHour;
+                const qEnd = config.alerts.quietEndHour;
+                const inQuietNow =
+                  qStart !== qEnd &&
+                  (qStart < qEnd
+                    ? nowHour >= qStart && nowHour < qEnd
+                    : nowHour >= qStart || nowHour < qEnd);
+                const pad2 = (n: number) => String(n).padStart(2, '0');
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Volume2
+                        className={`h-3.5 w-3.5 ${
+                          currentSoundId ? 'text-[#ff5b1c]' : 'text-slate-400'
+                        }`}
+                      />
+                      <span className="text-[12px] font-semibold text-slate-800">
+                        状态提示音
+                      </span>
+                      {!config.alerts.enabled && currentSoundId && (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                          提醒总开关已关闭
+                        </span>
+                      )}
+                      {config.alerts.enabled && inQuietNow && currentSoundId && (
+                        <span
+                          title="可在「提醒」页关闭或调整夜间静音时段"
+                          className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono-num text-[10px] font-medium text-amber-800"
+                        >
+                          当前夜间静音中 ({pad2(qStart)}:00–{pad2(qEnd)}:00)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={currentSoundId}
+                        onChange={(e) => {
+                          const nextVal = e.target.value || undefined;
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            soundId: nextVal,
+                          }));
+                        }}
+                        className="mica-btn min-w-[165px] rounded-[7px] px-2.5 py-1 text-[12px] text-slate-800 outline-none"
+                      >
+                        <option value="">关闭（无提示音）</option>
+                        <optgroup label="预置音效">
+                          {BUILTIN_BUZZER_PRESETS.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {customPresets.length > 0 && (
+                          <optgroup label="自定义保存音效">
+                            {customPresets.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                ★ {p.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+
+                      {currentSoundId && (
+                        <>
+                          <div className="flex items-center gap-1 text-[11.5px] text-slate-600">
+                            <span>播放</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              value={currentSoundRepeat}
+                              onChange={(e) => {
+                                const rep = Math.max(
+                                  1,
+                                  Math.min(5, Number(e.target.value) || 1),
+                                );
+                                updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                                  ...r,
+                                  soundRepeat: rep,
+                                }));
+                              }}
+                              className="mica-btn w-11 rounded-[6px] px-1.5 py-0.5 text-center font-mono-num outline-none"
+                            />
+                            <span>次</span>
+                          </div>
+                          <button
+                            type="button"
+                            title={summary.deviceConnected ? '实机试播' : '电脑试听'}
+                            onClick={() => {
+                              if (summary.deviceConnected && summary.capabilities.supportsBuzzer) {
+                                void playBuzzerPreset(currentSoundId, currentSoundRepeat).catch(
+                                  () => {
+                                    const resolved = resolveSoundForBrowser(
+                                      currentSoundId,
+                                      customPresets,
+                                      currentSoundRepeat,
+                                    );
+                                    if (resolved) {
+                                      previewBuzzerInBrowser(resolved.repeat, resolved.steps);
+                                    }
+                                  },
+                                );
+                              } else {
+                                const resolved = resolveSoundForBrowser(
+                                  currentSoundId,
+                                  customPresets,
+                                  currentSoundRepeat,
+                                );
+                                if (resolved) {
+                                  previewBuzzerInBrowser(resolved.repeat, resolved.steps);
+                                }
+                              }
+                            }}
+                            className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-700"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            试听
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* 表情/图片可视化拖拽播放列表（仅上位机保存，按状态实时推送） */}
               <div className="flex flex-col gap-2.5 border-t border-black/[0.05] pt-2.5">

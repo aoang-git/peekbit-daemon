@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 
+use crate::alerts::AlertsEngine;
 use crate::collectors::TagCollectorEngine;
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
@@ -69,6 +70,7 @@ pub struct AppState {
     pub collector: Arc<TagCollectorEngine>,
     pub ingress: Arc<AgentIngressManager>,
     pub pipeline: Arc<AgentArbitratorPipeline>,
+    pub alerts: Arc<AlertsEngine>,
 }
 
 impl AppState {
@@ -83,6 +85,7 @@ impl AppState {
             collector: Arc::new(TagCollectorEngine::new()),
             ingress: AgentIngressManager::new(),
             pipeline: AgentArbitratorPipeline::new(),
+            alerts: AlertsEngine::new(),
         })
     }
 

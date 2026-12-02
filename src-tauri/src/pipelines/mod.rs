@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::alerts::{AlertsEngine, BuzzerTriggerResult};
 use crate::config::{AgentProfileConfig, AgentSourceMode, DaemonConfig};
 use crate::device::{ConnectedDeviceSnapshot, DeviceManager};
 use crate::ingress::AgentIngressManager;
@@ -161,6 +162,7 @@ struct PipelineInner {
     current_winner: Option<ActiveDisplayKey>,
     current_winner_since: Option<Instant>,
     last_pushed_sig: Option<String>,
+    last_buzzer_state: Option<(String, String, &'static str)>,
     last_push_at: Option<Instant>,
     source_epoch: u32,
     status_instance_id: u32,
@@ -174,6 +176,7 @@ impl PipelineInner {
             current_winner: None,
             current_winner_since: None,
             last_pushed_sig: None,
+            last_buzzer_state: None,
             last_push_at: None,
             source_epoch: 1,
             status_instance_id: 0,
@@ -371,7 +374,9 @@ impl AgentArbitratorPipeline {
         device: &DeviceManager,
         device_snap: Option<&ConnectedDeviceSnapshot>,
         supports_agent_status: bool,
+        supports_buzzer: bool,
         ingress: &AgentIngressManager,
+        alerts: &AlertsEngine,
     ) {
         let now = Instant::now();
         let mut stale_events: Vec<(String, String)> = Vec::new();
@@ -448,10 +453,87 @@ impl AgentArbitratorPipeline {
 
                 match device.push_agent_status(&params) {
                     Ok(()) => {
-                        if let Ok(mut inner) = self.inner.write() {
+                        let should_beep = if let Ok(mut inner) = self.inner.write() {
                             inner.last_pushed_sig = Some(win.signature.clone());
                             inner.last_push_at = Some(now);
                             inner.device_has_active_status = true;
+                            let state_tuple = (
+                                win.agent_id.clone(),
+                                win.session_id.clone(),
+                                win.state.as_key(),
+                            );
+                            if is_meaningful_change
+                                && inner.last_buzzer_state.as_ref() != Some(&state_tuple)
+                            {
+                                inner.last_buzzer_state = Some(state_tuple);
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if should_beep {
+                            let st_rule = win.profile.states.get(win.state.as_key());
+                            let sound_id = st_rule.and_then(|r| r.sound_id.as_deref());
+                            let sound_repeat = st_rule.and_then(|r| r.sound_repeat);
+                            match alerts.trigger_agent_state_sound(
+                                cfg,
+                                device,
+                                supports_buzzer,
+                                win.state.as_key(),
+                                sound_id,
+                                sound_repeat,
+                            ) {
+                                BuzzerTriggerResult::Played { sound_id, repeat } => {
+                                    ingress.record_push_log(
+                                        Some(win.agent_id.clone()),
+                                        "BUZZER_PLAY",
+                                        format!(
+                                            "播放「{}」状态提示音 ({sound_id} ×{repeat})",
+                                            win.state.as_zh_label()
+                                        ),
+                                        None,
+                                    );
+                                }
+                                BuzzerTriggerResult::MutedQuietHours { start, end } => {
+                                    ingress.push_log(
+                                        "system",
+                                        "info",
+                                        Some(win.agent_id.clone()),
+                                        "BUZZER_MUTED",
+                                        format!(
+                                            "已跳过「{}」提示音：当前处于夜间静音时段 ({start:02}:00–{end:02}:00)",
+                                            win.state.as_zh_label()
+                                        ),
+                                        None,
+                                    );
+                                }
+                                BuzzerTriggerResult::MutedDisabled => {
+                                    ingress.push_log(
+                                        "system",
+                                        "info",
+                                        Some(win.agent_id.clone()),
+                                        "BUZZER_MUTED",
+                                        format!(
+                                            "已跳过「{}」提示音：提醒页总开关已关闭",
+                                            win.state.as_zh_label()
+                                        ),
+                                        None,
+                                    );
+                                }
+                                BuzzerTriggerResult::Failed(err) => {
+                                    ingress.push_log(
+                                        "push",
+                                        "warn",
+                                        Some(win.agent_id.clone()),
+                                        "BUZZER_ERR",
+                                        format!("播放状态提示音失败: {err}"),
+                                        None,
+                                    );
+                                }
+                                BuzzerTriggerResult::SkippedNoSound => {}
+                            }
                         }
                         if is_meaningful_change {
                             let preview = format!(
@@ -502,9 +584,11 @@ impl AgentArbitratorPipeline {
                     if inner.device_has_active_status {
                         inner.device_has_active_status = false;
                         inner.last_pushed_sig = None;
+                        inner.last_buzzer_state = None;
                         inner.last_push_at = None;
                         Some((inner.source_epoch, inner.status_instance_id))
                     } else {
+                        inner.last_buzzer_state = None;
                         None
                     }
                 };

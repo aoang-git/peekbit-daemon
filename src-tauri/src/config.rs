@@ -76,6 +76,12 @@ pub struct AgentStateOverride {
     pub max_display_seconds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_timeout_seconds: Option<u32>,
+    /// 该 Agent 此状态的提示音 ID（None/""=关闭，默认关闭；可为预置或自定义音效 ID）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound_id: Option<String>,
+    /// 提示音播放次数（1..=5，默认 1）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound_repeat: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -256,6 +262,88 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
     ]
 }
 
+fn default_repeat_one() -> u8 {
+    1
+}
+
+fn default_display_ten() -> u8 {
+    10
+}
+
+fn default_hourly_start() -> u8 {
+    8
+}
+
+fn default_hourly_end() -> u8 {
+    22
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuzzerStepConfig {
+    pub start_hz: u16,
+    pub end_hz: u16,
+    pub duty_permille: u16,
+    pub duration_ms: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomBuzzerPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_repeat_one")]
+    pub repeat: u8,
+    pub steps: Vec<BuzzerStepConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderRuleConfig {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// "timer_once" | "timer_interval" | "schedule_daily" | "schedule_once" | "hourly"
+    pub kind: String,
+    /// 计时提醒：倒计时 / 循环间隔分钟数（1..=1440）
+    #[serde(default)]
+    pub interval_minutes: u32,
+    /// 定时提醒：小时 (0..=23) 与 分钟 (0..=59)
+    #[serde(default)]
+    pub hour: u8,
+    #[serde(default)]
+    pub minute: u8,
+    /// 定时单次提醒：可选日期 YYYY-MM-DD（空则取最近一次未来 HH:MM）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub once_date: Option<String>,
+    /// 整点提醒起止小时（含）
+    #[serde(default = "default_hourly_start")]
+    pub hourly_start_hour: u8,
+    #[serde(default = "default_hourly_end")]
+    pub hourly_end_hour: u8,
+    /// 音效 ID（None/""=无音效，预置如 "done"/"alert"/"coin"/"boot"/"bubble"/"error"，或自定义预设 id）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound_id: Option<String>,
+    /// 触发提醒播放几次音效 (1..=5)
+    #[serde(default = "default_repeat_one")]
+    pub sound_repeat: u8,
+    /// 触发提醒时播放的表情/图片播放列表（wire_id，最多 16 项；空则不切表情）
+    #[serde(default)]
+    pub face_ids: Vec<u32>,
+    /// 触发提醒视觉展示持续秒数（3..=60，默认 10）
+    #[serde(default = "default_display_ten")]
+    pub display_seconds: u8,
+    /// 触发时临时接管主页胶囊标签文本（1..=40 ASCII；为空则不接管）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_text: Option<String>,
+    /// 临时胶囊底色
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_bg_color: Option<String>,
+    /// 临时胶囊字色
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_fg_color: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AlertsConfig {
@@ -264,6 +352,12 @@ pub struct AlertsConfig {
     pub quiet_end_hour: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_presets: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub event_repeats: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub reminders: Vec<ReminderRuleConfig>,
+    #[serde(default)]
+    pub custom_presets: Vec<CustomBuzzerPreset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -290,6 +384,8 @@ fn default_agent_profile(
             text_bottom_color: None,
             max_display_seconds: Some(0),
             stale_timeout_seconds: Some(300),
+            sound_id: None,
+            sound_repeat: None,
         },
     );
     states.insert(
@@ -301,6 +397,8 @@ fn default_agent_profile(
             text_bottom_color: None,
             max_display_seconds: Some(0),
             stale_timeout_seconds: Some(1800),
+            sound_id: None,
+            sound_repeat: None,
         },
     );
     states.insert(
@@ -312,6 +410,8 @@ fn default_agent_profile(
             text_bottom_color: None,
             max_display_seconds: Some(10),
             stale_timeout_seconds: Some(0),
+            sound_id: None,
+            sound_repeat: None,
         },
     );
     states.insert(
@@ -323,6 +423,8 @@ fn default_agent_profile(
             text_bottom_color: None,
             max_display_seconds: Some(15),
             stale_timeout_seconds: Some(0),
+            sound_id: None,
+            sound_repeat: None,
         },
     );
     states.insert(
@@ -334,6 +436,8 @@ fn default_agent_profile(
             text_bottom_color: None,
             max_display_seconds: Some(10),
             stale_timeout_seconds: Some(0),
+            sound_id: None,
+            sound_repeat: None,
         },
     );
 
@@ -402,12 +506,11 @@ impl Default for DaemonConfig {
         );
 
         let mut event_presets = BTreeMap::new();
-        event_presets.insert(
-            "waiting_confirmation".to_string(),
-            Some("double_beep".to_string()),
-        );
-        event_presets.insert("completed".to_string(), Some("triad_up".to_string()));
-        event_presets.insert("failed".to_string(), Some("low_warn".to_string()));
+        event_presets.insert("working".to_string(), None);
+        event_presets.insert("waiting_confirmation".to_string(), None);
+        event_presets.insert("completed".to_string(), None);
+        event_presets.insert("failed".to_string(), None);
+        event_presets.insert("interrupted".to_string(), None);
 
         Self {
             schema_version: 1,
@@ -448,6 +551,9 @@ impl Default for DaemonConfig {
                 quiet_start_hour: 22,
                 quiet_end_hour: 8,
                 event_presets: Some(event_presets),
+                event_repeats: BTreeMap::new(),
+                reminders: Vec::new(),
+                custom_presets: Vec::new(),
             },
             bridge: BridgeConfig {
                 port: 17307,
@@ -650,6 +756,73 @@ impl DaemonConfig {
             return Err(ConfigError::Validation(
                 "静音时段小时数必须在 0..=23 之间".into(),
             ));
+        }
+        for preset in &self.alerts.custom_presets {
+            if preset.id.trim().is_empty() || preset.name.trim().is_empty() {
+                return Err(ConfigError::Validation("自定义蜂鸣音效缺少 ID 或名称".into()));
+            }
+            if !(1..=5).contains(&preset.repeat) {
+                return Err(ConfigError::Validation(format!(
+                    "自定义音效 [{}] 的循环次数必须在 1..=5 之间",
+                    preset.name
+                )));
+            }
+            if preset.steps.is_empty() || preset.steps.len() > 16 {
+                return Err(ConfigError::Validation(format!(
+                    "自定义音效 [{}] 的步骤数必须在 1..=16 之间",
+                    preset.name
+                )));
+            }
+        }
+        for rule in &self.alerts.reminders {
+            if !matches!(
+                rule.kind.as_str(),
+                "timer_once" | "timer_interval" | "schedule_daily" | "schedule_once" | "hourly"
+            ) {
+                return Err(ConfigError::Validation(format!(
+                    "提醒 [{}] 的类型无效: {}",
+                    rule.name, rule.kind
+                )));
+            }
+            if rule.hour > 23 || rule.minute > 59 {
+                return Err(ConfigError::Validation(format!(
+                    "提醒 [{}] 的定时时间越界",
+                    rule.name
+                )));
+            }
+            if rule.hourly_start_hour > 23 || rule.hourly_end_hour > 23 {
+                return Err(ConfigError::Validation(format!(
+                    "提醒 [{}] 的整点时段越界",
+                    rule.name
+                )));
+            }
+            if rule.face_ids.len() > 16
+                || rule
+                    .face_ids
+                    .iter()
+                    .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
+            {
+                return Err(ConfigError::Validation(format!(
+                    "提醒 [{}] 的表情播放列表包含无效 wire_id 或超过 16 项",
+                    rule.name
+                )));
+            }
+            if let Some(bg) = &rule.tag_bg_color {
+                if !is_hex_color(bg) {
+                    return Err(ConfigError::Validation(format!(
+                        "提醒 [{}] 的胶囊底色无效",
+                        rule.name
+                    )));
+                }
+            }
+            if let Some(fg) = &rule.tag_fg_color {
+                if !is_hex_color(fg) {
+                    return Err(ConfigError::Validation(format!(
+                        "提醒 [{}] 的胶囊字色无效",
+                        rule.name
+                    )));
+                }
+            }
         }
         if self.bridge.port != 17307 {
             return Err(ConfigError::Validation(
