@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   FolderOpen,
@@ -156,6 +157,10 @@ export function AgentSettingsPanel({
 
   const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? 'codex');
   const [activeStateKey, setActiveStateKey] = useState<AgentVisualStateKey>('working');
+  const [activeColorPopover, setActiveColorPopover] = useState<
+    'status_text' | 'status_bar' | 'source_chip' | null
+  >(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const [addingCustom, setAddingCustom] = useState(false);
   const [newAgentId, setNewAgentId] = useState('');
   const [newAgentLabel, setNewAgentLabel] = useState('');
@@ -179,6 +184,20 @@ export function AgentSettingsPanel({
   useEffect(() => {
     setRuntimeDirDraft(config.agentRuntime.runtimeDir ?? '');
   }, [config.agentRuntime.runtimeDir]);
+
+  useEffect(() => {
+    if (!activeColorPopover) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        previewContainerRef.current &&
+        !previewContainerRef.current.contains(e.target as Node)
+      ) {
+        setActiveColorPopover(null);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [activeColorPopover]);
 
   useEffect(() => {
     let active = true;
@@ -650,6 +669,8 @@ export function AgentSettingsPanel({
   const stateTabMeta = STATE_TABS.find((t) => t.key === activeStateKey) ?? STATE_TABS[0];
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
   const barColor = currentStateRule.barColor ?? stateTabMeta.defaultBar;
+  const textTopColor = currentStateRule.textTopColor ?? '#FFFFFF';
+  const textBottomColor = currentStateRule.textBottomColor ?? '#86D2FF';
   const faceIds = currentStateRule.faceIds ?? [];
   const maxSec = currentStateRule.maxDisplaySeconds ?? stateTabMeta.defaultSec;
   const staleTimeoutSec =
@@ -663,320 +684,323 @@ export function AgentSettingsPanel({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* 1. 顶部 Runtime 连接状态条 + 配置入口图标 + 总开关 */}
-      <section className="mica-card flex items-center justify-between gap-3 rounded-[14px] px-4 py-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900">
-            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${headerDotClass}`} />
-            <span className="truncate">
-              Agent_Status_Runtime {effectiveStatusLabel}
-            </span>
-          </div>
-          <p className="mt-0.5 truncate font-mono-num text-[11px] text-slate-500">
-            {isConnected && ingress?.endpointUrl
-              ? `${ingress.endpointUrl}${ingress.epoch ? ` · Epoch ${ingress.epoch}` : ''}${ingress.runtimeVersion ? ` · v${ingress.runtimeVersion}` : ''} · 已收 ${ingress.factCount} 条事件`
-              : ingress?.connectionFilePath ?? '%APPDATA%\\AgentStatusRuntime\\private\\connection.json'}
-          </p>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2.5">
-          <button
-            type="button"
-            title="Agent_Status_Runtime 服务配置与修复指引"
-            aria-label="打开 Agent_Status_Runtime 配置与修复指引"
-            aria-expanded={serviceConfigOpen}
-            onClick={() => setServiceConfigOpen((v) => !v)}
-            className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition ${
-              serviceConfigOpen
-                ? 'border-[#ff5b1c]/50 bg-[#ff5b1c]/12 text-[#ff5b1c]'
-                : 'border-black/[0.08] bg-white/70 text-slate-700 hover:border-slate-300 hover:bg-white hover:text-slate-950'
-            }`}
-          >
-            <VerticalSlidersIcon className="h-[17px] w-[17px]" />
-            {hasServiceIssue && (
-              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#ff5b1c] ring-2 ring-white" />
-            )}
-          </button>
-
-          <ToggleSwitch
-            checked={config.agentRuntime.enabled}
-            ariaLabel="启用 Agent 联动"
-            onChange={(val) =>
-              onUpdateConfig((c) => ({
-                ...c,
-                agentRuntime: { ...c.agentRuntime, enabled: val },
-              }))
-            }
-          />
-        </div>
-      </section>
-
-      {/* 1.5 服务配置与修复指引抽屉面板 */}
-      {serviceConfigOpen && (
-        <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <VerticalSlidersIcon className="h-4 w-4 text-[#ff5b1c]" />
-              <span className="text-[13px] font-semibold text-slate-900">
-                Agent_Status_Runtime 服务配置与诊断
+      {/* 1. 全局设置卡片：Agent_Status_Runtime 连接状态 + 配置诊断抽屉 + 多 Agent 并行切换 */}
+      <section className="mica-card flex flex-col rounded-[14px]">
+        {/* 顶部 Runtime 连接状态行 */}
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${headerDotClass}`} />
+              <span className="truncate">
+                Agent_Status_Runtime {effectiveStatusLabel}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={reconnecting || serviceBusy !== null}
-                onClick={() => void handleReconnect()}
-                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
-                {reconnecting ? '检测中…' : '重新检测'}
-              </button>
-              <button
-                type="button"
-                disabled={serviceBusy !== null}
-                onClick={() => void handleRestartRuntime()}
-                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-[#d94a12] disabled:opacity-50"
-              >
-                <Power className={`h-3.5 w-3.5 ${serviceBusy === 'restart' ? 'animate-pulse' : ''}`} />
-                {serviceBusy === 'restart'
-                  ? '重启中…'
-                  : isConnected || ingress?.runtimePid
-                    ? '重启服务'
-                    : '启动服务'}
-              </button>
-              {(isConnected || Boolean(ingress?.runtimePid)) && (
+            <p className="mt-0.5 truncate font-mono-num text-[11px] text-slate-500">
+              {isConnected && ingress?.endpointUrl
+                ? `${ingress.endpointUrl}${ingress.epoch ? ` · Epoch ${ingress.epoch}` : ''}${ingress.runtimeVersion ? ` · v${ingress.runtimeVersion}` : ''} · 已收 ${ingress.factCount} 条事件`
+                : ingress?.connectionFilePath ?? '%APPDATA%\\AgentStatusRuntime\\private\\connection.json'}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              title="Agent_Status_Runtime 服务配置与修复指引"
+              aria-label="打开 Agent_Status_Runtime 配置与修复指引"
+              aria-expanded={serviceConfigOpen}
+              onClick={() => setServiceConfigOpen((v) => !v)}
+              className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition ${
+                serviceConfigOpen
+                  ? 'border-[#ff5b1c]/50 bg-[#ff5b1c]/12 text-[#ff5b1c]'
+                  : 'border-black/[0.08] bg-white/70 text-slate-700 hover:border-slate-300 hover:bg-white hover:text-slate-950'
+              }`}
+            >
+              <VerticalSlidersIcon className="h-[17px] w-[17px]" />
+              {hasServiceIssue && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[#ff5b1c] ring-2 ring-white" />
+              )}
+            </button>
+
+            <ToggleSwitch
+              checked={config.agentRuntime.enabled}
+              ariaLabel="启用 Agent 联动"
+              onChange={(val) =>
+                onUpdateConfig((c) => ({
+                  ...c,
+                  agentRuntime: { ...c.agentRuntime, enabled: val },
+                }))
+              }
+            />
+          </div>
+        </div>
+
+        {/* 展开的服务配置与修复指引区 */}
+        {serviceConfigOpen && (
+          <div className="flex flex-col gap-3 border-t border-black/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <VerticalSlidersIcon className="h-4 w-4 text-[#ff5b1c]" />
+                <span className="text-[13px] font-semibold text-slate-900">
+                  Agent_Status_Runtime 服务配置与诊断
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={reconnecting || serviceBusy !== null}
+                  onClick={() => void handleReconnect()}
+                  className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                  {reconnecting ? '检测中…' : '重新检测'}
+                </button>
                 <button
                   type="button"
                   disabled={serviceBusy !== null}
-                  onClick={() => void handleStopRuntime()}
-                  className="mica-btn-danger flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
+                  onClick={() => void handleRestartRuntime()}
+                  className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-[#d94a12] disabled:opacity-50"
                 >
-                  <Square className="h-3 w-3 fill-current" />
-                  {serviceBusy === 'stop' ? '停止中…' : '停止服务'}
+                  <Power className={`h-3.5 w-3.5 ${serviceBusy === 'restart' ? 'animate-pulse' : ''}`} />
+                  {serviceBusy === 'restart'
+                    ? '重启中…'
+                    : isConnected || ingress?.runtimePid
+                      ? '重启服务'
+                      : '启动服务'}
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void handleOpenRuntimeDir()}
-                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                打开目录
-              </button>
-              <button
-                type="button"
-                aria-label="关闭配置面板"
-                onClick={() => setServiceConfigOpen(false)}
-                className="cursor-pointer rounded-[7px] p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {serviceActionMsg && (
-            <div
-              className={`rounded-[9px] px-3 py-1.5 text-[11.5px] ${
-                serviceActionMsg.isError
-                  ? 'bg-red-50/90 text-red-700'
-                  : 'bg-emerald-50/90 text-emerald-700'
-              }`}
-            >
-              {serviceActionMsg.text}
-            </div>
-          )}
-
-          {/* 诊断摘要 */}
-          <div className="grid grid-cols-2 gap-2 rounded-[10px] border border-black/[0.05] bg-white/55 p-3 text-[11.5px]">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500">当前状态</span>
-              <span className="font-medium text-slate-800">{effectiveStatusLabel}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500">发现文件</span>
-              <span className="font-medium text-slate-800">
-                {ingress?.connectionFileExists ? '已找到' : '未找到'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500">本地端点</span>
-              <span className="truncate font-mono-num text-slate-700">
-                {ingress?.endpointUrl ?? '—'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-500">运行元数据</span>
-              <span className="truncate font-mono-num text-slate-700">
-                {ingress?.runtimePid ? `PID ${ingress.runtimePid}` : 'PID —'}
-                {ingress?.epoch ? ` · Epoch ${ingress.epoch}` : ''}
-              </span>
-            </div>
-            {ingress?.runtimeExePath && (
-              <div className="col-span-2 flex items-center justify-between gap-3 border-t border-black/[0.04] pt-1.5">
-                <span className="shrink-0 text-slate-500">服务程序路径</span>
-                <span
-                  className="truncate font-mono-num text-[11px] text-slate-600"
-                  title={ingress.runtimeExePath}
-                >
-                  {ingress.runtimeExePath}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* 连接正常提示 或 异常修复指引 */}
-          {isConnected ? (
-            <div className="flex items-center gap-2.5 rounded-[10px] border border-emerald-200/80 bg-emerald-50/75 px-3.5 py-2.5 text-[12px] text-emerald-800">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-              <span>
-                服务连接正常，已接入 <span className="font-mono-num">/v3/events</span> 实时事件流，下方各 Agent 卡片将同步显示真实监测状态。
-              </span>
-            </div>
-          ) : repairGuide ? (
-            <div className="flex flex-col gap-2 rounded-[10px] border border-amber-200/90 bg-amber-50/75 px-3.5 py-3 text-[12px] text-amber-950">
-              <div className="flex items-center gap-2 font-semibold text-amber-900">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                <span>修复指引：{repairGuide.title}</span>
-              </div>
-              {ingress?.detail && (
-                <p className="rounded-[7px] bg-white/70 px-2.5 py-1.5 font-mono-num text-[11px] text-amber-900/90">
-                  {ingress.detail}
-                </p>
-              )}
-              <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-amber-900/90">
-                {repairGuide.steps.map((step, i) => (
-                  <li key={i}>{step}</li>
-                ))}
-              </ol>
-            </div>
-          ) : null}
-
-          {/* 自定义发现目录覆盖 */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
-            <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <label className="text-[11.5px] font-medium text-slate-600">
-                自定义 Runtime 发现目录（留空则使用默认 %APPDATA%\AgentStatusRuntime）
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={runtimeDirDraft}
-                  onChange={(e) => setRuntimeDirDraft(e.target.value)}
-                  placeholder="例如 C:\Users\you\AppData\Roaming\AgentStatusRuntime"
-                  className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[11.5px] text-slate-800 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSaveRuntimeDir(runtimeDirDraft)}
-                  className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#e54f15]"
-                >
-                  保存路径
-                </button>
-                {config.agentRuntime.runtimeDir && (
+                {(isConnected || Boolean(ingress?.runtimePid)) && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setRuntimeDirDraft('');
-                      handleSaveRuntimeDir(null);
-                    }}
-                    className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1.5 text-[11.5px] text-slate-600"
+                    disabled={serviceBusy !== null}
+                    onClick={() => void handleStopRuntime()}
+                    className="mica-btn-danger flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
                   >
-                    恢复默认
+                    <Square className="h-3 w-3 fill-current" />
+                    {serviceBusy === 'stop' ? '停止中…' : '停止服务'}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void handleOpenRuntimeDir()}
+                  className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  打开目录
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭配置面板"
+                  onClick={() => setServiceConfigOpen(false)}
+                  className="cursor-pointer rounded-[7px] p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {serviceActionMsg && (
+              <div
+                className={`rounded-[9px] px-3 py-1.5 text-[11.5px] ${
+                  serviceActionMsg.isError
+                    ? 'bg-red-50/90 text-red-700'
+                    : 'bg-emerald-50/90 text-emerald-700'
+                }`}
+              >
+                {serviceActionMsg.text}
+              </div>
+            )}
+
+            {/* 诊断摘要 */}
+            <div className="grid grid-cols-2 gap-2 rounded-[10px] border border-black/[0.05] bg-white/55 p-3 text-[11.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">当前状态</span>
+                <span className="font-medium text-slate-800">{effectiveStatusLabel}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">发现文件</span>
+                <span className="font-medium text-slate-800">
+                  {ingress?.connectionFileExists ? '已找到' : '未找到'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">本地端点</span>
+                <span className="truncate font-mono-num text-slate-700">
+                  {ingress?.endpointUrl ?? '—'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500">运行元数据</span>
+                <span className="truncate font-mono-num text-slate-700">
+                  {ingress?.runtimePid ? `PID ${ingress.runtimePid}` : 'PID —'}
+                  {ingress?.epoch ? ` · Epoch ${ingress.epoch}` : ''}
+                </span>
+              </div>
+              {ingress?.runtimeExePath && (
+                <div className="col-span-2 flex items-center justify-between gap-3 border-t border-black/[0.04] pt-1.5">
+                  <span className="shrink-0 text-slate-500">服务程序路径</span>
+                  <span
+                    className="truncate font-mono-num text-[11px] text-slate-600"
+                    title={ingress.runtimeExePath}
+                  >
+                    {ingress.runtimeExePath}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* 连接正常提示 或 异常修复指引 */}
+            {isConnected ? (
+              <div className="flex items-center gap-2.5 rounded-[10px] border border-emerald-200/80 bg-emerald-50/75 px-3.5 py-2.5 text-[12px] text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>
+                  服务连接正常，已接入 <span className="font-mono-num">/v3/events</span> 实时事件流，下方各 Agent 卡片将同步显示真实监测状态。
+                </span>
+              </div>
+            ) : repairGuide ? (
+              <div className="flex flex-col gap-2 rounded-[10px] border border-amber-200/90 bg-amber-50/75 px-3.5 py-3 text-[12px] text-amber-950">
+                <div className="flex items-center gap-2 font-semibold text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <span>修复指引：{repairGuide.title}</span>
+                </div>
+                {ingress?.detail && (
+                  <p className="rounded-[7px] bg-white/70 px-2.5 py-1.5 font-mono-num text-[11px] text-amber-900/90">
+                    {ingress.detail}
+                  </p>
+                )}
+                <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-amber-900/90">
+                  {repairGuide.steps.map((step, i) => (
+                    <li key={i}>{step}</li>
+                  ))}
+                </ol>
+              </div>
+            ) : null}
+
+            {/* 自定义发现目录覆盖 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <label className="text-[11.5px] font-medium text-slate-600">
+                  自定义 Runtime 发现目录（留空则使用默认 %APPDATA%\AgentStatusRuntime）
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={runtimeDirDraft}
+                    onChange={(e) => setRuntimeDirDraft(e.target.value)}
+                    placeholder="例如 C:\Users\you\AppData\Roaming\AgentStatusRuntime"
+                    className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[11.5px] text-slate-800 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSaveRuntimeDir(runtimeDirDraft)}
+                    className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#e54f15]"
+                  >
+                    保存路径
+                  </button>
+                  {config.agentRuntime.runtimeDir && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRuntimeDirDraft('');
+                        handleSaveRuntimeDir(null);
+                      }}
+                      className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1.5 text-[11.5px] text-slate-600"
+                    >
+                      恢复默认
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
-        </section>
-      )}
+        )}
 
-      {/* 1.8 多 Agent 并行全局切换策略栏 */}
-      <section
-        className={`mica-card flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] px-4 py-2.5 transition-opacity ${
-          !config.agentRuntime.enabled ? 'opacity-60' : ''
-        }`}
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="text-[12.5px] font-semibold text-slate-800">多 Agent 并行切换</span>
-          <div
-            role="radiogroup"
-            aria-label="多 Agent 并行切换模式"
-            className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5 text-[11.5px]"
-          >
-            {(
-              [
-                {
-                  id: 'latest_active',
-                  label: '最新活跃优先',
-                  hint: '当前活跃 Agent 持续动作时刷新保护期保持显示；超过保护时间无动作再切换到最新有动作的 Agent',
-                },
-                {
-                  id: 'carousel',
-                  label: '固定时间切换',
-                  hint: '同优先级多 Agent 按固定间隔依次轮播显示',
-                },
-              ] as const
-            ).map((opt) => {
-              const active =
-                (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={opt.hint}
-                  onClick={() =>
-                    onUpdateConfig((c) => ({
-                      ...c,
-                      agentRuntime: {
-                        ...c.agentRuntime,
-                        parallelSwitchMode: opt.id,
-                      },
-                    }))
-                  }
-                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 font-medium transition ${
-                    active
-                      ? 'bg-white text-[#ff5b1c] shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
+        {/* 多 Agent 并行全局切换策略行（合并在同一全局卡片内） */}
         <div
-          className="flex items-center gap-1.5"
-          title={
-            (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
-              ? '当前显示 Agent 有新动作即刷新保护期，保护期内不会被其他同级 Agent 抢屏'
-              : '多个同级活跃 Agent 的固定轮播切换间隔'
-          }
+          className={`flex flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.05] px-4 py-2.5 transition-opacity ${
+            !config.agentRuntime.enabled ? 'opacity-60' : ''
+          }`}
         >
-          <span className="text-[12px] font-medium text-slate-600">
-            {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
-              ? '保护时间'
-              : '切换间隔'}
-          </span>
-          <input
-            type="number"
-            min={1}
-            max={300}
-            value={config.agentRuntime.parallelSwitchSeconds ?? 10}
-            onChange={(e) => {
-              const parsed = Math.max(1, Math.min(300, Number(e.target.value) || 10));
-              onUpdateConfig((c) => ({
-                ...c,
-                agentRuntime: {
-                  ...c.agentRuntime,
-                  parallelSwitchSeconds: parsed,
-                },
-              }));
-            }}
-            className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-          />
-          <span className="text-[11.5px] text-slate-500">秒</span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-[12.5px] font-semibold text-slate-800">多 Agent 并行切换</span>
+            <div
+              role="radiogroup"
+              aria-label="多 Agent 并行切换模式"
+              className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5 text-[11.5px]"
+            >
+              {(
+                [
+                  {
+                    id: 'latest_active',
+                    label: '最新活跃优先',
+                    hint: '当前活跃 Agent 持续动作时刷新保护期保持显示；超过保护时间无动作再切换到最新有动作的 Agent',
+                  },
+                  {
+                    id: 'carousel',
+                    label: '固定时间切换',
+                    hint: '同优先级多 Agent 按固定间隔依次轮播显示',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active =
+                  (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.hint}
+                    onClick={() =>
+                      onUpdateConfig((c) => ({
+                        ...c,
+                        agentRuntime: {
+                          ...c.agentRuntime,
+                          parallelSwitchMode: opt.id,
+                        },
+                      }))
+                    }
+                    className={`cursor-pointer rounded-[6px] px-2.5 py-1 font-medium transition ${
+                      active
+                        ? 'bg-white text-[#ff5b1c] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div
+            className="flex items-center gap-1.5"
+            title={
+              (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+                ? '当前显示 Agent 有新动作即刷新保护期，保护期内不会被其他同级 Agent 抢屏'
+                : '多个同级活跃 Agent 的固定轮播切换间隔'
+            }
+          >
+            <span className="text-[12px] font-medium text-slate-600">
+              {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+                ? '保护时间'
+                : '切换间隔'}
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={300}
+              value={config.agentRuntime.parallelSwitchSeconds ?? 10}
+              onChange={(e) => {
+                const parsed = Math.max(1, Math.min(300, Number(e.target.value) || 10));
+                onUpdateConfig((c) => ({
+                  ...c,
+                  agentRuntime: {
+                    ...c.agentRuntime,
+                    parallelSwitchSeconds: parsed,
+                  },
+                }));
+              }}
+              className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+            />
+            <span className="text-[11.5px] text-slate-500">秒</span>
+          </div>
         </div>
       </section>
 
@@ -1152,46 +1176,321 @@ export function AgentSettingsPanel({
             </div>
           </div>
 
-          {/* 迷你黑底 2.79" 实时状态栏预览 */}
-          <div className="flex items-center justify-between rounded-[11px] border border-slate-800/80 bg-[#0b1018] px-4 py-2.5 text-white shadow-inner">
-            <div className="flex items-center gap-3">
-              <span
-                className="h-8 w-1.5 rounded-full"
-                style={{ backgroundColor: barColor }}
-              />
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono-num text-[11px] font-semibold"
+          {/* 实机底部状态+来源+计时一栏仿真预览（点击组件弹出浮窗调色） */}
+          <div ref={previewContainerRef} className="relative">
+            <div className="flex items-center justify-between gap-4 rounded-[12px] border border-slate-800/90 bg-[#080c12] px-5 py-3 text-white shadow-inner">
+              <div className="flex items-center gap-6">
+                {/* 左侧：状态文字 + 底部水平状态条（还原实机左下布局） */}
+                <div className="flex min-w-[84px] flex-col items-center gap-1">
+                  <button
+                    type="button"
+                    title="点击调整状态文字渐变配色"
+                    onClick={() =>
+                      setActiveColorPopover((cur) =>
+                        cur === 'status_text' ? null : 'status_text',
+                      )
+                    }
+                    className={`cursor-pointer rounded-[6px] px-1.5 py-0.5 transition ${
+                      activeColorPopover === 'status_text'
+                        ? 'ring-2 ring-[#ff5b1c]/80'
+                        : 'hover:ring-1 hover:ring-white/30'
+                    }`}
+                  >
+                    <span
+                      className="block bg-clip-text text-[18px] leading-tight font-bold tracking-[0.06em] text-transparent"
+                      style={{
+                        backgroundImage: `linear-gradient(180deg, ${textTopColor}, ${textBottomColor})`,
+                      }}
+                    >
+                      {stateTabMeta.label}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    title="点击调整状态条颜色"
+                    onClick={() =>
+                      setActiveColorPopover((cur) =>
+                        cur === 'status_bar' ? null : 'status_bar',
+                      )
+                    }
+                    className={`cursor-pointer rounded-full px-2 py-1 transition ${
+                      activeColorPopover === 'status_bar'
+                        ? 'bg-white/10 ring-2 ring-[#ff5b1c]/80'
+                        : 'hover:bg-white/10'
+                    }`}
+                  >
+                    <span
+                      className="block h-[4px] w-12 rounded-full"
+                      style={{ backgroundColor: barColor }}
+                    />
+                  </button>
+                </div>
+
+                {/* 中右：来源胶囊 + 计时胶囊（还原实机底部双胶囊） */}
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    title="点击调整圆点与来源胶囊配色"
+                    onClick={() =>
+                      setActiveColorPopover((cur) =>
+                        cur === 'source_chip' ? null : 'source_chip',
+                      )
+                    }
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-1.5 font-mono-num text-[13px] font-bold tracking-wide transition ${
+                      activeColorPopover === 'source_chip'
+                        ? 'ring-2 ring-[#ff5b1c]'
+                        : 'hover:ring-2 hover:ring-white/35'
+                    }`}
                     style={{
-                      backgroundColor: selectedProfile.chipBgColor ?? '#242933',
+                      backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
                       color: selectedProfile.chipFgColor ?? '#F8FAFC',
                     }}
                   >
                     <span
-                      className="h-2 w-2 rounded-full"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
                       style={{ backgroundColor: selectedProfile.dotColor }}
                     />
-                    {selectedProfile.label}
+                    <span>{selectedProfile.label}</span>
+                  </button>
+
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2a384c] px-3 py-1.5 font-mono-num text-[12.5px] font-bold text-[#e2ecf8]">
+                    <Clock className="h-3.5 w-3.5 text-[#c8dcf2]" />
+                    20 s
                   </span>
-                  <span className="font-mono-num text-[11px] text-slate-400">01:24</span>
                 </div>
-                <span className="font-mono-num text-[13.5px] font-bold tracking-wider text-slate-100">
-                  {stateTabMeta.screenText}
+              </div>
+
+              <div className="flex flex-col items-end gap-0.5 text-right">
+                <span className="text-[10.5px] text-slate-400">点击左侧元素调色</span>
+                <span className="font-mono-num text-[11px] text-slate-500">
+                  表情：{faceIds.length > 0 ? faceIds.map((n) => `#${n}`).join(' → ') : '默认'}
                 </span>
               </div>
             </div>
 
-            <div className="font-mono-num text-[11.5px] text-slate-400">
-              表情序列：
-              {faceIds.length > 0 ? faceIds.map((n) => `#${n}`).join(' → ') : '默认'}
-            </div>
+            {/* 点击预览元素弹出的配色浮窗 */}
+            {activeColorPopover === 'status_text' && (
+              <div className="absolute left-2 top-full z-30 mt-2 w-72 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-slate-900">
+                    状态文字渐变色（{stateTabMeta.label}）
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="恢复默认渐变色"
+                      onClick={() =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          textTopColor: undefined,
+                          textBottomColor: undefined,
+                        }))
+                      }
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveColorPopover(null)}
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">顶部颜色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={textTopColor}
+                        onChange={(e) =>
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            textTopColor: e.target.value.toUpperCase(),
+                            textBottomColor: r.textBottomColor ?? textBottomColor,
+                          }))
+                        }
+                        className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="font-mono-num text-[11px] text-slate-700">
+                        {textTopColor}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">底部颜色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={textBottomColor}
+                        onChange={(e) =>
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            textTopColor: r.textTopColor ?? textTopColor,
+                            textBottomColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="font-mono-num text-[11px] text-slate-700">
+                        {textBottomColor}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeColorPopover === 'status_bar' && (
+              <div className="absolute left-2 top-full z-30 mt-2 w-72 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-slate-900">
+                    状态条颜色（{stateTabMeta.label}）
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="恢复状态默认颜色"
+                      onClick={() =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          barColor: stateTabMeta.defaultBar,
+                        }))
+                      }
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveColorPopover(null)}
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                    <input
+                      type="color"
+                      value={barColor}
+                      onChange={(e) =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          barColor: e.target.value.toUpperCase(),
+                        }))
+                      }
+                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
+                    />
+                    <span className="font-mono-num text-[11px] text-slate-700">{barColor}</span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {BAR_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        title={preset}
+                        onClick={() =>
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            barColor: preset,
+                          }))
+                        }
+                        className="h-5 w-5 cursor-pointer rounded-full border border-black/15 transition-transform hover:scale-110"
+                        style={{ backgroundColor: preset }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeColorPopover === 'source_chip' && (
+              <div className="absolute left-32 top-full z-30 mt-2 w-80 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-slate-900">
+                    来源圆点与胶囊配色（{selectedProfile.label}）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveColorPopover(null)}
+                    className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">圆点色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
+                      <input
+                        type="color"
+                        value={selectedProfile.dotColor}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            dotColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
+                        {selectedProfile.dotColor}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊底色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
+                      <input
+                        type="color"
+                        value={selectedProfile.chipBgColor ?? '#2A384C'}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            chipBgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
+                        {selectedProfile.chipBgColor ?? '#2A384C'}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊字色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
+                      <input
+                        type="color"
+                        value={selectedProfile.chipFgColor ?? '#F8FAFC'}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            chipFgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
+                        {selectedProfile.chipFgColor ?? '#F8FAFC'}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* 来源外观配置（跨状态共用） */}
-          <div className="grid grid-cols-12 items-end gap-3">
-            <div className="col-span-4 flex flex-col gap-1">
-              <label className="text-[11.5px] font-medium text-slate-600">
+          {/* 来源显示名（配色已整合至上方预览区点击弹出） */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <label className="text-[12px] font-medium text-slate-600">
                 来源显示名（1–16 位 ASCII）
               </label>
               <input
@@ -1202,74 +1501,17 @@ export function AgentSettingsPanel({
                   if (!next) return;
                   updateProfile(effectiveSelectedId, (p) => ({ ...p, label: next }));
                 }}
-                className="mica-btn rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12.5px] text-slate-900 outline-none"
+                className="mica-btn w-48 rounded-[8px] px-2.5 py-1 font-mono-num text-[12.5px] text-slate-900 outline-none"
               />
             </div>
-
-            <div className="col-span-2 flex flex-col gap-1">
-              <label className="text-[11.5px] font-medium text-slate-600">圆点色</label>
-              <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                <input
-                  type="color"
-                  value={selectedProfile.dotColor}
-                  onChange={(e) =>
-                    updateProfile(effectiveSelectedId, (p) => ({
-                      ...p,
-                      dotColor: e.target.value.toUpperCase(),
-                    }))
-                  }
-                  className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span className="truncate font-mono-num text-[11px] text-slate-600">
-                  {selectedProfile.dotColor}
-                </span>
-              </label>
-            </div>
-
-            <div className="col-span-3 flex flex-col gap-1">
-              <label className="text-[11.5px] font-medium text-slate-600">胶囊底色</label>
-              <label className="mica-btn flex cursor-pointer items-center gap-2 rounded-[8px] px-2 py-1">
-                <input
-                  type="color"
-                  value={selectedProfile.chipBgColor ?? '#242933'}
-                  onChange={(e) =>
-                    updateProfile(effectiveSelectedId, (p) => ({
-                      ...p,
-                      chipBgColor: e.target.value.toUpperCase(),
-                    }))
-                  }
-                  className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span className="font-mono-num text-[11px] text-slate-600">
-                  {selectedProfile.chipBgColor ?? '#242933'}
-                </span>
-              </label>
-            </div>
-
-            <div className="col-span-3 flex flex-col gap-1">
-              <label className="text-[11.5px] font-medium text-slate-600">胶囊字色</label>
-              <label className="mica-btn flex cursor-pointer items-center gap-2 rounded-[8px] px-2 py-1">
-                <input
-                  type="color"
-                  value={selectedProfile.chipFgColor ?? '#F8FAFC'}
-                  onChange={(e) =>
-                    updateProfile(effectiveSelectedId, (p) => ({
-                      ...p,
-                      chipFgColor: e.target.value.toUpperCase(),
-                    }))
-                  }
-                  className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                />
-                <span className="font-mono-num text-[11px] text-slate-600">
-                  {selectedProfile.chipFgColor ?? '#F8FAFC'}
-                </span>
-              </label>
-            </div>
+            <span className="text-[11px] text-slate-400">
+              点击上方黑色预览中的状态文字、状态条或来源胶囊即可弹出调色
+            </span>
           </div>
 
           {/* 按状态独立配置子卡 */}
           <div className="rounded-[10px] border border-black/[0.06] bg-white/60 p-3">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
                 {STATE_TABS.map((tab) => {
                   const selected = activeStateKey === tab.key;
@@ -1289,108 +1531,55 @@ export function AgentSettingsPanel({
                   );
                 })}
               </div>
-              <span className="text-[11px] text-slate-400">
-                为「{stateTabMeta.label}」独立设置样式与动画
-              </span>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5" title="从进入该状态起算，最长显示 N 秒（0 不限）">
+                  <span className="text-[12px] font-medium text-slate-700">最长显示</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3600}
+                    value={maxSec}
+                    onChange={(e) => {
+                      const parsed = Math.max(
+                        0,
+                        Math.min(3600, Number(e.target.value) || 0),
+                      );
+                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                        ...r,
+                        maxDisplaySeconds: parsed,
+                      }));
+                    }}
+                    className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+                  />
+                  <span className="text-[11px] text-slate-500">秒</span>
+                </div>
+
+                <div className="flex items-center gap-1.5" title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）">
+                  <span className="text-[12px] font-medium text-slate-700">超时时长</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={86400}
+                    value={staleTimeoutSec}
+                    onChange={(e) => {
+                      const parsed = Math.max(
+                        0,
+                        Math.min(86400, Number(e.target.value) || 0),
+                      );
+                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                        ...r,
+                        staleTimeoutSeconds: parsed,
+                      }));
+                    }}
+                    className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+                  />
+                  <span className="text-[11px] text-slate-500">秒（0 不限）</span>
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-col gap-3">
-              {/* 状态条颜色 + 最长显示时长 */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="text-[12px] font-medium text-slate-700">状态条颜色</span>
-                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1">
-                    <input
-                      type="color"
-                      value={barColor}
-                      onChange={(e) =>
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          barColor: e.target.value.toUpperCase(),
-                        }))
-                      }
-                      className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                    />
-                    <span className="font-mono-num text-[11px] text-slate-600">{barColor}</span>
-                  </label>
-                  <div className="flex items-center gap-1">
-                    {BAR_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        title={preset}
-                        onClick={() =>
-                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                            ...r,
-                            barColor: preset,
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer rounded-full border border-black/15 transition-transform hover:scale-110"
-                        style={{ backgroundColor: preset }}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    title="恢复状态默认颜色"
-                    onClick={() =>
-                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                        ...r,
-                        barColor: stateTabMeta.defaultBar,
-                      }))
-                    }
-                    className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1.5" title="从进入该状态起算，最长显示 N 秒（0 不限）">
-                    <span className="text-[12px] font-medium text-slate-700">最长显示</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={3600}
-                      value={maxSec}
-                      onChange={(e) => {
-                        const parsed = Math.max(
-                          0,
-                          Math.min(3600, Number(e.target.value) || 0),
-                        );
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          maxDisplaySeconds: parsed,
-                        }));
-                      }}
-                      className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-                    />
-                    <span className="text-[11px] text-slate-500">秒</span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5" title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）">
-                    <span className="text-[12px] font-medium text-slate-700">超时时长</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={86400}
-                      value={staleTimeoutSec}
-                      onChange={(e) => {
-                        const parsed = Math.max(
-                          0,
-                          Math.min(86400, Number(e.target.value) || 0),
-                        );
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          staleTimeoutSeconds: parsed,
-                        }));
-                      }}
-                      className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-                    />
-                    <span className="text-[11px] text-slate-500">秒（0 不限）</span>
-                  </div>
-                </div>
-              </div>
 
               {/* 表情/图片播放列表 */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.05] pt-2.5">
