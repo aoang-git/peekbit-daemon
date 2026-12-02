@@ -221,6 +221,17 @@ export type AgentIngressStatusCode =
   | 'error'
   | string;
 
+export interface AgentStatusLogEntry {
+  id: number;
+  timestampMs: number;
+  channel: 'ingress' | 'push' | 'system' | string;
+  level: 'info' | 'warn' | 'error' | string;
+  agentId?: string;
+  eventType: string;
+  summary: string;
+  dataPreview?: string;
+}
+
 export interface AgentIngressSnapshot {
   status: AgentIngressStatusCode;
   statusLabel: string;
@@ -229,11 +240,13 @@ export interface AgentIngressSnapshot {
   connectionFileExists: boolean;
   endpointUrl?: string;
   runtimePid?: number;
+  runtimeExePath?: string;
   runtimeVersion?: string;
   epoch?: string;
   lastEventAtMs?: number;
   factCount: number;
   agents: Record<string, AgentLiveStatus>;
+  recentLogs: AgentStatusLogEntry[];
 }
 
 export interface DaemonRuntimeSummary {

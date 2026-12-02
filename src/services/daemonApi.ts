@@ -256,6 +256,7 @@ const mockIngressSnapshot: AgentIngressSnapshot = {
   connectionFileExists: false,
   factCount: 0,
   agents: {},
+  recentLogs: [],
 };
 
 export async function getAgentIngressStatus(): Promise<AgentIngressSnapshot> {
@@ -266,6 +267,24 @@ export async function getAgentIngressStatus(): Promise<AgentIngressSnapshot> {
 export async function reconnectAgentRuntime(): Promise<AgentIngressSnapshot> {
   if (!isTauri()) return structuredClone(mockIngressSnapshot);
   return invoke<AgentIngressSnapshot>('reconnect_agent_runtime');
+}
+
+export async function clearAgentStatusLogs(): Promise<void> {
+  if (!isTauri()) {
+    mockIngressSnapshot.recentLogs = [];
+    return;
+  }
+  await invoke('clear_agent_status_logs');
+}
+
+export async function stopAgentRuntime(): Promise<AgentIngressSnapshot> {
+  if (!isTauri()) return structuredClone(mockIngressSnapshot);
+  return invoke<AgentIngressSnapshot>('stop_agent_runtime');
+}
+
+export async function restartAgentRuntime(): Promise<AgentIngressSnapshot> {
+  if (!isTauri()) return structuredClone(mockIngressSnapshot);
+  return invoke<AgentIngressSnapshot>('restart_agent_runtime');
 }
 
 export async function openAgentRuntimeDir(): Promise<void> {

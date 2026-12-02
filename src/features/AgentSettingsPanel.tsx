@@ -4,16 +4,22 @@ import {
   CheckCircle2,
   FolderOpen,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
+  ScrollText,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
+  clearAgentStatusLogs,
   getAgentIngressStatus,
   openAgentRuntimeDir,
   reconnectAgentRuntime,
+  restartAgentRuntime,
+  stopAgentRuntime,
 } from '../services/daemonApi';
 import type {
   AgentIngressSnapshot,
@@ -21,6 +27,7 @@ import type {
   AgentProfileConfig,
   AgentSourceMode,
   AgentStateOverride,
+  AgentStatusLogEntry,
   AgentVisualStateKey,
   DaemonConfig,
   DaemonRuntimeSummary,
@@ -140,6 +147,8 @@ export function AgentSettingsPanel({
     () => config.agentRuntime.runtimeDir ?? '',
   );
   const [reconnecting, setReconnecting] = useState(false);
+  const [serviceBusy, setServiceBusy] = useState<'stop' | 'restart' | null>(null);
+  const [logFilter, setLogFilter] = useState<'all' | 'ingress' | 'push' | 'system'>('all');
   const [serviceActionMsg, setServiceActionMsg] = useState<{
     text: string;
     isError?: boolean;
@@ -197,6 +206,58 @@ export function AgentSettingsPanel({
       flashServiceMsg(`打开目录失败: ${String(e)}`, true);
     }
   };
+
+  const handleStopRuntime = async () => {
+    setServiceBusy('stop');
+    try {
+      const snap = await stopAgentRuntime();
+      setIngress(snap);
+      flashServiceMsg('已停止 Agent_Status_Runtime 后台服务');
+    } catch (e) {
+      flashServiceMsg(`停止服务失败: ${String(e)}`, true);
+    } finally {
+      setServiceBusy(null);
+    }
+  };
+
+  const handleRestartRuntime = async () => {
+    setServiceBusy('restart');
+    try {
+      const snap = await restartAgentRuntime();
+      setIngress(snap);
+      flashServiceMsg(
+        snap.status === 'connected'
+          ? '已重启并重新连接到 Agent_Status_Runtime'
+          : '已触发服务重启，正在等待重新握手…',
+      );
+    } catch (e) {
+      flashServiceMsg(`重启服务失败: ${String(e)}`, true);
+    } finally {
+      setServiceBusy(null);
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await clearAgentStatusLogs();
+      setIngress((prev) => (prev ? { ...prev, recentLogs: [] } : prev));
+    } catch {
+      // ignore
+    }
+  };
+
+  const formatLogTime = (tsMs: number): string => {
+    const d = new Date(tsMs);
+    const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  };
+
+  const allLogs: AgentStatusLogEntry[] = ingress?.recentLogs ?? [];
+  const visibleLogs = (
+    logFilter === 'all' ? allLogs : allLogs.filter((item) => item.channel === logFilter)
+  )
+    .slice()
+    .reverse();
 
   const handleSaveRuntimeDir = (nextDir: string | null) => {
     const cleaned = nextDir?.trim() ? nextDir.trim() : null;
@@ -556,16 +617,40 @@ export function AgentSettingsPanel({
                 Agent_Status_Runtime 服务配置与诊断
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={reconnecting}
+                disabled={reconnecting || serviceBusy !== null}
                 onClick={() => void handleReconnect()}
                 className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
-                {reconnecting ? '检测中…' : '重新检测 / 重连'}
+                {reconnecting ? '检测中…' : '重新检测'}
               </button>
+              <button
+                type="button"
+                disabled={serviceBusy !== null}
+                onClick={() => void handleRestartRuntime()}
+                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-[#d94a12] disabled:opacity-50"
+              >
+                <Power className={`h-3.5 w-3.5 ${serviceBusy === 'restart' ? 'animate-pulse' : ''}`} />
+                {serviceBusy === 'restart'
+                  ? '重启中…'
+                  : isConnected || ingress?.runtimePid
+                    ? '重启服务'
+                    : '启动服务'}
+              </button>
+              {(isConnected || Boolean(ingress?.runtimePid)) && (
+                <button
+                  type="button"
+                  disabled={serviceBusy !== null}
+                  onClick={() => void handleStopRuntime()}
+                  className="mica-btn-danger flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  {serviceBusy === 'stop' ? '停止中…' : '停止服务'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleOpenRuntimeDir()}
@@ -622,6 +707,17 @@ export function AgentSettingsPanel({
                 {ingress?.epoch ? ` · Epoch ${ingress.epoch}` : ''}
               </span>
             </div>
+            {ingress?.runtimeExePath && (
+              <div className="col-span-2 flex items-center justify-between gap-3 border-t border-black/[0.04] pt-1.5">
+                <span className="shrink-0 text-slate-500">服务程序路径</span>
+                <span
+                  className="truncate font-mono-num text-[11px] text-slate-600"
+                  title={ingress.runtimeExePath}
+                >
+                  {ingress.runtimeExePath}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 连接正常提示 或 异常修复指引 */}
@@ -1145,6 +1241,113 @@ export function AgentSettingsPanel({
           </div>
         </section>
       )}
+
+      {/* 4. 底部状态日志（记录监控服务传入数据与后续实际设备推送） */}
+      <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ScrollText className="h-4 w-4 text-slate-600" />
+            <span className="text-[13px] font-semibold text-slate-900">状态日志</span>
+            <span className="rounded-full bg-black/[0.06] px-2 py-0.5 font-mono-num text-[10.5px] text-slate-600">
+              {visibleLogs.length}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: '全部' },
+                  { id: 'ingress', label: '服务传入' },
+                  { id: 'push', label: '设备推送' },
+                  { id: 'system', label: '系统' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setLogFilter(tab.id)}
+                  className={`cursor-pointer rounded-[6px] px-2 py-0.5 font-medium transition ${
+                    logFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={allLogs.length === 0}
+              onClick={() => void handleClearLogs()}
+              className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Trash2 className="h-3 w-3" />
+              清空
+            </button>
+          </div>
+        </div>
+
+        <div className="max-h-56 overflow-y-auto rounded-[10px] border border-black/[0.06] bg-white/60 p-2">
+          {visibleLogs.length === 0 ? (
+            <div className="py-6 text-center text-[11.5px] text-slate-400">
+              暂无状态日志 · 监控服务传入事件与后续实际设备推送记录将实时显示在此
+            </div>
+          ) : (
+            <div className="flex flex-col divide-y divide-black/[0.04]">
+              {visibleLogs.map((entry) => {
+                const channelMeta =
+                  entry.channel === 'push'
+                    ? { label: '推送', cls: 'bg-[#ff5b1c]/12 text-[#d94a12]' }
+                    : entry.channel === 'ingress'
+                      ? { label: '传入', cls: 'bg-sky-500/12 text-sky-700' }
+                      : { label: '系统', cls: 'bg-slate-200/80 text-slate-600' };
+
+                const summaryColor =
+                  entry.level === 'error'
+                    ? 'text-red-600'
+                    : entry.level === 'warn'
+                      ? 'text-amber-700'
+                      : 'text-slate-800';
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col gap-0.5 px-1.5 py-1.5 text-[11.5px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono-num text-[10.5px] text-slate-400">
+                        {formatLogTime(entry.timestampMs)}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.2 text-[10px] font-medium ${channelMeta.cls}`}
+                      >
+                        {channelMeta.label}
+                      </span>
+                      {entry.agentId && (
+                        <span className="rounded bg-slate-900/[0.06] px-1.5 py-0.2 font-mono-num text-[10px] font-medium text-slate-700">
+                          {entry.agentId}
+                        </span>
+                      )}
+                      <span className="font-mono-num text-[10.5px] text-slate-500">
+                        {entry.eventType}
+                      </span>
+                      <span className={`font-medium ${summaryColor}`}>{entry.summary}</span>
+                    </div>
+                    {entry.dataPreview && (
+                      <div className="truncate pl-[74px] font-mono-num text-[10.5px] text-slate-500" title={entry.dataPreview}>
+                        {entry.dataPreview}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

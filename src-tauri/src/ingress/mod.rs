@@ -5,17 +5,24 @@
 //! - 严禁将 token 写入日志、URL 或返回给前端 UI；
 //! - 严禁存储或转发用户 Prompt、项目路径、工具入参或思考正文。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 use directories::BaseDirs;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
@@ -23,6 +30,24 @@ use crate::state::AppState;
 
 const MAX_CONNECTION_FILE_BYTES: u64 = 16 * 1024;
 const SSE_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_STATUS_LOGS: usize = 120;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatusLogEntry {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    /// "ingress"（监控服务传入） | "push"（后续实际推送到设备） | "system"（连接与生命周期）
+    pub channel: String,
+    /// "info" | "warn" | "error"
+    pub level: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    pub event_type: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_preview: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +81,8 @@ pub struct AgentIngressSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_exe_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
@@ -63,6 +90,7 @@ pub struct AgentIngressSnapshot {
     pub last_event_at_ms: Option<u64>,
     pub fact_count: u64,
     pub agents: BTreeMap<String, AgentLiveStatus>,
+    pub recent_logs: Vec<AgentStatusLogEntry>,
 }
 
 impl Default for AgentIngressSnapshot {
@@ -76,11 +104,13 @@ impl Default for AgentIngressSnapshot {
             connection_file_exists: false,
             endpoint_url: None,
             runtime_pid: None,
+            runtime_exe_path: None,
             runtime_version: None,
             epoch: None,
             last_event_at_ms: None,
             fact_count: 0,
             agents: BTreeMap::new(),
+            recent_logs: Vec::new(),
         }
     }
 }
@@ -111,9 +141,19 @@ impl AgentTracker {
     }
 }
 
+#[derive(Debug, Clone)]
+struct RuntimeLaunchSpec {
+    exe_path: String,
+    args: Vec<String>,
+}
+
 pub struct AgentIngressManager {
     snapshot: RwLock<AgentIngressSnapshot>,
     tracker: RwLock<AgentTracker>,
+    logs: RwLock<VecDeque<AgentStatusLogEntry>>,
+    log_seq: AtomicU64,
+    last_system_sig: RwLock<Option<String>>,
+    last_launch_spec: RwLock<Option<RuntimeLaunchSpec>>,
     wake_notify: Notify,
     wake_gen: AtomicU64,
 }
@@ -123,16 +163,190 @@ impl AgentIngressManager {
         Arc::new(Self {
             snapshot: RwLock::new(AgentIngressSnapshot::default()),
             tracker: RwLock::new(AgentTracker::new()),
+            logs: RwLock::new(VecDeque::with_capacity(MAX_STATUS_LOGS)),
+            log_seq: AtomicU64::new(1),
+            last_system_sig: RwLock::new(None),
+            last_launch_spec: RwLock::new(None),
             wake_notify: Notify::new(),
             wake_gen: AtomicU64::new(0),
         })
     }
 
     pub fn snapshot(&self) -> AgentIngressSnapshot {
-        self.snapshot
+        let mut snap = self
+            .snapshot
             .read()
             .map(|g| g.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if snap.runtime_exe_path.is_none() {
+            if let Ok(spec) = self.last_launch_spec.read() {
+                snap.runtime_exe_path = spec.as_ref().map(|s| s.exe_path.clone());
+            }
+        }
+        if let Ok(logs) = self.logs.read() {
+            snap.recent_logs = logs.iter().cloned().collect();
+        }
+        snap
+    }
+
+    pub fn clear_logs(&self) {
+        if let Ok(mut logs) = self.logs.write() {
+            logs.clear();
+        }
+        if let Ok(mut sig) = self.last_system_sig.write() {
+            *sig = None;
+        }
+    }
+
+    /// 通用日志写入入口（供监控服务传入、系统状态变更与后续实际推送管线共用）
+    pub fn push_log(
+        &self,
+        channel: &str,
+        level: &str,
+        agent_id: Option<String>,
+        event_type: &str,
+        summary: String,
+        data_preview: Option<String>,
+    ) {
+        let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        let entry = AgentStatusLogEntry {
+            id,
+            timestamp_ms: now_ms(),
+            channel: channel.to_string(),
+            level: level.to_string(),
+            agent_id,
+            event_type: event_type.to_string(),
+            summary,
+            data_preview,
+        };
+        if let Ok(mut logs) = self.logs.write() {
+            if logs.len() >= MAX_STATUS_LOGS {
+                logs.pop_front();
+            }
+            logs.push_back(entry);
+        }
+    }
+
+    /// 供后续裁决与设备推送管线记录实际下发的显示内容
+    pub fn record_push_log(
+        &self,
+        agent_id: Option<String>,
+        event_type: &str,
+        summary: String,
+        data_preview: Option<String>,
+    ) {
+        self.push_log("push", "info", agent_id, event_type, summary, data_preview);
+    }
+
+    pub fn cache_launch_spec_from_pid(&self, pid: u32) -> Option<String> {
+        let spec = inspect_runtime_process(pid)?;
+        let exe = spec.exe_path.clone();
+        if let Ok(mut guard) = self.last_launch_spec.write() {
+            *guard = Some(spec);
+        }
+        self.update_snapshot(|s| {
+            s.runtime_exe_path = Some(exe.clone());
+        });
+        Some(exe)
+    }
+
+    pub fn stop_runtime_service(&self, runtime_dir: Option<&str>) -> Result<String, String> {
+        let pid = self
+            .resolve_current_pid(runtime_dir)
+            .ok_or_else(|| "未检测到正在运行的 Agent_Status_Runtime 进程 PID".to_string())?;
+
+        let spec = inspect_runtime_process(pid).ok_or_else(|| {
+            format!("未找到 PID={pid} 对应的 Agent_Status_Runtime 进程（可能已退出）")
+        })?;
+        if let Ok(mut guard) = self.last_launch_spec.write() {
+            *guard = Some(spec.clone());
+        }
+        self.update_snapshot(|s| {
+            s.runtime_exe_path = Some(spec.exe_path.clone());
+        });
+
+        terminate_process_by_pid(pid)?;
+        self.push_log(
+            "system",
+            "warn",
+            None,
+            "service_stop",
+            format!("已停止 Agent_Status_Runtime 服务（PID {pid}）"),
+            Some(spec.exe_path),
+        );
+        self.trigger_reconnect();
+        Ok(format!("已停止 Agent_Status_Runtime（PID {pid}）"))
+    }
+
+    pub fn restart_runtime_service(&self, runtime_dir: Option<&str>) -> Result<String, String> {
+        let mut launch_spec: Option<RuntimeLaunchSpec> = None;
+
+        if let Some(pid) = self.resolve_current_pid(runtime_dir) {
+            if let Some(spec) = inspect_runtime_process(pid) {
+                launch_spec = Some(spec.clone());
+                if let Ok(mut guard) = self.last_launch_spec.write() {
+                    *guard = Some(spec.clone());
+                }
+                self.update_snapshot(|s| {
+                    s.runtime_exe_path = Some(spec.exe_path.clone());
+                });
+                terminate_process_by_pid(pid)?;
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        }
+
+        if launch_spec.is_none() {
+            if let Ok(guard) = self.last_launch_spec.read() {
+                launch_spec = guard.clone();
+            }
+        }
+        if launch_spec.is_none() {
+            launch_spec = discover_installed_runtime_exe();
+            if let Some(ref spec) = launch_spec {
+                if let Ok(mut guard) = self.last_launch_spec.write() {
+                    *guard = Some(spec.clone());
+                }
+                self.update_snapshot(|s| {
+                    s.runtime_exe_path = Some(spec.exe_path.clone());
+                });
+            }
+        }
+
+        let spec = launch_spec.ok_or_else(|| {
+            "未能自动定位 Agent_Status_Runtime 可执行文件路径；请先手动启动一次服务，之后即可在此一键重启"
+                .to_string()
+        })?;
+
+        spawn_runtime_detached(&spec)?;
+        self.push_log(
+            "system",
+            "info",
+            None,
+            "service_restart",
+            "已静默重启 Agent_Status_Runtime 服务，等待重新握手…".to_string(),
+            Some(spec.exe_path.clone()),
+        );
+        self.trigger_reconnect();
+        Ok("已重启 Agent_Status_Runtime 服务".to_string())
+    }
+
+    fn resolve_current_pid(&self, runtime_dir: Option<&str>) -> Option<u32> {
+        if let Some(pid) = self.snapshot().runtime_pid {
+            return Some(pid);
+        }
+        let path = resolve_connection_file_path(runtime_dir);
+        read_connection_file(&path).ok().and_then(|c| c.pid)
+    }
+
+    fn push_system_log_dedup(&self, level: &str, event_type: &str, summary: String) {
+        let sig = format!("{level}:{event_type}:{summary}");
+        if let Ok(mut guard) = self.last_system_sig.write() {
+            if guard.as_deref() == Some(sig.as_str()) {
+                return;
+            }
+            *guard = Some(sig);
+        }
+        self.push_log("system", level, None, event_type, summary, None);
     }
 
     /// 触发后台 SSE 循环立即重新检测配置并重连
@@ -172,6 +386,16 @@ impl AgentIngressManager {
         if let Ok(mut tracker) = self.tracker.write() {
             tracker.clear_sessions();
         }
+        let log_level = match status {
+            "disabled" => "info",
+            "not_installed" | "service_offline" => "warn",
+            _ => "error",
+        };
+        let log_msg = match &detail {
+            Some(d) => format!("{status_label}：{d}"),
+            None => status_label.to_string(),
+        };
+        self.push_system_log_dedup(log_level, status, log_msg);
         self.update_snapshot(|s| {
             s.status = status.to_string();
             s.status_label = status_label.to_string();
@@ -220,6 +444,21 @@ impl AgentIngressManager {
         match event_name {
             "ready" => {
                 let parsed = serde_json::from_str::<Value>(data).ok();
+                let preview = parsed.as_ref().and_then(sanitize_fact_preview);
+                let ep = parsed
+                    .as_ref()
+                    .and_then(|v| extract_stringish(v.get("epoch")));
+                self.push_log(
+                    "ingress",
+                    "info",
+                    None,
+                    "ready",
+                    match ep {
+                        Some(ref e) => format!("SSE 就绪，建立事件边界（Epoch {e}）"),
+                        None => "SSE 就绪，建立事件边界".to_string(),
+                    },
+                    preview,
+                );
                 self.update_snapshot(|s| {
                     s.status = "connected".to_string();
                     s.status_label = "已连接".to_string();
@@ -236,6 +475,14 @@ impl AgentIngressManager {
                 });
             }
             "gap" => {
+                self.push_log(
+                    "ingress",
+                    "warn",
+                    None,
+                    "gap",
+                    "服务端事件缓冲溢出（gap），已清空本地活跃会话并等待新活动".to_string(),
+                    None,
+                );
                 if let Ok(mut tracker) = self.tracker.write() {
                     tracker.clear_sessions();
                 }
@@ -277,8 +524,17 @@ impl AgentIngressManager {
             .to_string();
 
         let payload = val.get("payload").or_else(|| val.get("data")).unwrap_or(val);
+        let preview = sanitize_fact_preview(val);
 
         let Some(agent_id) = extract_agent_id(val, payload) else {
+            self.push_log(
+                "ingress",
+                "info",
+                None,
+                &kind,
+                format!("收到未归属来源事件 {kind}"),
+                preview,
+            );
             self.update_snapshot(|s| {
                 s.last_event_at_ms = Some(now);
                 s.fact_count = s.fact_count.saturating_add(1);
@@ -342,6 +598,34 @@ impl AgentIngressManager {
                 }
             }
         });
+
+        let (level, summary) = if kind == "source.health" {
+            let (health, detail) = parse_source_health(payload);
+            let lvl = match health.as_str() {
+                "unavailable" => "error",
+                "degraded" => "warn",
+                _ => "info",
+            };
+            let msg = match detail {
+                Some(d) => format!("来源健康度 -> {health}（{d}）"),
+                None => format!("来源健康度 -> {health}"),
+            };
+            (lvl, msg)
+        } else if let Some(next_state) = infer_live_state(&kind, payload) {
+            let sess_info = if active_sessions > 0 {
+                format!("（活跃会话 {active_sessions}）")
+            } else {
+                String::new()
+            };
+            (
+                if next_state == "failed" { "warn" } else { "info" },
+                format!("状态 -> {next_state}{sess_info}"),
+            )
+        } else {
+            ("info", format!("收到事件 {kind}"))
+        };
+
+        self.push_log("ingress", level, Some(agent_id), &kind, summary, preview);
     }
 }
 
@@ -772,6 +1056,17 @@ pub fn spawn_agent_ingress_loop(state: Arc<AppState>) {
 
             info!("已建立 Agent_Status_Runtime SSE 连接: {}", base_url);
             backoff_secs = 2;
+            if let Some(pid) = conn_file.pid {
+                let ingress_ref = Arc::clone(&state.ingress);
+                tokio::task::spawn_blocking(move || {
+                    ingress_ref.cache_launch_spec_from_pid(pid);
+                });
+            }
+            state.ingress.push_system_log_dedup(
+                "info",
+                "connected",
+                format!("已连接 Agent_Status_Runtime（{base_url}）"),
+            );
             state.ingress.update_snapshot(|s| {
                 s.status = "connected".to_string();
                 s.status_label = "已连接".to_string();
@@ -1118,6 +1413,253 @@ fn seed_agents_from_value(sources: &Value, agents: &mut BTreeMap<String, AgentLi
     }
 }
 
+/// 仅提取白名单安全元数据字段用于状态日志展示，严禁透出 prompt / 路径 / 工具入参 / token 等敏感内容
+fn sanitize_fact_preview(val: &Value) -> Option<String> {
+    const SAFE_KEYS: &[&str] = &[
+        "kind",
+        "type",
+        "factType",
+        "event",
+        "agent",
+        "sourceId",
+        "source_id",
+        "source",
+        "provider",
+        "sessionId",
+        "session_id",
+        "turnId",
+        "state",
+        "status",
+        "phase",
+        "lifecycle",
+        "outcome",
+        "health",
+        "healthy",
+        "ok",
+        "available",
+        "mode",
+        "channel",
+        "resolved",
+        "final",
+        "isFinal",
+        "epoch",
+        "schema",
+        "version",
+        "seq",
+        "role",
+        "reason",
+    ];
+
+    fn collect_safe(src: &Value, dst: &mut Map<String, Value>, depth: u8) {
+        let Some(obj) = src.as_object() else {
+            return;
+        };
+        for (k, v) in obj {
+            if SAFE_KEYS.contains(&k.as_str()) {
+                match v {
+                    Value::String(s) => {
+                        let trimmed: String = s.chars().take(64).collect();
+                        dst.entry(k.clone()).or_insert(Value::String(trimmed));
+                    }
+                    Value::Number(_) | Value::Bool(_) => {
+                        dst.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    _ => {}
+                }
+            } else if depth == 0 && matches!(k.as_str(), "payload" | "data" | "session") {
+                collect_safe(v, dst, 1);
+            }
+        }
+    }
+
+    let mut out = Map::new();
+    collect_safe(val, &mut out, 0);
+    if out.is_empty() {
+        return None;
+    }
+    let text = serde_json::to_string(&Value::Object(out)).ok()?;
+    if text.chars().count() > 240 {
+        let truncated: String = text.chars().take(237).collect();
+        Some(format!("{truncated}..."))
+    } else {
+        Some(text)
+    }
+}
+
+fn parse_windows_args_after_exe(command_line: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = command_line.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            other => current.push(other),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    if tokens.len() <= 1 {
+        Vec::new()
+    } else {
+        tokens.into_iter().skip(1).collect()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn inspect_runtime_process(pid: u32) -> Option<RuntimeLaunchSpec> {
+    let script = format!(
+        "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' -ErrorAction SilentlyContinue; if ($p) {{ $p | Select-Object ExecutablePath, CommandLine | ConvertTo-Json -Compress }}"
+    );
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let val: Value = serde_json::from_str(&text).ok()?;
+    let exe_path = val
+        .get("ExecutablePath")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let cmd_line = val
+        .get("CommandLine")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&exe_path);
+
+    // 安全校验：确认进程确实属于 Agent_Status_Runtime，防止 PID 复用误杀无关进程
+    let lower_combined = format!("{} {}", exe_path.to_lowercase(), cmd_line.to_lowercase());
+    let looks_like_runtime = lower_combined.contains("agentstatusruntime")
+        || lower_combined.contains("agent_status_runtime")
+        || lower_combined.contains("agent-status-runtime")
+        || (lower_combined.contains("agent") && lower_combined.contains("runtime"));
+    if !looks_like_runtime {
+        return None;
+    }
+
+    let args = parse_windows_args_after_exe(cmd_line);
+    Some(RuntimeLaunchSpec { exe_path, args })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn inspect_runtime_process(_pid: u32) -> Option<RuntimeLaunchSpec> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_process_by_pid(pid: u32) -> Result<(), String> {
+    let status = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("执行 taskkill 失败: {e}"))?;
+    if !status.success() {
+        return Err(format!("结束进程 PID={pid} 失败（可能已退出或权限不足）"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_process_by_pid(_pid: u32) -> Result<(), String> {
+    Err("当前平台暂不支持进程控制".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn discover_installed_runtime_exe() -> Option<RuntimeLaunchSpec> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(&local_app);
+        candidates.push(base.join("AgentStatusRuntime").join("AgentStatusRuntime.exe"));
+        candidates.push(base.join("AgentStatusRuntime").join("agent-status-runtime.exe"));
+        candidates.push(
+            base.join("Programs")
+                .join("AgentStatusRuntime")
+                .join("AgentStatusRuntime.exe"),
+        );
+    }
+    if let Ok(prog) = std::env::var("PROGRAMFILES") {
+        let base = PathBuf::from(&prog);
+        candidates.push(base.join("AgentStatusRuntime").join("AgentStatusRuntime.exe"));
+        candidates.push(base.join("AgentStatusRuntime").join("agent-status-runtime.exe"));
+    }
+    if let Ok(roaming) = std::env::var("APPDATA") {
+        let base = PathBuf::from(&roaming);
+        candidates.push(base.join("AgentStatusRuntime").join("AgentStatusRuntime.exe"));
+    }
+
+    for path in candidates {
+        if path.is_file() {
+            return Some(RuntimeLaunchSpec {
+                exe_path: path.to_string_lossy().to_string(),
+                args: Vec::new(),
+            });
+        }
+    }
+
+    for bin_name in ["AgentStatusRuntime.exe", "agent-status-runtime.exe"] {
+        if let Ok(out) = Command::new("where")
+            .arg(bin_name)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                if let Some(first_line) = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                {
+                    return Some(RuntimeLaunchSpec {
+                        exe_path: first_line.to_string(),
+                        args: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn discover_installed_runtime_exe() -> Option<RuntimeLaunchSpec> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_runtime_detached(spec: &RuntimeLaunchSpec) -> Result<(), String> {
+    let mut cmd = Command::new(&spec.exe_path);
+    if !spec.args.is_empty() {
+        cmd.args(&spec.args);
+    }
+    if let Some(parent) = Path::new(&spec.exe_path).parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("启动 Agent_Status_Runtime 失败: {e}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_runtime_detached(_spec: &RuntimeLaunchSpec) -> Result<(), String> {
+    Err("当前平台暂不支持进程启动".to_string())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1178,5 +1720,20 @@ mod tests {
         let codex3 = snap3.agents.get("codex").unwrap();
         assert_eq!(codex3.live_state, "completed");
         assert_eq!(codex3.active_sessions, 0);
+        assert!(snap3.recent_logs.len() >= 4);
+    }
+
+    #[test]
+    fn sanitize_fact_preview_strips_sensitive_fields() {
+        let raw: Value = serde_json::from_str(
+            r#"{"kind":"tool.observed","agent":"codex","sessionId":"s9","payload":{"state":"working","prompt":"secret prompt","cwd":"C:\\secret","args":{"cmd":"rm -rf"}}}"#,
+        )
+        .unwrap();
+        let preview = sanitize_fact_preview(&raw).expect("should keep safe metadata");
+        assert!(preview.contains("tool.observed"));
+        assert!(preview.contains("codex"));
+        assert!(preview.contains("working"));
+        assert!(!preview.contains("secret prompt"));
+        assert!(!preview.contains("rm -rf"));
     }
 }

@@ -260,6 +260,45 @@ async fn reconnect_agent_runtime(
 }
 
 #[tauri::command]
+fn clear_agent_status_logs(state: State<'_, Arc<AppState>>) {
+    state.ingress.clear_logs();
+}
+
+#[tauri::command]
+async fn stop_agent_runtime(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AgentIngressSnapshot, String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let cfg = state_bg.get_config();
+        state_bg
+            .ingress
+            .stop_runtime_service(cfg.agent_runtime.runtime_dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    Ok(state.ingress.snapshot())
+}
+
+#[tauri::command]
+async fn restart_agent_runtime(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AgentIngressSnapshot, String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let cfg = state_bg.get_config();
+        state_bg
+            .ingress
+            .restart_runtime_service(cfg.agent_runtime.runtime_dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    Ok(state.ingress.snapshot())
+}
+
+#[tauri::command]
 fn open_agent_runtime_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let cfg = state.get_config();
     let conn_path = resolve_connection_file_path(cfg.agent_runtime.runtime_dir.as_deref());
@@ -335,6 +374,9 @@ pub fn run() {
             push_online_tags_now,
             get_agent_ingress_status,
             reconnect_agent_runtime,
+            clear_agent_status_logs,
+            stop_agent_runtime,
+            restart_agent_runtime,
             open_agent_runtime_dir,
             open_studio_url,
             window_minimize,
