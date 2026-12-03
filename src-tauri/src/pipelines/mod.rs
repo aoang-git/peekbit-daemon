@@ -564,7 +564,28 @@ impl AgentArbitratorPipeline {
 
         match decision {
             Some(win) => {
+                let chip0_text = format_source_label_with_steps(
+                    &win.profile.label,
+                    win.action_steps,
+                    win.show_action_steps,
+                    &win.action_steps_prefix,
+                    &win.action_steps_suffix,
+                    28,
+                );
                 let elapsed_label = format_elapsed_chip_text(win.elapsed_sec);
+                let parallel_label = format_parallel_chip_text(
+                    win.show_parallel_count,
+                    win.show_parallel_when_single,
+                    &win.parallel_count_prefix,
+                    &win.parallel_count_suffix,
+                    win.parallel_active_count,
+                );
+                let chips_sig = format!(
+                    "{}|{}|{}",
+                    chip0_text,
+                    elapsed_label,
+                    parallel_label.as_deref().unwrap_or("")
+                );
                 let (should_push, is_meaningful_change, source_epoch, status_instance_id) = {
                     let Ok(mut inner) = self.inner.write() else {
                         return;
@@ -572,7 +593,7 @@ impl AgentArbitratorPipeline {
                     let changed = inner.last_pushed_sig.as_deref() != Some(win.signature.as_str());
                     let chip_tick_due = supports_custom_agent
                         && inner.last_pushed_elapsed_label.as_deref()
-                            != Some(elapsed_label.as_str());
+                            != Some(chips_sig.as_str());
                     let renew_due = inner
                         .last_push_at
                         .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(renew_ms as u64))
@@ -604,7 +625,7 @@ impl AgentArbitratorPipeline {
                     Ok(()) => {
                         let should_beep = if let Ok(mut inner) = self.inner.write() {
                             inner.last_pushed_sig = Some(win.signature.clone());
-                            inner.last_pushed_elapsed_label = Some(elapsed_label.clone());
+                            inner.last_pushed_elapsed_label = Some(chips_sig);
                             inner.last_push_at = Some(now);
                             inner.device_has_active_status = true;
                             let state_tuple = (
@@ -776,6 +797,14 @@ struct ArbitrationWinner {
     state: AgentDisplayState,
     formatted_label: String,
     elapsed_sec: u32,
+    action_steps: u32,
+    show_action_steps: bool,
+    action_steps_prefix: String,
+    action_steps_suffix: String,
+    show_parallel_count: bool,
+    show_parallel_when_single: bool,
+    parallel_count_prefix: String,
+    parallel_count_suffix: String,
     parallel_active_count: usize,
     profile: AgentProfileConfig,
     reason: String,
@@ -1242,7 +1271,7 @@ fn arbitrate_winner(
         .and_then(|o| o.custom_title.as_deref())
         .unwrap_or("");
     let signature = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         chosen_rec.agent_id,
         chosen_rec.session_id,
         chosen_rec.state.as_key(),
@@ -1253,6 +1282,13 @@ fn arbitrate_winner(
         bar_hex,
         faces_sig,
         custom_title_sig,
+        cfg.agent_runtime.show_action_steps,
+        cfg.agent_runtime.action_steps_prefix,
+        cfg.agent_runtime.action_steps_suffix,
+        cfg.agent_runtime.show_parallel_count,
+        cfg.agent_runtime.show_parallel_when_single,
+        cfg.agent_runtime.parallel_count_prefix,
+        cfg.agent_runtime.parallel_count_suffix,
     );
 
     Some(ArbitrationWinner {
@@ -1261,6 +1297,14 @@ fn arbitrate_winner(
         state: chosen_rec.state,
         formatted_label,
         elapsed_sec,
+        action_steps: chosen_rec.action_steps,
+        show_action_steps: cfg.agent_runtime.show_action_steps,
+        action_steps_prefix: cfg.agent_runtime.action_steps_prefix.clone(),
+        action_steps_suffix: cfg.agent_runtime.action_steps_suffix.clone(),
+        show_parallel_count: cfg.agent_runtime.show_parallel_count,
+        show_parallel_when_single: cfg.agent_runtime.show_parallel_when_single,
+        parallel_count_prefix: cfg.agent_runtime.parallel_count_prefix.clone(),
+        parallel_count_suffix: cfg.agent_runtime.parallel_count_suffix.clone(),
         parallel_active_count,
         profile: chosen_profile,
         reason,
@@ -1285,6 +1329,65 @@ fn resolve_lease_and_renew(snap: &ConnectedDeviceSnapshot) -> (u16, u16) {
         return (lease, renew);
     }
     (15000, 4000)
+}
+
+/// 格式化来源胶囊文本：来源名 + 可选追加执行步数（自定义前缀/后缀，按 UTF-8 字符边界安全截断）
+pub fn format_source_label_with_steps(
+    base_label: &str,
+    action_steps: u32,
+    show_action_steps: bool,
+    steps_prefix: &str,
+    steps_suffix: &str,
+    max_bytes: usize,
+) -> String {
+    let clean_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(base_label, max_bytes);
+    let clean = String::from_utf8(clean_bytes)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let fallback = if clean.is_empty() {
+        "Agent".to_string()
+    } else {
+        clean
+    };
+
+    if !show_action_steps || action_steps == 0 {
+        return fallback;
+    }
+
+    let pre = String::from_utf8(crate::protocol::ufw1::sanitize_utf8_bmp_bytes(steps_prefix, 12))
+        .unwrap_or_default();
+    let suf = String::from_utf8(crate::protocol::ufw1::sanitize_utf8_bmp_bytes(steps_suffix, 12))
+        .unwrap_or_default();
+    let tail = format!("{pre}{action_steps}{suf}");
+    let max_base_bytes = max_bytes.saturating_sub(tail.len());
+    let base_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(&fallback, max_base_bytes);
+    let base_trimmed = String::from_utf8(base_bytes)
+        .unwrap_or_default()
+        .trim_end()
+        .to_string();
+    format!("{base_trimmed}{tail}")
+}
+
+/// 格式化并行数量胶囊文本（如 "#3"；前缀/后缀可自定义，活跃数固定不可改；关闭或未达阈值时不显示）
+pub fn format_parallel_chip_text(
+    show_parallel_count: bool,
+    show_parallel_when_single: bool,
+    prefix: &str,
+    suffix: &str,
+    parallel_active_count: usize,
+) -> Option<String> {
+    if !show_parallel_count || parallel_active_count == 0 {
+        return None;
+    }
+    if !show_parallel_when_single && parallel_active_count < 2 {
+        return None;
+    }
+    let clean_prefix = String::from_utf8(crate::protocol::ufw1::sanitize_utf8_bmp_bytes(prefix, 12))
+        .unwrap_or_default();
+    let clean_suffix = String::from_utf8(crate::protocol::ufw1::sanitize_utf8_bmp_bytes(suffix, 12))
+        .unwrap_or_default();
+    Some(format!("{clean_prefix}{parallel_active_count}{clean_suffix}"))
 }
 
 fn format_elapsed_chip_text(elapsed_sec: u32) -> String {
@@ -1359,13 +1462,21 @@ fn build_status_params(
         let (c_bg, c_fg) = chip_style.unwrap_or((0x2124, 0xFFFF));
         let dot_accent = dot_rgb565.unwrap_or_else(|| hex_to_rgb565(bar_hex));
         let clock_accent = if chip_style.is_some() { c_fg } else { 0xA514 };
-        let chips = vec![
+        let chip0_text = format_source_label_with_steps(
+            &win.profile.label,
+            win.action_steps,
+            win.show_action_steps,
+            &win.action_steps_prefix,
+            &win.action_steps_suffix,
+            28,
+        );
+        let mut chips = vec![
             StatusChipSpec {
                 icon_kind: 1, // dot
                 bg_rgb565: c_bg,
                 fg_rgb565: c_fg,
                 accent_rgb565: dot_accent,
-                text: win.formatted_label.clone(),
+                text: chip0_text,
             },
             StatusChipSpec {
                 icon_kind: 2, // clock
@@ -1375,6 +1486,21 @@ fn build_status_params(
                 text: format_elapsed_chip_text(win.elapsed_sec),
             },
         ];
+        if let Some(parallel_text) = format_parallel_chip_text(
+            win.show_parallel_count,
+            win.show_parallel_when_single,
+            &win.parallel_count_prefix,
+            &win.parallel_count_suffix,
+            win.parallel_active_count,
+        ) {
+            chips.push(StatusChipSpec {
+                icon_kind: 0, // none
+                bg_rgb565: c_bg,
+                fg_rgb565: c_fg,
+                accent_rgb565: c_fg,
+                text: parallel_text,
+            });
+        }
         (Some(title), Some(chips))
     } else {
         (None, None)

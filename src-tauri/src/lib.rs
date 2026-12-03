@@ -186,6 +186,145 @@ async fn get_hardware_font_resources(
         .map_err(|e| e.to_string())
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewAgentStatusPayload {
+    state_key: String,
+    title: String,
+    source_label: String,
+    source_chip_text: String,
+    parallel_chip_text: Option<String>,
+    dot_color: String,
+    chip_bg_color: Option<String>,
+    chip_fg_color: Option<String>,
+    bar_color: String,
+    text_top_color: Option<String>,
+    text_bottom_color: Option<String>,
+    face_ids: Vec<u32>,
+    lease_ms: Option<u16>,
+}
+
+#[tauri::command]
+async fn preview_agent_status(
+    state: State<'_, Arc<AppState>>,
+    payload: PreviewAgentStatusPayload,
+) -> Result<(), String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        use crate::protocol::ufw1::{
+            hex_to_rgb565, normalize_face_wire_id, StatusChipSpec, StatusSetV2Params,
+            FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM,
+        };
+        let (snap_opt, _) = state_bg.device.snapshot();
+        let supports_custom = snap_opt
+            .as_ref()
+            .and_then(|s| s.caps.as_ref())
+            .map(|c| (c.features & FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM) != 0)
+            .unwrap_or(false);
+        let state_id: u8 = match payload.state_key.as_str() {
+            "working" => 1,
+            "waiting_confirmation" => 2,
+            "completed" => 3,
+            "failed" => 4,
+            "interrupted" => 5,
+            _ => 1,
+        };
+        let action_ids: Vec<u32> = {
+            let mapped: Vec<u32> = payload
+                .face_ids
+                .iter()
+                .filter_map(|&raw| normalize_face_wire_id(raw))
+                .take(16)
+                .collect();
+            if mapped.is_empty() {
+                vec![0x0000_0000]
+            } else {
+                mapped
+            }
+        };
+        let dot_rgb565 = Some(hex_to_rgb565(&payload.dot_color));
+        let chip_style = match (
+            payload.chip_bg_color.as_deref().map(hex_to_rgb565),
+            payload.chip_fg_color.as_deref().map(hex_to_rgb565),
+        ) {
+            (Some(bg), Some(fg)) => Some((bg, fg)),
+            _ => None,
+        };
+        let status_bar = Some((hex_to_rgb565(&payload.bar_color), 0u8, 0u8));
+        let status_text = match (
+            payload.text_top_color.as_deref().map(hex_to_rgb565),
+            payload.text_bottom_color.as_deref().map(hex_to_rgb565),
+        ) {
+            (Some(top), Some(bottom)) => Some((top, bottom)),
+            _ => None,
+        };
+        let (custom_title, custom_chips) = if supports_custom {
+            let (c_bg, c_fg) = chip_style.unwrap_or((0x2124, 0xFFFF));
+            let dot_accent = dot_rgb565.unwrap_or_else(|| hex_to_rgb565(&payload.bar_color));
+            let clock_accent = if chip_style.is_some() { c_fg } else { 0xA514 };
+            let mut chips = vec![
+                StatusChipSpec {
+                    icon_kind: 1,
+                    bg_rgb565: c_bg,
+                    fg_rgb565: c_fg,
+                    accent_rgb565: dot_accent,
+                    text: payload.source_chip_text.clone(),
+                },
+                StatusChipSpec {
+                    icon_kind: 2,
+                    bg_rgb565: c_bg,
+                    fg_rgb565: c_fg,
+                    accent_rgb565: clock_accent,
+                    text: "20s".to_string(),
+                },
+            ];
+            if let Some(ref p_text) = payload.parallel_chip_text {
+                if !p_text.trim().is_empty() {
+                    chips.push(StatusChipSpec {
+                        icon_kind: 0,
+                        bg_rgb565: c_bg,
+                        fg_rgb565: c_fg,
+                        accent_rgb565: c_fg,
+                        text: p_text.clone(),
+                    });
+                }
+            }
+            (Some(payload.title.clone()), Some(chips))
+        } else {
+            (None, None)
+        };
+        let inst_id = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u32)
+            .unwrap_or(1))
+        .max(1);
+        let params = StatusSetV2Params {
+            source_epoch: 9999,
+            status_instance_id: inst_id,
+            agent_instance_id: 9999,
+            elapsed_sec: 20,
+            lease_ms: payload.lease_ms.unwrap_or(10000).clamp(3000, 60000),
+            state_id,
+            confidence: 100,
+            face_repeat: if action_ids.len() > 1 { 1 } else { 0 },
+            action_ids,
+            source_label: Some(payload.source_label),
+            source_dot_rgb565: dot_rgb565,
+            chip_style,
+            status_bar,
+            status_text,
+            custom_title,
+            custom_chips,
+        };
+        state_bg
+            .device
+            .push_agent_status(&params)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn preview_hardware_face(
     state: State<'_, Arc<AppState>>,
@@ -527,6 +666,7 @@ pub fn run() {
             get_hardware_face_resources,
             get_hardware_font_resources,
             get_device_font_charset,
+            preview_agent_status,
             preview_hardware_face,
             play_buzzer_steps,
             stop_buzzer_now,

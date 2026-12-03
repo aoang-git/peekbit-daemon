@@ -33,6 +33,7 @@ import {
   previewBuzzerInBrowser,
   resolveSoundForBrowser,
 } from '../lib/buzzerPresets';
+import { filterTextByFontCharset } from '../lib/fontCharset';
 import {
   AGENT_PLAYLIST_MAX,
   DEFAULT_BUILTIN_FACES,
@@ -51,6 +52,7 @@ import {
   getHardwareFaceResources,
   openAgentRuntimeDir,
   playBuzzerPreset,
+  previewAgentStatus,
   previewHardwareFace,
   reconnectAgentRuntime,
   restartAgentRuntime,
@@ -67,7 +69,6 @@ import type {
   AgentVisualStateKey,
   DaemonConfig,
   DaemonRuntimeSummary,
-  DeviceFontCharsetEntry,
   DeviceFontCharsetInfo,
   HardwareFaceCatalogItemView,
   HardwareFaceResources,
@@ -206,41 +207,6 @@ interface AgentSettingsPanelProps {
   onUpdateConfig: (updater: (prev: DaemonConfig) => DaemonConfig) => void;
 }
 
-function sanitizeAsciiLabel(raw: string): string {
-  return raw.replace(/[^\x20-\x7E]/g, '').slice(0, 16);
-}
-
-function filterTextByFontCharset(
-  raw: string,
-  entry: DeviceFontCharsetEntry | null,
-  supportsUtf8: boolean,
-  maxBytes: number,
-): { value: string; blocked: string[] } {
-  const encoder = new TextEncoder();
-  let out = '';
-  let usedBytes = 0;
-  const blockedSet = new Set<string>();
-  for (const ch of Array.from(raw)) {
-    const cp = ch.codePointAt(0) ?? 0;
-    const isAscii = cp >= 0x20 && cp <= 0x7e;
-    const supported =
-      !supportsUtf8 || !entry
-        ? isAscii
-        : (entry.hasFullAscii && isAscii) || entry.extraChars.includes(ch);
-    if (!supported) {
-      blockedSet.add(ch);
-      continue;
-    }
-    const chBytes = encoder.encode(ch).length;
-    if (usedBytes + chBytes > maxBytes) {
-      break;
-    }
-    out += ch;
-    usedBytes += chBytes;
-  }
-  return { value: out, blocked: Array.from(blockedSet) };
-}
-
 export function AgentSettingsPanel({
   config,
   summary,
@@ -270,14 +236,24 @@ export function AgentSettingsPanel({
   const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
   const [sourceDraft, setSourceDraft] = useState<string>('');
   const [titleDraft, setTitleDraft] = useState<string>('');
+  const [stepsPrefixDraft, setStepsPrefixDraft] = useState<string>(' [');
+  const [stepsSuffixDraft, setStepsSuffixDraft] = useState<string>(']');
+  const [parallelPrefixDraft, setParallelPrefixDraft] = useState<string>('#');
+  const [parallelSuffixDraft, setParallelSuffixDraft] = useState<string>('');
   const sourceComposingRef = useRef(false);
   const titleComposingRef = useRef(false);
+  const stepsPrefixComposingRef = useRef(false);
+  const stepsSuffixComposingRef = useRef(false);
+  const parallelPrefixComposingRef = useRef(false);
+  const parallelSuffixComposingRef = useRef(false);
   const [blockedHint, setBlockedHint] = useState<string | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [plDragFrom, setPlDragFrom] = useState<number | null>(null);
   const [plDragOver, setPlDragOver] = useState<number | null>(null);
   const [previewPlayingId, setPreviewPlayingId] = useState<number | null>(null);
+  const [statusPreviewBusy, setStatusPreviewBusy] = useState(false);
+  const [statusPreviewSent, setStatusPreviewSent] = useState(false);
 
   // Agent_Status_Runtime 实时连接与配置入口状态
   const [ingress, setIngress] = useState<AgentIngressSnapshot | null>(null);
@@ -735,7 +711,12 @@ export function AgentSettingsPanel({
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '');
-    const cleanLabel = sanitizeAsciiLabel(newAgentLabel.trim() || cleanId);
+    const cleanLabel = filterTextByFontCharset(
+      newAgentLabel.trim() || cleanId,
+      fontCharset?.labelFont ?? null,
+      Boolean(fontCharset?.supportsUtf8AndCustomAgent),
+      16,
+    ).value;
     if (!cleanId || !cleanLabel || cleanId in profiles) return;
 
     onUpdateConfig((c) => ({
@@ -987,6 +968,13 @@ export function AgentSettingsPanel({
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
   const displayStateTitle = currentStateRule.customTitle?.trim() || stateTabMeta.label;
   const supportsUtf8Charset = Boolean(fontCharset?.supportsUtf8AndCustomAgent);
+  const showActionSteps = config.agentRuntime.showActionSteps ?? true;
+  const actionStepsPrefix = config.agentRuntime.actionStepsPrefix ?? ' [';
+  const actionStepsSuffix = config.agentRuntime.actionStepsSuffix ?? ']';
+  const showParallelCount = config.agentRuntime.showParallelCount ?? true;
+  const showParallelWhenSingle = config.agentRuntime.showParallelWhenSingle ?? false;
+  const parallelCountPrefix = config.agentRuntime.parallelCountPrefix ?? '#';
+  const parallelCountSuffix = config.agentRuntime.parallelCountSuffix ?? '';
 
   useEffect(() => {
     if (!sourceComposingRef.current) {
@@ -999,6 +987,30 @@ export function AgentSettingsPanel({
       setTitleDraft(currentStateRule.customTitle ?? '');
     }
   }, [effectiveSelectedId, activeStateKey, currentStateRule.customTitle]);
+
+  useEffect(() => {
+    if (!stepsPrefixComposingRef.current) {
+      setStepsPrefixDraft(actionStepsPrefix);
+    }
+  }, [actionStepsPrefix]);
+
+  useEffect(() => {
+    if (!stepsSuffixComposingRef.current) {
+      setStepsSuffixDraft(actionStepsSuffix);
+    }
+  }, [actionStepsSuffix]);
+
+  useEffect(() => {
+    if (!parallelPrefixComposingRef.current) {
+      setParallelPrefixDraft(parallelCountPrefix);
+    }
+  }, [parallelCountPrefix]);
+
+  useEffect(() => {
+    if (!parallelSuffixComposingRef.current) {
+      setParallelSuffixDraft(parallelCountSuffix);
+    }
+  }, [parallelCountSuffix]);
   const barColor = currentStateRule.barColor ?? stateTabMeta.defaultBar;
   const textTopColor = currentStateRule.textTopColor ?? '#FFFFFF';
   const textBottomColor = currentStateRule.textBottomColor ?? '#86D2FF';
@@ -1470,8 +1482,16 @@ export function AgentSettingsPanel({
           <input
             type="text"
             value={newAgentLabel}
-            onChange={(e) => setNewAgentLabel(sanitizeAsciiLabel(e.target.value))}
-            placeholder="副屏显示名（ASCII）"
+            onChange={(e) => {
+              const { value } = filterTextByFontCharset(
+                e.target.value,
+                fontCharset?.labelFont ?? null,
+                supportsUtf8Charset,
+                16,
+              );
+              setNewAgentLabel(value);
+            }}
+            placeholder={supportsUtf8Charset ? '副屏显示名（支持中英文）' : '副屏显示名（ASCII）'}
             className="mica-btn w-44 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
           />
           <button
@@ -1670,7 +1690,7 @@ export function AgentSettingsPanel({
                   <label className="text-[12.5px] font-medium text-slate-700">状态显示名</label>
                   <span className="text-[10.5px] text-slate-400">
                     {supportsUtf8Charset
-                      ? `状态大字 · 留空默认「${stateTabMeta.label}」`
+                      ? `留空默认「${stateTabMeta.label}」`
                       : '需新版固件支持自定义'}
                   </span>
                 </div>
@@ -1718,6 +1738,271 @@ export function AgentSettingsPanel({
                   placeholder={stateTabMeta.label}
                   className="mica-btn select-text w-40 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
                 />
+              </div>
+            </div>
+
+            {/* 第二行：来源追加步数（开关 + 前缀/后缀） & 并行数量胶囊（开关 + 前缀/后缀） */}
+            <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+              {/* 左列：执行步数开关 + 前缀/后缀 */}
+              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/55 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-slate-700">来源追加步数</span>
+                  <ToggleSwitch
+                    checked={showActionSteps}
+                    onChange={(checked) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        agentRuntime: {
+                          ...prev.agentRuntime,
+                          showActionSteps: checked,
+                        },
+                      }))
+                    }
+                    ariaLabel="开关来源追加执行步数"
+                  />
+                </div>
+                {showActionSteps && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={stepsPrefixDraft}
+                      onCompositionStart={() => {
+                        stepsPrefixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        stepsPrefixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数前缀', blocked);
+                        setStepsPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (stepsPrefixComposingRef.current) {
+                          setStepsPrefixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数前缀', blocked);
+                        setStepsPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
+                        }));
+                      }}
+                      placeholder="前缀"
+                      title="步数前缀（支持空格，如 ' [' 或 ' <' 或 '('）"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                    />
+                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
+                      3
+                    </span>
+                    <input
+                      type="text"
+                      value={stepsSuffixDraft}
+                      onCompositionStart={() => {
+                        stepsSuffixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        stepsSuffixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数后缀', blocked);
+                        setStepsSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (stepsSuffixComposingRef.current) {
+                          setStepsSuffixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数后缀', blocked);
+                        setStepsSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
+                        }));
+                      }}
+                      placeholder="后缀"
+                      title="步数后缀（如 ']' 或 '>' 或 '步'）"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 右列：并行数量胶囊开关 + 单任务显示开关 + 前缀/后缀 */}
+              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/55 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12px] font-medium text-slate-700">并行数量胶囊</span>
+                    {showParallelCount && (
+                      <button
+                        type="button"
+                        disabled={!supportsUtf8Charset}
+                        onClick={() =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            agentRuntime: {
+                              ...prev.agentRuntime,
+                              showParallelWhenSingle: !showParallelWhenSingle,
+                            },
+                          }))
+                        }
+                        title={
+                          showParallelWhenSingle
+                            ? '当前：单任务时也显示（点击切为仅 ≥2 并行显示）'
+                            : '当前：仅 ≥2 个任务并行时显示（点击切为单任务也显示）'
+                        }
+                        className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                          showParallelWhenSingle
+                            ? 'bg-[#ff5b1c]/12 text-[#d94a12]'
+                            : 'bg-slate-200/80 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {showParallelWhenSingle ? '单任务显示：开' : '仅≥2并行显示'}
+                      </button>
+                    )}
+                  </div>
+                  <ToggleSwitch
+                    checked={showParallelCount}
+                    disabled={!supportsUtf8Charset}
+                    onChange={(checked) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        agentRuntime: {
+                          ...prev.agentRuntime,
+                          showParallelCount: checked,
+                        },
+                      }))
+                    }
+                    ariaLabel="开关并行活跃数量胶囊"
+                  />
+                </div>
+                {showParallelCount && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      disabled={!supportsUtf8Charset}
+                      value={parallelPrefixDraft}
+                      onCompositionStart={() => {
+                        parallelPrefixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        parallelPrefixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行前缀', blocked);
+                        setParallelPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (parallelPrefixComposingRef.current) {
+                          setParallelPrefixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行前缀', blocked);
+                        setParallelPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
+                        }));
+                      }}
+                      placeholder="前缀"
+                      title="并行数量前缀（如 '#' / '[' / '×'）"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                    />
+                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
+                      3
+                    </span>
+                    <input
+                      type="text"
+                      disabled={!supportsUtf8Charset}
+                      value={parallelSuffixDraft}
+                      onCompositionStart={() => {
+                        parallelSuffixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        parallelSuffixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行后缀', blocked);
+                        setParallelSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (parallelSuffixComposingRef.current) {
+                          setParallelSuffixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行后缀', blocked);
+                        setParallelSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
+                        }));
+                      }}
+                      placeholder="后缀"
+                      title="并行数量后缀（可选，如 ']' / '任务'）"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1810,17 +2095,17 @@ export function AgentSettingsPanel({
                   </button>
                 </div>
 
-                {/* 中右：来源胶囊 + 计时胶囊（还原实机底部双胶囊） */}
-                <div className="flex items-center gap-2.5">
+                {/* 中右：来源(+步数)胶囊 + 计时胶囊 + 并行数量胶囊（还原实机底部三胶囊） */}
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    title="点击调整圆点与来源胶囊配色"
+                    title="点击调整圆点与胶囊配色"
                     onClick={() =>
                       setActiveColorPopover((cur) =>
                         cur === 'source_chip' ? null : 'source_chip',
                       )
                     }
-                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-3.5 py-1.5 font-mono-num text-[13px] font-bold tracking-wide transition ${
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold tracking-wide transition ${
                       activeColorPopover === 'source_chip'
                         ? 'ring-2 ring-[#ff5b1c]'
                         : 'hover:ring-2 hover:ring-white/35'
@@ -1834,13 +2119,41 @@ export function AgentSettingsPanel({
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
                       style={{ backgroundColor: selectedProfile.dotColor }}
                     />
-                    <span>{selectedProfile.label}</span>
+                    <span>
+                      {selectedProfile.label}
+                      {showActionSteps ? `${actionStepsPrefix}3${actionStepsSuffix}` : ''}
+                    </span>
                   </button>
 
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#2a384c] px-3 py-1.5 font-mono-num text-[12.5px] font-bold text-[#e2ecf8]">
-                    <Clock className="h-3.5 w-3.5 text-[#c8dcf2]" />
+                  <span
+                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold"
+                    style={{
+                      backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
+                      color: selectedProfile.chipFgColor ?? '#e2ecf8',
+                    }}
+                  >
+                    <Clock className="h-3.5 w-3.5 opacity-80" />
                     20 s
                   </span>
+
+                  {supportsUtf8Charset && showParallelCount && (
+                    <button
+                      type="button"
+                      title="并行活跃 Agent 数量胶囊（点击调整胶囊配色）"
+                      onClick={() =>
+                        setActiveColorPopover((cur) =>
+                          cur === 'source_chip' ? null : 'source_chip',
+                        )
+                      }
+                      className="inline-flex cursor-pointer items-center rounded-full px-2.5 py-1.5 font-mono-num text-[12.5px] font-bold transition hover:ring-2 hover:ring-white/35"
+                      style={{
+                        backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
+                        color: selectedProfile.chipFgColor ?? '#F8FAFC',
+                      }}
+                    >
+                      {parallelCountPrefix}3{parallelCountSuffix}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1860,11 +2173,57 @@ export function AgentSettingsPanel({
                     />
                   ) : null;
                 })()}
-                <span className="max-w-[160px] truncate rounded-md bg-white/[0.07] px-2 py-1 font-mono-num text-[11px] text-slate-300">
-                  {faceIds.length > 0
-                    ? faceIds.map(formatWireIdShort).join(' → ')
-                    : '默认动画'}
-                </span>
+                <button
+                  type="button"
+                  disabled={!summary.deviceConnected || statusPreviewBusy}
+                  title={
+                    summary.deviceConnected
+                      ? '临时推送当前状态到实机预览（10 秒租约）'
+                      : '请先连接设备后再试播预览'
+                  }
+                  onClick={async () => {
+                    if (!summary.deviceConnected || statusPreviewBusy) return;
+                    setStatusPreviewBusy(true);
+                    try {
+                      const srcLabel = isGlobalSelected ? 'Global' : selectedProfile.label;
+                      const srcChip = showActionSteps
+                        ? `${srcLabel}${actionStepsPrefix}3${actionStepsSuffix}`
+                        : srcLabel;
+                      const parallelChip =
+                        supportsUtf8Charset && showParallelCount
+                          ? `${parallelCountPrefix}3${parallelCountSuffix}`
+                          : null;
+                      await previewAgentStatus({
+                        stateKey: activeStateKey,
+                        title: displayStateTitle,
+                        sourceLabel: srcLabel,
+                        sourceChipText: srcChip,
+                        parallelChipText: parallelChip,
+                        dotColor: selectedProfile.dotColor,
+                        chipBgColor: selectedProfile.chipBgColor,
+                        chipFgColor: selectedProfile.chipFgColor,
+                        barColor,
+                        textTopColor: currentStateRule.textTopColor,
+                        textBottomColor: currentStateRule.textBottomColor,
+                        faceIds,
+                        leaseMs: 10000,
+                      });
+                      setStatusPreviewSent(true);
+                      window.setTimeout(() => setStatusPreviewSent(false), 1800);
+                    } catch {
+                      // ignore preview failure
+                    } finally {
+                      setStatusPreviewBusy(false);
+                    }
+                  }}
+                  className={`flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    statusPreviewSent
+                      ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-300'
+                      : 'border-white/15 bg-white/10 text-white hover:border-[#ff5b1c] hover:bg-[#ff5b1c] hover:text-white'
+                  }`}
+                >
+                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                </button>
               </div>
             </div>
 

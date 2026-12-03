@@ -190,6 +190,13 @@ export interface DaemonConfig {
     runtimeDir: string | null;
     parallelSwitchMode: 'carousel' | 'latest_active';
     parallelSwitchSeconds: number;
+    showActionSteps?: boolean;
+    actionStepsPrefix?: string;
+    actionStepsSuffix?: string;
+    showParallelCount?: boolean;
+    showParallelWhenSingle?: boolean;
+    parallelCountPrefix?: string;
+    parallelCountSuffix?: string;
     globalOverride?: AgentGlobalOverrideConfig;
     agentProfiles: Record<string, AgentProfileConfig>;
     standbyFaceIds?: number[];

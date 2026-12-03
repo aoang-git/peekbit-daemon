@@ -118,6 +118,18 @@ fn default_parallel_switch_seconds() -> u32 {
     10
 }
 
+fn default_action_steps_prefix() -> String {
+    " [".to_string()
+}
+
+fn default_action_steps_suffix() -> String {
+    "]".to_string()
+}
+
+fn default_parallel_count_prefix() -> String {
+    "#".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentGlobalOverrideConfig {
@@ -161,6 +173,27 @@ pub struct AgentRuntimeConfig {
     /// 全局切换间隔 / 活跃保护时间（1..=300 秒，默认 10 秒）
     #[serde(default = "default_parallel_switch_seconds")]
     pub parallel_switch_seconds: u32,
+    /// 来源胶囊后是否追加执行步数（默认开启）
+    #[serde(default = "default_true")]
+    pub show_action_steps: bool,
+    /// 执行步数前缀（默认 " ["，可含空格，如 " <" / "("）
+    #[serde(default = "default_action_steps_prefix")]
+    pub action_steps_prefix: String,
+    /// 执行步数后缀（默认 "]"，如 ">" / ")" / "步"）
+    #[serde(default = "default_action_steps_suffix")]
+    pub action_steps_suffix: String,
+    /// 是否显示并行活跃 Agent 数量独立胶囊（默认开启）
+    #[serde(default = "default_true")]
+    pub show_parallel_count: bool,
+    /// 单任务活跃（仅 1 个 Agent）时是否也显示并行数量胶囊（默认关闭，仅 >=2 并行时显示）
+    #[serde(default)]
+    pub show_parallel_when_single: bool,
+    /// 并行数量胶囊前缀（默认 "#"，显示如 "#3"，可自定义 UTF-8）
+    #[serde(default = "default_parallel_count_prefix")]
+    pub parallel_count_prefix: String,
+    /// 并行数量胶囊后缀（默认空，如 "任务" / "]"）
+    #[serde(default)]
+    pub parallel_count_suffix: String,
     /// 全局统一接管配置（开启后忽略各 Agent 独立样式/时长/提示音/播放列表，保留各 Agent 自身来源名与监测模式）
     #[serde(default)]
     pub global_override: AgentGlobalOverrideConfig,
@@ -580,6 +613,13 @@ impl Default for DaemonConfig {
                 runtime_dir: None,
                 parallel_switch_mode: default_parallel_switch_mode(),
                 parallel_switch_seconds: default_parallel_switch_seconds(),
+                show_action_steps: true,
+                action_steps_prefix: default_action_steps_prefix(),
+                action_steps_suffix: default_action_steps_suffix(),
+                show_parallel_count: true,
+                show_parallel_when_single: false,
+                parallel_count_prefix: default_parallel_count_prefix(),
+                parallel_count_suffix: String::new(),
                 global_override: AgentGlobalOverrideConfig::default(),
                 agent_profiles: default_agent_profiles(),
                 standby_face_ids: Some(vec![1]),
@@ -650,7 +690,14 @@ fn is_valid_utf8_label(label: &str, max_bytes: usize) -> bool {
 
 fn is_valid_ascii_affix(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() <= 12 && bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
+    if bytes.len() > 18 {
+        return false;
+    }
+    value.chars().all(|ch| {
+        let cp = ch as u32;
+        (0x20..=0x7E).contains(&cp)
+            || ((0x00A0..=0xFFFF).contains(&cp) && !(0xD800..=0xDFFF).contains(&cp))
+    })
 }
 
 impl DaemonConfig {

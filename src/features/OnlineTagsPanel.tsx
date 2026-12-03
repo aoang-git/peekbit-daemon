@@ -10,7 +10,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import { filterTextByFontCharset, validateTextByFontCharset } from '../lib/fontCharset';
 import {
+  getDeviceFontCharset,
   getOfflineTagsSettings,
   getOnlineTagPreviews,
   previewOfflineTagsNow,
@@ -20,6 +22,7 @@ import {
 import type {
   DaemonConfig,
   DaemonRuntimeSummary,
+  DeviceFontCharsetInfo,
   OfflineTagsSettings,
   OnlineTagFormat,
   OnlineTagItem,
@@ -106,10 +109,10 @@ const TAG_KIND_META: Record<
   custom: {
     label: '自定义文本',
     group: '自定义',
-    paramLabel: 'ASCII 文本（1–40 字符）',
-    paramPlaceholder: '如：KEEP SHIPPING',
+    paramLabel: '自定义文本（1–40 B，支持本机字库）',
+    paramPlaceholder: '如：晴 26℃ 或 KEEP SHIPPING',
     defaultParam: 'PEEKBIT',
-    hint: '纯 ASCII 短语，连接时实时推送',
+    hint: '支持英文、符号与本机中文字库，连接时实时推送',
   },
 };
 
@@ -128,11 +131,6 @@ const ADDABLE_KINDS: OnlineTagKind[] = [
 
 const MAX_ONLINE_TAGS = 5;
 
-function validateAsciiAffix(value: string): string | null {
-  if (value.length > 12) return '最多 12 个字符';
-  if (/[^\x20-\x7E]/.test(value)) return '仅支持英文/数字/常用符号（ASCII）';
-  return null;
-}
 
 interface OnlineTagsPanelProps {
   viewMode: 'offline' | 'online';
@@ -158,7 +156,23 @@ export function OnlineTagsPanel({
   const [affixError, setAffixError] = useState<Record<string, string>>({});
   // 在线参数输入框本地草稿 + 600ms 防抖（打字零卡顿，停止输入或回车/失焦后才查询）
   const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
+  const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
   const paramTimersRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    let active = true;
+    void getDeviceFontCharset(false)
+      .then((info) => {
+        if (active) setFontCharset(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [summary.deviceConnected, summary.uid]);
+
+  const supportsUtf8 = Boolean(fontCharset?.supportsUtf8AndCustomAgent);
+  const labelFontEntry = fontCharset?.labelFont ?? null;
 
   useEffect(() => {
     return () => {
@@ -255,8 +269,8 @@ export function OnlineTagsPanel({
     raw: string,
   ) => {
     const errKey = `${itemId}:${field}`;
-    const maxLen = field.startsWith('unit') ? 8 : 12;
-    const err = raw.length > maxLen ? `最多 ${maxLen} 个字符` : validateAsciiAffix(raw);
+    const maxBytes = field.startsWith('unit') ? 12 : 18;
+    const err = validateTextByFontCharset(raw, labelFontEntry, supportsUtf8, maxBytes);
     if (err) {
       setAffixError((prev) => ({ ...prev, [errKey]: err }));
       return;
@@ -288,7 +302,7 @@ export function OnlineTagsPanel({
   const handleParamInput = (itemId: string, kind: OnlineTagKind, rawInput: string) => {
     const cleaned =
       kind === 'custom'
-        ? rawInput.replace(/[^\x20-\x7E]/g, '').slice(0, 40)
+        ? filterTextByFontCharset(rawInput, labelFontEntry, supportsUtf8, 40).value
         : rawInput.slice(0, 120);
     setParamDrafts((prev) => ({ ...prev, [itemId]: cleaned }));
     const existingTimer = paramTimersRef.current[itemId];
@@ -555,7 +569,7 @@ export function OnlineTagsPanel({
               离线持久化自定义字符槽（× 2）
             </h3>
             <p className="text-[11.5px] text-slate-500">
-              保存在设备 Flash（Domain 1），仅支持 1–40 位可打印 ASCII 字符，脱机断电不丢失。
+              保存在设备 Flash（Domain 1），支持本机胶囊字库字符（1–40 B UTF-8），脱机断电不丢失。
             </p>
           </div>
 
@@ -597,7 +611,12 @@ export function OnlineTagsPanel({
                     type="text"
                     value={slot.text}
                     onChange={(e) => {
-                      const clean = e.target.value.replace(/[^\x20-\x7E]/g, '').slice(0, 40);
+                      const clean = filterTextByFontCharset(
+                        e.target.value,
+                        labelFontEntry,
+                        supportsUtf8,
+                        40,
+                      ).value;
                       setOfflineData((prev) => ({
                         ...prev,
                         persistSlots: prev.persistSlots.map((s) =>
@@ -606,7 +625,9 @@ export function OnlineTagsPanel({
                       }));
                       setOfflineDirty(true);
                     }}
-                    placeholder="输入 1–40 位 ASCII 字符"
+                    placeholder={
+                      supportsUtf8 ? '输入 1–40 B 文本（支持中英文/符号）' : '输入 1–40 位 ASCII 字符'
+                    }
                     className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                   />
                   <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
@@ -966,7 +987,7 @@ export function OnlineTagsPanel({
                         <div className="grid grid-cols-2 gap-2.5">
                           <div className="flex flex-col gap-1">
                             <label className="text-[11px] text-slate-500">
-                              显示前缀（ASCII，与查询城市独立）
+                              显示前缀（与查询城市独立）
                             </label>
                             <input
                               type="text"
@@ -974,7 +995,7 @@ export function OnlineTagsPanel({
                               onChange={(e) =>
                                 handleAffixChange(item.id, 'primaryPrefix', e.target.value)
                               }
-                              placeholder="如 SH 或留空"
+                              placeholder="如 晴 或 SH 或留空"
                               className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
                             />
                             {affixError[`${item.id}:primaryPrefix`] && (
@@ -985,13 +1006,13 @@ export function OnlineTagsPanel({
                           </div>
                           <div className="flex flex-col gap-1">
                             <label className="text-[11px] text-slate-500">
-                              温度单位（ASCII，默认 C）
+                              温度单位（默认 ℃）
                             </label>
                             <input
                               type="text"
-                              value={fmt.suffix ?? 'C'}
+                              value={fmt.suffix ?? '℃'}
                               onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
-                              placeholder="C"
+                              placeholder="℃"
                               className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
                             />
                             {affixError[`${item.id}:suffix`] && (
@@ -1002,7 +1023,7 @@ export function OnlineTagsPanel({
                           </div>
                         </div>
                         <p className="text-[10.5px] text-slate-400">
-                          注：固件自定义动态槽（9–13）严格校验 ASCII，暂不支持直接下发 UTF-8「℃」，默认使用「C」。
+                          支持本机胶囊字库内的符号与汉字（如 ℃、℉、晴、阴）；旧固件自动回退 ASCII。
                         </p>
                       </div>
                     )}
@@ -1158,7 +1179,7 @@ export function OnlineTagsPanel({
 
                         <div className="grid grid-cols-3 gap-2.5">
                           <div className="flex flex-col gap-1">
-                            <label className="text-[11px] text-slate-500">CPU 前缀（ASCII）</label>
+                            <label className="text-[11px] text-slate-500">CPU 前缀（如 负载 / CPU）</label>
                             <input
                               type="text"
                               disabled={!(fmt.showPrefix ?? true)}
@@ -1175,7 +1196,7 @@ export function OnlineTagsPanel({
                             )}
                           </div>
                           <div className="flex flex-col gap-1">
-                            <label className="text-[11px] text-slate-500">RAM 前缀（ASCII）</label>
+                            <label className="text-[11px] text-slate-500">RAM 前缀（如 内存 / RAM）</label>
                             <input
                               type="text"
                               disabled={!(fmt.showPrefix ?? true)}
@@ -1389,7 +1410,7 @@ export function OnlineTagsPanel({
 
                           <div className="grid grid-cols-3 gap-2.5">
                             <div className="flex flex-col gap-1">
-                              <label className="text-[11px] text-slate-500">下载前缀（ASCII）</label>
+                              <label className="text-[11px] text-slate-500">下载前缀（如 ↓ / D）</label>
                               <input
                                 type="text"
                                 disabled={!(fmt.showPrefix ?? true)}
@@ -1406,7 +1427,7 @@ export function OnlineTagsPanel({
                               )}
                             </div>
                             <div className="flex flex-col gap-1">
-                              <label className="text-[11px] text-slate-500">上传前缀（ASCII）</label>
+                              <label className="text-[11px] text-slate-500">上传前缀（如 ↑ / U）</label>
                               <input
                                 type="text"
                                 disabled={!(fmt.showPrefix ?? true)}

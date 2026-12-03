@@ -25,7 +25,9 @@ import {
   resolveSoundForBrowser,
   stopBrowserBuzzer,
 } from '../lib/buzzerPresets';
+import { filterTextByFontCharset } from '../lib/fontCharset';
 import {
+  getDeviceFontCharset,
   getHardwareFaceResources,
   getReminderRuntimeStatuses,
   playBuzzerPreset,
@@ -39,6 +41,7 @@ import type {
   CustomBuzzerPreset,
   DaemonConfig,
   DaemonRuntimeSummary,
+  DeviceFontCharsetInfo,
   HardwareFaceResources,
   ReminderKind,
   ReminderRuleConfig,
@@ -83,10 +86,6 @@ const DEFAULT_BUZZER_STEP: BuzzerStepConfig = {
   durationMs: 120,
 };
 
-function sanitizeAsciiTag(raw: string): string {
-  return raw.replace(/[^\x20-\x7E]/g, '').slice(0, 40);
-}
-
 function formatCountdown(sec: number): string {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -118,6 +117,19 @@ export function AlertsSettingsPanel({
   // 硬件图片/GIF 与内置表情目录（供提醒播放列表使用）
   const [hwFaces, setHwFaces] = useState<HardwareFaceResources | null>(null);
   const [hwFacesLoading, setHwFacesLoading] = useState(false);
+  const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getDeviceFontCharset(false)
+      .then((info) => {
+        if (active) setFontCharset(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [summary.deviceConnected, summary.uid]);
 
   // 提醒运行态（实时倒计时）
   const [runtimeMap, setRuntimeMap] = useState<Record<string, ReminderRuntimeStatus>>({});
@@ -959,11 +971,21 @@ export function AlertsSettingsPanel({
                             <input
                               type="text"
                               value={rule.tagText ?? ''}
-                              placeholder="1-40 位 ASCII"
+                              placeholder={
+                                fontCharset?.supportsUtf8AndCustomAgent
+                                  ? '1–40 B（支持本机中英文/符号）'
+                                  : '1-40 位 ASCII'
+                              }
                               onChange={(e) =>
                                 updateReminder(rule.id, (r) => ({
                                   ...r,
-                                  tagText: sanitizeAsciiTag(e.target.value) || null,
+                                  tagText:
+                                    filterTextByFontCharset(
+                                      e.target.value,
+                                      fontCharset?.labelFont ?? null,
+                                      Boolean(fontCharset?.supportsUtf8AndCustomAgent),
+                                      40,
+                                    ).value || null,
                                 }))
                               }
                               className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-900 outline-none"

@@ -456,6 +456,27 @@ const MOCK_FONT_CHARSET: DeviceFontCharsetInfo = {
   },
 };
 
+export interface PreviewAgentStatusRequest {
+  stateKey: string;
+  title: string;
+  sourceLabel: string;
+  sourceChipText: string;
+  parallelChipText: string | null;
+  dotColor: string;
+  chipBgColor?: string;
+  chipFgColor?: string;
+  barColor: string;
+  textTopColor?: string;
+  textBottomColor?: string;
+  faceIds: number[];
+  leaseMs?: number;
+}
+
+export async function previewAgentStatus(payload: PreviewAgentStatusRequest): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('preview_agent_status', { payload });
+}
+
 export async function getDeviceFontCharset(refresh = false): Promise<DeviceFontCharsetInfo> {
   if (!isTauri()) return structuredClone(MOCK_FONT_CHARSET);
   return invoke<DeviceFontCharsetInfo>('get_device_font_charset', { refresh });

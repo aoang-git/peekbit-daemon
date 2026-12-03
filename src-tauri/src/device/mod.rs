@@ -831,12 +831,9 @@ impl DeviceManager {
                 let idx = (slot.slot_index as usize).min(1);
                 let bg = hex_to_rgb565(&slot.bg_color);
                 let fg = hex_to_rgb565(&slot.fg_color);
-                let clean_text: String = slot
-                    .text
-                    .chars()
-                    .filter(|c| c.is_ascii() && !c.is_ascii_control())
-                    .take(40)
-                    .collect();
+                let clean_bytes =
+                    crate::protocol::ufw1::sanitize_utf8_bmp_bytes(&slot.text, 40);
+                let clean_text = String::from_utf8(clean_bytes).unwrap_or_default();
                 let payload = build_set_persist_tag_payload(
                     idx as u8,
                     slot.enabled,
@@ -1442,12 +1439,8 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Err(DeviceError::NotConnected);
         }
-        let clean: String = text
-            .bytes()
-            .filter(|b| (0x20..=0x7E).contains(b))
-            .take(40)
-            .map(|b| b as char)
-            .collect();
+        let clean_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(text, 40);
+        let clean = String::from_utf8(clean_bytes).unwrap_or_default();
         if clean.trim().is_empty() {
             return Ok(());
         }
