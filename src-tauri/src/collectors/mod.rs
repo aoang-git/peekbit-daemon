@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::UdpSocket;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local};
@@ -12,6 +12,7 @@ use serde_json::Value;
 use sysinfo::{Networks, System};
 
 use crate::config::{OnlineTagFormat, OnlineTagItem};
+use crate::script_engine::{is_custom_script_tag, ScriptTagScheduler};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,10 +58,11 @@ struct CollectorInner {
 
 pub struct TagCollectorEngine {
     inner: Mutex<CollectorInner>,
+    scripts: Arc<ScriptTagScheduler>,
 }
 
 impl TagCollectorEngine {
-    pub fn new() -> Self {
+    pub fn new(scripts: Arc<ScriptTagScheduler>) -> Self {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
@@ -85,6 +87,7 @@ impl TagCollectorEngine {
                 online_cache: HashMap::new(),
                 geo_cache: HashMap::new(),
             }),
+            scripts,
         }
     }
 
@@ -264,19 +267,23 @@ impl TagCollectorEngine {
                     }
                 }
                 "custom" => {
-                    let bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(
-                        item.param.as_deref().unwrap_or(""),
-                        40,
-                    );
-                    let clean = String::from_utf8(bytes).unwrap_or_default();
-                    TagPreviewResult {
-                        text: if clean.trim().is_empty() {
-                            "PEEKBIT".to_string()
-                        } else {
-                            clean
-                        },
-                        status_text: None,
-                        status_tone: None,
+                    if is_custom_script_tag(item) {
+                        self.scripts.get_preview(item)
+                    } else {
+                        let bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(
+                            item.param.as_deref().unwrap_or(""),
+                            40,
+                        );
+                        let clean = String::from_utf8(bytes).unwrap_or_default();
+                        TagPreviewResult {
+                            text: if clean.trim().is_empty() {
+                                "PEEKBIT".to_string()
+                            } else {
+                                clean
+                            },
+                            status_text: None,
+                            status_tone: None,
+                        }
                     }
                 }
                 _ => TagPreviewResult {

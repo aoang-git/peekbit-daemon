@@ -11,6 +11,7 @@ import type {
   HardwareFaceResources,
   HardwareFontResources,
   OfflineTagsSettings,
+  OnlineTagFormat,
   ReminderRuleConfig,
   ReminderRuntimeStatus,
   SerialPortInfo,
@@ -337,6 +338,29 @@ export async function getOnlineTagPreviews(): Promise<Record<string, TagPreviewR
 export async function pushOnlineTagsNow(): Promise<Record<string, TagPreviewResult>> {
   if (!isTauri()) return getOnlineTagPreviews();
   return invoke<Record<string, TagPreviewResult>>('push_online_tags_now');
+}
+
+export async function testCustomTagScript(params: {
+  tagId?: string;
+  scriptCode: string;
+  format?: OnlineTagFormat;
+  intervalSec?: number;
+}): Promise<TagPreviewResult> {
+  if (!isTauri()) {
+    const prefix = params.format?.primaryPrefix ?? '';
+    const suffix = params.format?.suffix ?? '';
+    return {
+      text: `${prefix}12.34${suffix}`,
+      statusText: '浏览器预览模式（请在 Tauri 客户端中真实执行脚本）',
+      statusTone: 'warn',
+    };
+  }
+  return invoke<TagPreviewResult>('test_custom_tag_script', {
+    tagId: params.tagId ?? null,
+    scriptCode: params.scriptCode,
+    format: params.format ?? null,
+    intervalSec: params.intervalSec ?? 300,
+  });
 }
 
 const defaultOfflineTags: OfflineTagsSettings = {

@@ -9,6 +9,7 @@ use crate::config::{default_config_path, load_or_create, save_atomic, ConfigErro
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 use crate::ingress::AgentIngressManager;
 use crate::pipelines::AgentArbitratorPipeline;
+use crate::script_engine::ScriptTagScheduler;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +73,7 @@ pub struct AppState {
     summary: RwLock<DaemonRuntimeSummary>,
     pub device: Arc<DeviceManager>,
     pub collector: Arc<TagCollectorEngine>,
+    pub scripts: Arc<ScriptTagScheduler>,
     pub ingress: Arc<AgentIngressManager>,
     pub pipeline: Arc<AgentArbitratorPipeline>,
     pub alerts: Arc<AlertsEngine>,
@@ -81,12 +83,14 @@ impl AppState {
     pub fn init() -> Arc<Self> {
         let config_path = default_config_path().unwrap_or_else(|_| PathBuf::from("config.json"));
         let cfg = load_or_create(&config_path).unwrap_or_default();
+        let scripts = ScriptTagScheduler::new();
         Arc::new(Self {
             config_path,
             config: RwLock::new(cfg),
             summary: RwLock::new(DaemonRuntimeSummary::default()),
             device: DeviceManager::new(),
-            collector: Arc::new(TagCollectorEngine::new()),
+            collector: Arc::new(TagCollectorEngine::new(Arc::clone(&scripts))),
+            scripts,
             ingress: AgentIngressManager::new(),
             pipeline: AgentArbitratorPipeline::new(),
             alerts: AlertsEngine::new(),

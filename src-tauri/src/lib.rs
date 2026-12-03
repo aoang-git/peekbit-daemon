@@ -6,6 +6,7 @@ pub mod device;
 pub mod ingress;
 pub mod pipelines;
 pub mod protocol;
+pub mod script_engine;
 pub mod state;
 pub mod tray;
 
@@ -18,7 +19,7 @@ use tracing::info;
 
 use crate::alerts::{resolve_buzzer_sound, steps_from_config, ReminderRuntimeStatus};
 use crate::collectors::{resolve_tag_assignments, TagPreviewResult};
-use crate::config::{BuzzerStepConfig, DaemonConfig, ReminderRuleConfig};
+use crate::config::{BuzzerStepConfig, DaemonConfig, OnlineTagFormat, ReminderRuleConfig};
 use crate::device::{
     scan_serial_ports, HardwareDisplayPatch, HardwareDisplaySettings, HardwareFaceResources,
     OfflineTagsSettings, SerialPortInfo,
@@ -82,6 +83,7 @@ fn save_daemon_config(
     {
         state.ingress.trigger_reconnect();
     }
+    state.scripts.trigger_refresh();
     let state_bg = Arc::clone(state.inner());
     let saved_bg = saved.clone();
     // 异步在后台线程同步在线标签，绝不阻塞 UI 输入与配置保存
@@ -527,6 +529,42 @@ async fn push_online_tags_now(
 }
 
 #[tauri::command]
+async fn test_custom_tag_script(
+    state: State<'_, Arc<AppState>>,
+    tag_id: Option<String>,
+    script_code: String,
+    format: Option<OnlineTagFormat>,
+    interval_sec: Option<u32>,
+) -> Result<TagPreviewResult, String> {
+    let state_bg = Arc::clone(state.inner());
+    tokio::task::spawn_blocking(move || {
+        let preview = state_bg.scripts.test_and_cache(
+            tag_id.as_deref(),
+            &script_code,
+            format.as_ref(),
+            interval_sec.unwrap_or(crate::script_engine::DEFAULT_SCRIPT_INTERVAL_SEC),
+        );
+        let cfg = state_bg.get_config();
+        let sum = state_bg.get_summary();
+        if sum.device_connected
+            && sum.capabilities.supports_online_tags
+            && cfg.collectors.online_tags_enabled
+            && !state_bg.device.is_offline_preview_hold()
+            && !state_bg.alerts.is_tag_takeover_active()
+        {
+            let previews = state_bg
+                .collector
+                .collect_all(&cfg.collectors.online_tags);
+            let assignments = resolve_tag_assignments(&cfg.collectors.online_tags, &previews);
+            let _ = state_bg.device.push_online_tags(&assignments, true);
+        }
+        preview
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_agent_ingress_status(state: State<'_, Arc<AppState>>) -> AgentIngressSnapshot {
     state.ingress.snapshot()
 }
@@ -681,6 +719,7 @@ pub fn run() {
             save_offline_tags_settings,
             get_online_tag_previews,
             push_online_tags_now,
+            test_custom_tag_script,
             get_agent_ingress_status,
             reconnect_agent_runtime,
             clear_agent_status_logs,
@@ -701,6 +740,9 @@ pub fn run() {
 
             // 启动外部 Agent_Status_Runtime v0.3 异步发现与 SSE 消费循环
             spawn_agent_ingress_loop(Arc::clone(&daemon_state));
+
+            // 启动自定义 JS 脚本标签异步定时调度循环
+            script_engine::ScriptTagScheduler::spawn_loop(Arc::clone(&daemon_state));
 
             // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 按 fastRefreshMs 周期推送在线标签）
             let handle = app.handle().clone();

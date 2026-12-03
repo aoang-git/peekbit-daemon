@@ -4,9 +4,11 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Save,
   Trash2,
 } from 'lucide-react';
 import { ToggleSwitch } from '../components/ToggleSwitch';
@@ -18,6 +20,7 @@ import {
   previewOfflineTagsNow,
   pushOnlineTagsNow,
   saveOfflineTagsSettings,
+  testCustomTagScript,
 } from '../services/daemonApi';
 import type {
   DaemonConfig,
@@ -50,6 +53,49 @@ const FAST_REFRESH_PRESETS = [
   { label: '5s', ms: 5000 },
   { label: '10s', ms: 10000 },
 ];
+
+const SCRIPT_INTERVAL_PRESETS = [
+  { label: '30s', sec: 30 },
+  { label: '1m', sec: 60 },
+  { label: '5m', sec: 300 },
+  { label: '15m', sec: 900 },
+  { label: '1h', sec: 3600 },
+];
+
+const DEFAULT_DEEPSEEK_SCRIPT = `// PeekBit 自定义脚本示例：获取 DeepSeek 账户余额
+// --------------------------------------------------
+// 使用说明：
+// 1. 将下方 API_KEY 替换为你自己的 DeepSeek API Key
+// 2. 支持的内置请求方法（超时 5 秒，自动解析 JSON 响应）：
+//    - http.get(url, headers?)        -> 返回 { status, ok, text, json }
+//    - http.post(url, body, headers?) -> body 可为对象或字符串
+//    - http.request({ method, url, headers?, body? })
+// 3. 用 return 返回要显示的核心文本（前后缀可在上方单独设置）
+// 4. 修改后点击「测试运行」立即验证，后台会按设定间隔定时刷新
+// --------------------------------------------------
+
+const API_KEY = "sk-请替换为你的DeepSeek_API_Key";
+
+if (!API_KEY || API_KEY.includes("请替换")) {
+  throw new Error("请先在脚本中填入你的 DeepSeek API Key");
+}
+
+const res = http.get("https://api.deepseek.com/user/balance", {
+  Authorization: "Bearer " + API_KEY,
+  Accept: "application/json",
+});
+
+if (!res.ok) {
+  throw new Error("接口返回 HTTP " + res.status);
+}
+
+const infos = (res.json && res.json.balance_infos) || [];
+const item = infos.find((x) => x.currency === "CNY") || infos[0];
+if (!item || item.total_balance === undefined) {
+  throw new Error("未找到余额字段");
+}
+
+return String(item.total_balance);`;
 
 const LOCAL_OFFLINE_META = [
   { tagId: 1, name: '日期', sample: '12/02', factoryBg: '#E73831', factoryFg: '#FFFFFF' },
@@ -112,7 +158,7 @@ const TAG_KIND_META: Record<
     paramLabel: '自定义文本（1–40 B，支持本机字库）',
     paramPlaceholder: '如：晴 26℃ 或 KEEP SHIPPING',
     defaultParam: 'PEEKBIT',
-    hint: '支持英文、符号与本机中文字库，连接时实时推送',
+    hint: '支持静态文本或 QuickJS 沙箱脚本定时拉取在线数据（如 DeepSeek 余额）',
   },
 };
 
@@ -156,6 +202,8 @@ export function OnlineTagsPanel({
   const [affixError, setAffixError] = useState<Record<string, string>>({});
   // 在线参数输入框本地草稿 + 600ms 防抖（打字零卡顿，停止输入或回车/失焦后才查询）
   const [paramDrafts, setParamDrafts] = useState<Record<string, string>>({});
+  const [scriptDrafts, setScriptDrafts] = useState<Record<string, string>>({});
+  const [testingScriptId, setTestingScriptId] = useState<string | null>(null);
   const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
   const paramTimersRef = useRef<Record<string, number>>({});
 
@@ -324,9 +372,80 @@ export function OnlineTagsPanel({
       bgColor: color.bg,
       fgColor: color.fg,
       param: meta.defaultParam,
+      ...(addKind === 'custom'
+        ? {
+            scriptCode: DEFAULT_DEEPSEEK_SCRIPT,
+            scriptIntervalSec: 300,
+          }
+        : {}),
     };
     updateTags((prev) => [...prev, nextItem]);
     setExpandedId(newId);
+  };
+
+  const handleSwitchCustomMode = (item: OnlineTagItem, mode: 'static' | 'script') => {
+    updateTags((prev) =>
+      prev.map((t) => {
+        if (t.id !== item.id) return t;
+        const nextFormat: OnlineTagFormat = {
+          ...(t.format ?? {}),
+          mode,
+          ...(mode === 'script' && t.format?.primaryPrefix === undefined
+            ? { primaryPrefix: 'DS ¥' }
+            : {}),
+        };
+        return {
+          ...t,
+          format: nextFormat,
+          ...(mode === 'script'
+            ? {
+                scriptCode: t.scriptCode ?? DEFAULT_DEEPSEEK_SCRIPT,
+                scriptIntervalSec: t.scriptIntervalSec ?? 300,
+              }
+            : {}),
+        };
+      }),
+    );
+  };
+
+  const commitScriptCode = (itemId: string, code: string) => {
+    updateTags((prev) =>
+      prev.map((t) => (t.id === itemId ? { ...t, scriptCode: code } : t)),
+    );
+    setScriptDrafts((prev) => {
+      if (!(itemId in prev)) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+  };
+
+  const handleTestScript = async (item: OnlineTagItem) => {
+    const code = scriptDrafts[item.id] ?? item.scriptCode ?? DEFAULT_DEEPSEEK_SCRIPT;
+    if (item.id in scriptDrafts && scriptDrafts[item.id] !== item.scriptCode) {
+      commitScriptCode(item.id, code);
+    }
+    setTestingScriptId(item.id);
+    try {
+      const res = await testCustomTagScript({
+        tagId: item.id,
+        scriptCode: code,
+        format: item.format,
+        intervalSec: item.scriptIntervalSec ?? 300,
+      });
+      setPreviews((prev) => ({ ...prev, [item.id]: res }));
+    } catch (e) {
+      setPreviews((prev) => ({
+        ...prev,
+        [item.id]: {
+          text: prev[item.id]?.text ?? '--',
+          statusText: `测试运行失败：${String(e)}`,
+          statusTone: 'error',
+        },
+      }));
+    } finally {
+      setTestingScriptId(null);
+    }
   };
 
   const handleMove = (index: number, delta: -1 | 1) => {
@@ -783,8 +902,13 @@ export function OnlineTagsPanel({
             const meta = TAG_KIND_META[item.kind] ?? TAG_KIND_META.custom;
             const isExpanded = expandedId === item.id;
             const previewObj = previews[item.id];
-            const liveText = previewObj?.text ?? (item.param || meta.label);
             const fmt = item.format ?? {};
+            const isCustomScript = item.kind === 'custom' && fmt.mode === 'script';
+            const liveText =
+              previewObj?.text ??
+              (isCustomScript
+                ? `${fmt.primaryPrefix ?? ''}--${fmt.suffix ?? ''}`
+                : item.param || meta.label);
 
             return (
               <div
@@ -816,7 +940,9 @@ export function OnlineTagsPanel({
                       <span className="text-[13px] font-semibold text-slate-900">
                         {meta.label}
                       </span>
-                      <span className="ml-2 text-[11px] text-slate-400">{meta.group}</span>
+                      <span className="ml-2 text-[11px] text-slate-400">
+                        {isCustomScript ? 'JS 脚本' : meta.group}
+                      </span>
                     </div>
                   </button>
 
@@ -1465,8 +1591,235 @@ export function OnlineTagsPanel({
                       );
                     })()}
 
-                    {/* 常规参数输入框（天气 / B站 / GitHub / 自定义，带 600ms 防抖与回车立即查询） */}
-                    {meta.paramLabel && (
+                    {/* 自定义文本（custom）专属配置：静态文本 / JS 沙箱脚本动态获取 */}
+                    {item.kind === 'custom' && (() => {
+                      const customMode = fmt.mode === 'script' ? 'script' : 'static';
+                      const currentScript =
+                        scriptDrafts[item.id] ?? item.scriptCode ?? DEFAULT_DEEPSEEK_SCRIPT;
+                      const scriptDirty =
+                        item.id in scriptDrafts &&
+                        scriptDrafts[item.id] !== (item.scriptCode ?? DEFAULT_DEEPSEEK_SCRIPT);
+                      const intervalSec = item.scriptIntervalSec ?? 300;
+                      const isTesting = testingScriptId === item.id;
+
+                      return (
+                        <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[12px] font-medium text-slate-700">数据来源</span>
+                            <div className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5">
+                              {(
+                                [
+                                  ['static', '静态文本'],
+                                  ['script', '脚本动态 (JS)'],
+                                ] as const
+                              ).map(([m, label]) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => handleSwitchCustomMode(item, m)}
+                                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-all ${
+                                    customMode === m
+                                      ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                      : 'text-slate-600 hover:text-slate-900'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {customMode === 'static' ? (
+                            <div className="flex items-center justify-between gap-3 pt-0.5">
+                              <label className="shrink-0 text-[12px] font-medium text-slate-700">
+                                {meta.paramLabel}
+                              </label>
+                              <input
+                                type="text"
+                                value={paramDrafts[item.id] ?? item.param ?? ''}
+                                onChange={(e) => handleParamInput(item.id, item.kind, e.target.value)}
+                                onBlur={(e) => {
+                                  if (item.id in paramDrafts) {
+                                    commitParamNow(item.id, e.target.value);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && item.id in paramDrafts) {
+                                    commitParamNow(item.id, paramDrafts[item.id]);
+                                  }
+                                }}
+                                placeholder={meta.paramPlaceholder}
+                                className="mica-btn w-64 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-900 outline-none"
+                              />
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-2.5 border-t border-black/[0.05] pt-2.5">
+                              {/* 定时刷新间隔 */}
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11.5px] font-medium text-slate-600">
+                                  定时刷新间隔
+                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="inline-flex rounded-[7px] bg-black/[0.05] p-0.5">
+                                    {SCRIPT_INTERVAL_PRESETS.map((preset) => (
+                                      <button
+                                        key={preset.sec}
+                                        type="button"
+                                        onClick={() =>
+                                          updateTags((prev) =>
+                                            prev.map((t) =>
+                                              t.id === item.id
+                                                ? { ...t, scriptIntervalSec: preset.sec }
+                                                : t,
+                                            ),
+                                          )
+                                        }
+                                        className={`cursor-pointer rounded-[5px] px-2 py-0.5 font-mono-num text-[11px] font-medium transition-all ${
+                                          intervalSec === preset.sec
+                                            ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                            : 'text-slate-600 hover:text-slate-900'
+                                        }`}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <input
+                                    type="number"
+                                    min={10}
+                                    max={86400}
+                                    value={intervalSec}
+                                    onChange={(e) => {
+                                      const raw = Number(e.target.value);
+                                      if (!Number.isFinite(raw)) return;
+                                      const clamped = Math.max(10, Math.min(86400, Math.round(raw)));
+                                      updateTags((prev) =>
+                                        prev.map((t) =>
+                                          t.id === item.id
+                                            ? { ...t, scriptIntervalSec: clamped }
+                                            : t,
+                                        ),
+                                      );
+                                    }}
+                                    className="mica-btn w-16 rounded-[7px] px-2 py-0.5 text-right font-mono-num text-[11.5px] text-slate-800 outline-none"
+                                  />
+                                  <span className="text-[11px] text-slate-500">秒</span>
+                                </div>
+                              </div>
+
+                              {/* 显示前后缀 */}
+                              <div className="grid grid-cols-2 gap-2.5">
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-slate-500">
+                                    显示前缀（如 DS ¥，留空不显示）
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={fmt.primaryPrefix ?? ''}
+                                    onChange={(e) =>
+                                      handleAffixChange(item.id, 'primaryPrefix', e.target.value)
+                                    }
+                                    placeholder="如：DS ¥"
+                                    className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                                  />
+                                  {affixError[`${item.id}:primaryPrefix`] && (
+                                    <span className="text-[10.5px] text-red-600">
+                                      {affixError[`${item.id}:primaryPrefix`]}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-slate-500">
+                                    显示后缀（可选，如 元 / $）
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={fmt.suffix ?? ''}
+                                    onChange={(e) =>
+                                      handleAffixChange(item.id, 'suffix', e.target.value)
+                                    }
+                                    placeholder="留空"
+                                    className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
+                                  />
+                                  {affixError[`${item.id}:suffix`] && (
+                                    <span className="text-[10.5px] text-red-600">
+                                      {affixError[`${item.id}:suffix`]}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* JS 沙箱脚本编辑区 */}
+                              <div className="flex flex-col gap-1.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[11.5px] font-medium text-slate-600">
+                                    JavaScript 脚本（QuickJS 沙箱）
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setScriptDrafts((prev) => ({
+                                          ...prev,
+                                          [item.id]: DEFAULT_DEEPSEEK_SCRIPT,
+                                        }));
+                                        commitScriptCode(item.id, DEFAULT_DEEPSEEK_SCRIPT);
+                                      }}
+                                      title="恢复为 DeepSeek 余额默认示例脚本"
+                                      className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11px] text-slate-600 hover:text-slate-900"
+                                    >
+                                      <RotateCcw className="h-3 w-3" />
+                                      恢复示例
+                                    </button>
+                                    {scriptDirty && (
+                                      <button
+                                        type="button"
+                                        onClick={() => commitScriptCode(item.id, currentScript)}
+                                        className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11px] font-medium text-slate-800"
+                                      >
+                                        <Save className="h-3 w-3" />
+                                        保存
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={isTesting}
+                                      onClick={() => void handleTestScript(item)}
+                                      className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-55"
+                                    >
+                                      <Play className="h-3 w-3" />
+                                      {isTesting ? '运行中...' : '测试运行'}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <textarea
+                                  value={currentScript}
+                                  onChange={(e) =>
+                                    setScriptDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  onBlur={() => {
+                                    if (scriptDirty) {
+                                      commitScriptCode(item.id, currentScript);
+                                    }
+                                  }}
+                                  rows={13}
+                                  spellCheck={false}
+                                  placeholder="粘贴或编写 JavaScript 代码，使用 return 返回要显示的文本"
+                                  className="mica-btn w-full resize-y rounded-[8px] bg-slate-950/[0.03] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-slate-800 outline-none focus:ring-1 focus:ring-[#ff5b1c]/40"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* 常规参数输入框（天气 / B站 / GitHub，带 600ms 防抖与回车立即查询） */}
+                    {meta.paramLabel && item.kind !== 'custom' && (
                       <div className="flex items-center justify-between gap-3">
                         <label className="shrink-0 text-[12px] font-medium text-slate-700">
                           {meta.paramLabel}

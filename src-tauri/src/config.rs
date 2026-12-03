@@ -266,6 +266,12 @@ pub struct OnlineTagItem {
     pub param: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<OnlineTagFormat>,
+    /// 自定义 JS 脚本源码（仅 kind="custom" 且 format.mode="script" 时生效）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_code: Option<String>,
+    /// 自定义 JS 脚本定时刷新间隔（10..=86400 秒，默认 300 秒）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_interval_sec: Option<u32>,
 }
 
 fn default_fast_refresh_ms() -> u32 {
@@ -302,6 +308,8 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             fg_color: "#FFFFFF".into(),
             param: None,
             format: None,
+            script_code: None,
+            script_interval_sec: None,
         },
         OnlineTagItem {
             id: "tag-ip".into(),
@@ -311,6 +319,8 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             fg_color: "#FFFFFF".into(),
             param: None,
             format: None,
+            script_code: None,
+            script_interval_sec: None,
         },
         OnlineTagItem {
             id: "tag-net".into(),
@@ -320,6 +330,8 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             fg_color: "#FFFFFF".into(),
             param: None,
             format: None,
+            script_code: None,
+            script_interval_sec: None,
         },
         OnlineTagItem {
             id: "tag-sys".into(),
@@ -329,6 +341,8 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             fg_color: "#FFFFFF".into(),
             param: None,
             format: None,
+            script_code: None,
+            script_interval_sec: None,
         },
     ]
 }
@@ -889,6 +903,25 @@ impl DaemonConfig {
                             )));
                         }
                     }
+                }
+            }
+            if let Some(ref code) = item.script_code {
+                if code.len() > crate::script_engine::MAX_SCRIPT_BYTES {
+                    return Err(ConfigError::Validation(format!(
+                        "在线标签 [{}] 的脚本体积不能超过 32 KiB",
+                        item.id
+                    )));
+                }
+            }
+            if let Some(sec) = item.script_interval_sec {
+                if !(crate::script_engine::MIN_SCRIPT_INTERVAL_SEC
+                    ..=crate::script_engine::MAX_SCRIPT_INTERVAL_SEC)
+                    .contains(&sec)
+                {
+                    return Err(ConfigError::Validation(format!(
+                        "在线标签 [{}] 的脚本刷新间隔必须在 10..=86400 秒之间",
+                        item.id
+                    )));
                 }
             }
         }

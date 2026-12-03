@@ -37,7 +37,9 @@ export interface OnlineTagFormat {
     | 'temp_only'
     | 'k'
     | 'w'
-    | 'raw';
+    | 'raw'
+    | 'static'
+    | 'script';
   rotateSec?: number;
   showPercent?: boolean;
   showPrefix?: boolean;
@@ -65,6 +67,8 @@ export interface OnlineTagItem {
   fgColor: string;
   param?: string;
   format?: OnlineTagFormat;
+  scriptCode?: string;
+  scriptIntervalSec?: number;
 }
 
 export interface OfflineLocalTagView {
