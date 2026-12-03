@@ -64,6 +64,20 @@ function formatClock(date: Date): string {
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+const DEFAULT_HW_DISPLAY: HardwareDisplaySettings = {
+  syncedFromDevice: false,
+  defaultBrightness: 75,
+  nightBrightness: 15,
+  nightStartHour: 22,
+  nightEndHour: 7,
+  nightDimEnabled: true,
+  skin: 0,
+  animation: 0,
+  orientation: 0,
+  minuteFaceEnabled: true,
+  startupBeep: false,
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('device');
   const [tagViewMode, setTagViewMode] = useState<'offline' | 'online'>('online');
@@ -78,20 +92,13 @@ export default function App() {
   const [nowText, setNowText] = useState(() => formatClock(new Date()));
   const [saveHint, setSaveHint] = useState<string>('');
 
-  // 硬件显示设置（连接设备后自动回读同步，支持实时预览与一键写入 Flash）
-  const [hwDisplay, setHwDisplay] = useState<HardwareDisplaySettings>({
-    syncedFromDevice: false,
-    defaultBrightness: 75,
-    nightBrightness: 15,
-    nightStartHour: 22,
-    nightEndHour: 7,
-    nightDimEnabled: true,
-    skin: 0,
-    animation: 0,
-    orientation: 0,
-    minuteFaceEnabled: true,
-    startupBeep: false,
-  });
+  // 硬件显示设置：deviceHwDisplay 表示硬件当前实际生效配置（供设备页时钟跟随），hwDisplay 为硬件设置页草稿
+  const [deviceHwDisplay, setDeviceHwDisplay] = useState<HardwareDisplaySettings>(
+    () => ({ ...DEFAULT_HW_DISPLAY }),
+  );
+  const [hwDisplay, setHwDisplay] = useState<HardwareDisplaySettings>(
+    () => ({ ...DEFAULT_HW_DISPLAY }),
+  );
   const [hwDirty, setHwDirty] = useState(false);
   const [hwFeedback, setHwFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
@@ -141,21 +148,53 @@ export default function App() {
 
   // 设备连接成功后自动回读硬件显示配置与自定义字库
   const isDeviceConnected = summary?.deviceConnected ?? false;
+  const connectedDeviceKey = isDeviceConnected
+    ? `${summary?.uid ?? ''}|${summary?.portName ?? ''}`
+    : '';
   useEffect(() => {
     if (!isDeviceConnected) {
       setHwFonts(null);
+      setDeviceHwDisplay({ ...DEFAULT_HW_DISPLAY });
+      setHwDisplay({ ...DEFAULT_HW_DISPLAY });
+      setHwDirty(false);
       return;
     }
-    void getHardwareDisplaySettings(false).then((hw) => {
-      if (hw.syncedFromDevice) {
-        setHwDisplay(hw);
-        setHwDirty(false);
+    let cancelled = false;
+    void (async () => {
+      try {
+        let hw = await getHardwareDisplaySettings(false);
+        if (!hw.syncedFromDevice) {
+          hw = await getHardwareDisplaySettings(true);
+        }
+        if (!cancelled && hw.syncedFromDevice) {
+          setDeviceHwDisplay(hw);
+          setHwDisplay(hw);
+          setHwDirty(false);
+        }
+      } catch {
+        // 忽略瞬时通信错误
       }
-    });
-    void getHardwareFontResources(false)
-      .then(setHwFonts)
-      .catch(() => {});
-  }, [isDeviceConnected]);
+    })();
+    void (async () => {
+      try {
+        let fonts = await getHardwareFontResources(false);
+        const missingCustomSlot =
+          !fonts.syncedFromDevice ||
+          fonts.slots.some((s) => s.available && !s.incompatible && !s.sfntBytes);
+        if (missingCustomSlot) {
+          fonts = await getHardwareFontResources(true);
+        }
+        if (!cancelled) {
+          setHwFonts(fonts);
+        }
+      } catch {
+        // 忽略瞬时通信错误
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isDeviceConnected, connectedDeviceKey]);
 
   const updateHwDraft = (updater: (prev: HardwareDisplaySettings) => HardwareDisplaySettings) => {
     setHwDisplay((prev) => updater(prev));
@@ -169,6 +208,9 @@ export default function App() {
         getHardwareDisplaySettings(true),
         getHardwareFontResources(true).catch(() => null),
       ]);
+      if (hw.syncedFromDevice) {
+        setDeviceHwDisplay(hw);
+      }
       setHwDisplay(hw);
       if (fonts) setHwFonts(fonts);
       setHwDirty(false);
@@ -188,6 +230,7 @@ export default function App() {
     try {
       const { syncedFromDevice: _ignored, ...patch } = hwDisplay;
       const saved = await applyHardwareDisplaySettings(patch);
+      setDeviceHwDisplay(saved);
       setHwDisplay(saved);
       setHwDirty(false);
       setHwFeedback({ text: '已写入设备 Flash（重启后保持生效）' });
@@ -540,10 +583,14 @@ export default function App() {
                   <div className="flex flex-col items-center gap-1">
                     <div className="flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[13px] border-[2.5px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] px-4 shadow-sm">
                       {(() => {
+                        const activeClockSkin =
+                          isDeviceConnected && deviceHwDisplay.syncedFromDevice
+                            ? deviceHwDisplay.skin
+                            : 0;
                         const customSlot =
-                          hwDisplay.skin === 2
+                          activeClockSkin === 2
                             ? hwFonts?.slots?.[0]
-                            : hwDisplay.skin === 3
+                            : activeClockSkin === 3
                               ? hwFonts?.slots?.[1]
                               : null;
                         const customUrl = customSlot?.sfntBytes
@@ -566,8 +613,10 @@ export default function App() {
                         }
                         return (
                           <span
-                            className={`font-mono-num text-[38px] tracking-wider text-[#62c8ff] ${
-                              hwDisplay.skin === 1 ? 'font-light' : 'font-semibold'
+                            className={`tracking-wider text-[#62c8ff] ${
+                              activeClockSkin === 1
+                                ? 'font-clock-builtin-1 text-[44px]'
+                                : 'font-clock-builtin-0 text-[40px]'
                             }`}
                           >
                             {nowText}
@@ -1134,8 +1183,8 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {(
                       [
-                        { skin: 0, label: '内置字体 0', sub: '标准等宽', slotIdx: null },
-                        { skin: 1, label: '内置字体 1', sub: '纤细风格', slotIdx: null },
+                        { skin: 0, label: 'Chakra Petch', sub: '内置字体 0', slotIdx: null },
+                        { skin: 1, label: 'Rajdhani', sub: '内置字体 1', slotIdx: null },
                         { skin: 2, label: '自定义字库 1', sub: '槽位 A', slotIdx: 0 },
                         { skin: 3, label: '自定义字库 2', sub: '槽位 B', slotIdx: 1 },
                       ] as const
@@ -1185,8 +1234,10 @@ export default function App() {
                               </span>
                             ) : (
                               <span
-                                className={`font-mono-num text-[18px] tracking-wider text-[#62c8ff] ${
-                                  item.skin === 1 ? 'font-light' : 'font-semibold'
+                                className={`tracking-wider text-[#62c8ff] ${
+                                  item.skin === 1
+                                    ? 'font-clock-builtin-1 text-[23px]'
+                                    : 'font-clock-builtin-0 text-[21px]'
                                 }`}
                               >
                                 12:34

@@ -970,7 +970,12 @@ impl DeviceManager {
     /// 获取当前已回读的硬件显示设置（未连接时返回 syncedFromDevice=false 的默认值）
     pub fn get_hardware_display_settings(&self, refresh: bool) -> HardwareDisplaySettings {
         let mut guard = self.inner.lock().unwrap();
-        if refresh && guard.port.is_some() {
+        let needs_device_settings = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .is_none();
+        if (refresh || needs_device_settings) && guard.port.is_some() {
             let is_boot = guard
                 .snapshot
                 .as_ref()
@@ -1053,6 +1058,7 @@ impl DeviceManager {
             }
         }
 
+        let online_takeover_active = guard.online_takeover_active;
         let port = guard.port.as_mut().unwrap();
 
         // 1. 写入亮度 (0x55 SET_BRIGHTNESS) 并关闭预览
@@ -1087,6 +1093,19 @@ impl DeviceManager {
         cache.brightness = Some(next_brightness);
 
         // 2. 写入基础设备设置 (0x38 SET_DEVICE_SETTINGS)，保留原主色与触发秒
+        //    选择自定义字库槽位 (skin=2/3) 时，协议要求 bytes 9..13 携带对应 SFNT 槽位的实时 CRC32C
+        let font_crc = if patch.skin >= 2 {
+            let slot_idx = patch.skin - 2;
+            match query_sfnt_slot_crc(port.as_mut(), &mut seq, slot_idx) {
+                Ok(crc) => crc,
+                Err(e) => {
+                    guard.seq = seq;
+                    return Err(e);
+                }
+            }
+        } else {
+            0
+        };
         let mut next_dev = cache.device_settings.clone().unwrap_or(DeviceSettingsData {
             minute_face_enabled: true,
             minute_trigger_second: 0,
@@ -1100,7 +1119,7 @@ impl DeviceManager {
         next_dev.animation = patch.animation;
         next_dev.saved_orientation = if patch.orientation != 0 { 1 } else { 0 };
         next_dev.minute_face_enabled = patch.minute_face_enabled;
-        let d_payload = build_set_device_settings_payload(&next_dev);
+        let d_payload = build_set_device_settings_payload(&next_dev, font_crc);
         let d_resp = exchange_on_port(
             port.as_mut(),
             &mut seq,
@@ -1112,7 +1131,14 @@ impl DeviceManager {
             guard.seq = seq;
             return Err(DeviceError::DeviceStatus(d_resp.status));
         }
-        cache.device_settings = Some(next_dev);
+        cache.device_settings = Some(next_dev.clone());
+
+        // 若当前未启用在线标签接管，同步下发一次 0x32 SET_HOME 确保副屏立即切换新字体
+        if !online_takeover_active {
+            let offline_ids = cache.offline_home_tag_ids();
+            let home_payload = build_set_home_payload(next_dev.skin, &offline_ids);
+            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+        }
 
         // 3. 写入开机提示音 (0x59 SET_FACE_EXT)，保留原表情配色与角标位置
         if let Some(mut next_face) = cache.face_ext.clone() {
@@ -1237,7 +1263,15 @@ impl DeviceManager {
                 ..Default::default()
             };
         }
-        if refresh || guard.font_resources.is_none() {
+        let needs_read = refresh
+            || guard.font_resources.as_ref().map_or(true, |res| {
+                !res.synced_from_device
+                    || res
+                        .slots
+                        .iter()
+                        .any(|s| s.available && !s.incompatible && s.sfnt_bytes.is_none())
+            });
+        if needs_read {
             let mut seq = guard.seq;
             let resources = {
                 let port = guard.port.as_mut().unwrap();
@@ -1633,13 +1667,14 @@ impl DeviceManager {
             }
         }
 
-        // 5. 应用模式下自动回读硬件持久化显示设置与图片/GIF 资源（单命令容错，不影响连接本身）
-        let (hw_cache, face_resources) = if !is_boot {
+        // 5. 应用模式下自动回读硬件持久化显示设置、自定义字库与图片/GIF 资源（单命令容错，不影响连接本身）
+        let (hw_cache, font_resources, face_resources) = if !is_boot {
             let cache = read_all_hardware_settings(port.as_mut(), &mut seq);
+            let fonts = read_hardware_font_resources(port.as_mut(), &mut seq);
             let faces = read_hardware_face_resources(port.as_mut(), &mut seq);
-            (Some(cache), Some(faces))
+            (Some(cache), Some(fonts), Some(faces))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let snapshot = build_snapshot(port_name, &hello, caps, mode);
@@ -1648,6 +1683,7 @@ impl DeviceManager {
         guard.port = Some(port);
         guard.snapshot = Some(snapshot.clone());
         guard.hw_cache = hw_cache;
+        guard.font_resources = font_resources;
         guard.face_resources = face_resources;
         guard.seq = seq;
         guard.last_ping = Instant::now();
@@ -1693,6 +1729,87 @@ fn save_cached_sgpk(crc: u32, body: &[u8]) {
         }
         let _ = std::fs::write(&path, body);
     }
+}
+
+fn sfnt_cache_path(crc: u32) -> Option<PathBuf> {
+    let base = directories::BaseDirs::new()?;
+    Some(
+        base.config_dir()
+            .join("PeekBit")
+            .join("daemon")
+            .join("cache")
+            .join(format!("sfnt_{crc:08X}.bin")),
+    )
+}
+
+fn load_cached_sfnt(crc: u32, expected_len: usize) -> Option<Vec<u8>> {
+    if crc == 0 {
+        return None;
+    }
+    let path = sfnt_cache_path(crc)?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() == expected_len && crc32c(&bytes) == crc {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn save_cached_sfnt(crc: u32, body: &[u8]) {
+    if crc == 0 || body.is_empty() {
+        return;
+    }
+    if let Some(path) = sfnt_cache_path(crc) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, body);
+    }
+}
+
+fn query_sfnt_slot_crc(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    slot_idx: u8,
+) -> Result<u32, DeviceError> {
+    const RESOURCE_KIND_SFNT: u8 = 2;
+    if slot_idx >= 2 {
+        return Err(DeviceError::Protocol(ProtocolError::InvalidResponse(format!(
+            "无效的自定义字库槽位索引: {slot_idx}"
+        ))));
+    }
+    let resp = exchange_on_port(
+        port,
+        seq,
+        cmd::RESOURCE_INFO,
+        &[RESOURCE_KIND_SFNT],
+        1500,
+    )?;
+    if resp.status != 0 {
+        return Err(DeviceError::DeviceStatus(resp.status));
+    }
+    if resp.data.len() < 28 {
+        return Err(DeviceError::Protocol(ProtocolError::InvalidResponse(format!(
+            "SFNT RESOURCE_INFO 响应长度不足: {} B",
+            resp.data.len()
+        ))));
+    }
+    let base = 8 + (slot_idx as usize) * 10;
+    let available = resp.data[base] != 0;
+    let incompatible = resp.data[base + 1] != 0;
+    let crc32c_val = u32::from_le_bytes([
+        resp.data[base + 6],
+        resp.data[base + 7],
+        resp.data[base + 8],
+        resp.data[base + 9],
+    ]);
+    if !available || incompatible || crc32c_val == 0 {
+        return Err(DeviceError::Protocol(ProtocolError::InvalidResponse(format!(
+            "自定义字库 {} 尚未写入或版本不兼容，无法切换",
+            slot_idx + 1
+        ))));
+    }
+    Ok(crc32c_val)
 }
 
 fn read_hardware_font_resources(
@@ -1742,7 +1859,7 @@ fn read_hardware_font_resources(
         let base = 8 + (slot_idx as usize) * 10;
         let available = info_resp[base] != 0;
         let incompatible = info_resp[base + 1] != 0;
-        let crc32c = u32::from_le_bytes([
+        let crc = u32::from_le_bytes([
             info_resp[base + 6],
             info_resp[base + 7],
             info_resp[base + 8],
@@ -1751,36 +1868,48 @@ fn read_hardware_font_resources(
 
         let mut sfnt_bytes: Option<Vec<u8>> = None;
         if available && !incompatible {
-            let mut buf = Vec::with_capacity(target_len);
-            let mut offset = 0usize;
-            let mut ok = true;
-            while offset < target_len {
-                let count = (target_len - offset).min(chunk_max) as u8;
-                let off_le = (offset as u16).to_le_bytes();
-                let req = [RESOURCE_KIND_SFNT, slot_idx, off_le[0], off_le[1], count];
-                match exchange_on_port(port, seq, cmd::RESOURCE_READ, &req, 2000) {
-                    Ok(resp) if resp.status == 0 && resp.data.len() >= 5 => {
-                        let resp_off = u16::from_le_bytes([resp.data[2], resp.data[3]]) as usize;
-                        let resp_cnt = resp.data[4] as usize;
-                        if resp_off == offset
-                            && resp_cnt > 0
-                            && resp.data.len() >= 5 + resp_cnt
-                        {
-                            buf.extend_from_slice(&resp.data[5..5 + resp_cnt]);
-                            offset += resp_cnt;
-                        } else {
-                            ok = false;
-                            break;
+            if let Some(hit) = load_cached_sfnt(crc, target_len) {
+                sfnt_bytes = Some(hit);
+            } else {
+                let mut buf = Vec::with_capacity(target_len);
+                let mut offset = 0usize;
+                let mut ok = true;
+                while offset < target_len {
+                    let count = (target_len - offset).min(chunk_max) as u8;
+                    let off_le = (offset as u16).to_le_bytes();
+                    let req = [RESOURCE_KIND_SFNT, slot_idx, off_le[0], off_le[1], count];
+                    let mut chunk_data: Option<Vec<u8>> = None;
+                    for _attempt in 0..3 {
+                        match exchange_on_port(port, seq, cmd::RESOURCE_READ, &req, 2000) {
+                            Ok(resp) if resp.status == 0 && resp.data.len() >= 5 => {
+                                let resp_off =
+                                    u16::from_le_bytes([resp.data[2], resp.data[3]]) as usize;
+                                let resp_cnt = resp.data[4] as usize;
+                                if resp_off == offset
+                                    && resp_cnt > 0
+                                    && resp.data.len() >= 5 + resp_cnt
+                                {
+                                    chunk_data = Some(resp.data[5..5 + resp_cnt].to_vec());
+                                    break;
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    _ => {
+                    if let Some(chunk) = chunk_data {
+                        offset += chunk.len();
+                        buf.extend_from_slice(&chunk);
+                    } else {
                         ok = false;
                         break;
                     }
                 }
-            }
-            if ok && buf.len() == target_len {
-                sfnt_bytes = Some(buf);
+                if ok && buf.len() == target_len {
+                    if crc == 0 || crc32c(&buf) == crc {
+                        save_cached_sfnt(crc, &buf);
+                        sfnt_bytes = Some(buf);
+                    }
+                }
             }
         }
 
@@ -1788,7 +1917,7 @@ fn read_hardware_font_resources(
             slot: slot_idx,
             available,
             incompatible,
-            crc32c,
+            crc32c: crc,
             sfnt_bytes,
         };
     }

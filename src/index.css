@@ -38,6 +38,18 @@ body.browser-preview {
   font-variant-numeric: tabular-nums;
 }
 
+.font-clock-builtin-0 {
+  font-family: "Chakra Petch", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-clock-builtin-1 {
+  font-family: "Rajdhani", ui-sans-serif, system-ui, sans-serif;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .mica-sidebar {
   background: rgba(255, 255, 255, 0.28);
   border-right: 1px solid rgba(255, 255, 255, 0.45);

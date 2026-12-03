@@ -501,7 +501,7 @@ pub fn parse_device_settings_response(data: &[u8]) -> Result<DeviceSettingsData,
     })
 }
 
-pub fn build_set_device_settings_payload(s: &DeviceSettingsData) -> [u8; 13] {
+pub fn build_set_device_settings_payload(s: &DeviceSettingsData, font_crc: u32) -> [u8; 13] {
     let mut buf = [0u8; 13];
     buf[0] = 4; // wire schema 4
     buf[1] = if s.minute_face_enabled { 1 } else { 0 };
@@ -511,7 +511,8 @@ pub fn build_set_device_settings_payload(s: &DeviceSettingsData) -> [u8; 13] {
     buf[6] = s.animation;
     buf[7] = if s.saved_orientation != 0 { 1 } else { 0 };
     buf[8] = s.duration_seconds.clamp(1, 60);
-    // bytes 9..13 fontCrc = 0
+    let effective_crc = if s.skin >= 2 { font_crc } else { 0 };
+    buf[9..13].copy_from_slice(&effective_crc.to_le_bytes());
     buf
 }
 
@@ -1008,5 +1009,26 @@ mod tests {
             "07 55 46 57 31 60 0A 02 3E 02 01 01 01 02 02 01 01 02 01 01 01 01 01 01 01 05 60 EA 01 64 02 01 01 01 01 1D 01 0C 44 65 65 70 53 65 65 6B 20 44 53 48 02 02 DF 05 03 04 24 21 FF FF 04 04 BF 45 01 0B 05 04 FF FF 7F 86 E5 1A 96 DD 00",
         );
         assert_eq!(wire, expected);
+    }
+
+    #[test]
+    fn set_device_settings_payload_sets_font_crc_only_for_custom_skin() {
+        let mut dev = DeviceSettingsData {
+            minute_face_enabled: true,
+            minute_trigger_second: 0,
+            color_rgb565: 0xFFFF,
+            skin: 1,
+            animation: 2,
+            saved_orientation: 0,
+            duration_seconds: 5,
+        };
+        let builtin = build_set_device_settings_payload(&dev, 0xAABB_CCDD);
+        assert_eq!(builtin[5], 1);
+        assert_eq!(&builtin[9..13], &[0, 0, 0, 0]);
+
+        dev.skin = 2;
+        let custom = build_set_device_settings_payload(&dev, 0xAABB_CCDD);
+        assert_eq!(custom[5], 2);
+        assert_eq!(&custom[9..13], &0xAABB_CCDDu32.to_le_bytes());
     }
 }
