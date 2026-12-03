@@ -34,10 +34,33 @@ pub mod cmd {
     pub const SET_FACE_EXT: u8 = 0x59;
     pub const GET_PERSIST_TAGS: u8 = 0x5C;
     pub const SET_PERSIST_TAGS: u8 = 0x5D;
+    pub const GET_FONT_CHARSET: u8 = 0x5E;
     pub const STATUS_SET: u8 = 0x60;
     pub const STATUS_CLEAR: u8 = 0x61;
     pub const RESOURCE_INFO: u8 = 0x70;
     pub const RESOURCE_READ: u8 = 0x75;
+}
+
+pub const FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM: u32 = 1 << 15;
+
+/// 过滤为合法 BMP UTF-8（保留可打印 ASCII 0x20..=0x7E 与 >= U+00A0 的 BMP 字符），按字符边界截断至 max_bytes。
+pub fn sanitize_utf8_bmp_bytes(text: &str, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len().min(max_bytes));
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        let cp = ch as u32;
+        let valid = (0x20..=0x7E).contains(&cp)
+            || ((0x00A0..=0xFFFF).contains(&cp) && !(0xD800..=0xDFFF).contains(&cp));
+        if !valid {
+            continue;
+        }
+        let encoded = ch.encode_utf8(&mut buf).as_bytes();
+        if out.len() + encoded.len() > max_bytes {
+            break;
+        }
+        out.extend_from_slice(encoded);
+    }
+    out
 }
 
 pub const FACE_WIRE_AUTO: u32 = 0x0000_0000;
@@ -369,7 +392,7 @@ pub fn parse_persist_tags_response(data: &[u8]) -> Result<PersistTagsData, Proto
     })
 }
 
-/// 0x5D SET_PERSIST_TAGS（9 + text_len B）
+/// 0x5D SET_PERSIST_TAGS（9 + text_len B，支持 UTF-8）
 pub fn build_set_persist_tag_payload(
     slot_index: u8,
     enabled: bool,
@@ -378,23 +401,20 @@ pub fn build_set_persist_tag_payload(
     offline_local_mask: Option<u8>,
     text: &str,
 ) -> Vec<u8> {
-    let ascii: Vec<u8> = if slot_index == 0xFF {
+    let bytes: Vec<u8> = if slot_index == 0xFF {
         Vec::new()
     } else {
-        text.bytes()
-            .filter(|&b| (0x20..=0x7E).contains(&b))
-            .take(40)
-            .collect()
+        sanitize_utf8_bmp_bytes(text, 40)
     };
-    let mut buf = Vec::with_capacity(9 + ascii.len());
+    let mut buf = Vec::with_capacity(9 + bytes.len());
     buf.push(1); // wire schema 1
     buf.push(slot_index);
     buf.push(if enabled { 1 } else { 0 });
     buf.extend_from_slice(&bg_rgb565.to_le_bytes());
     buf.extend_from_slice(&fg_rgb565.to_le_bytes());
     buf.push(offline_local_mask.map(|m| m & 0x07).unwrap_or(0xFF));
-    buf.push(ascii.len() as u8);
-    buf.extend_from_slice(&ascii);
+    buf.push(bytes.len() as u8);
+    buf.extend_from_slice(&bytes);
     buf
 }
 
@@ -413,42 +433,34 @@ pub fn build_set_home_payload(skin: u8, tag_ids: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// 0x33 SET_TAG（纯 ASCII）：tag_id(u8) + type(u8, 0x10=ASCII) + ttl_s(u16 LE) + text_ascii
-pub fn build_set_tag_payload(tag_id: u8, tag_type: u8, ttl_sec: u16, text_ascii: &str) -> Vec<u8> {
-    let ascii: Vec<u8> = text_ascii
-        .bytes()
-        .filter(|&b| (0x20..=0x7E).contains(&b))
-        .take(40)
-        .collect();
-    let mut buf = Vec::with_capacity(4 + ascii.len());
+/// 0x33 SET_TAG（纯文本）：tag_id(u8) + type(u8, 0x10=UTF-8/ASCII) + ttl_s(u16 LE) + text_utf8
+pub fn build_set_tag_payload(tag_id: u8, tag_type: u8, ttl_sec: u16, text: &str) -> Vec<u8> {
+    let bytes = sanitize_utf8_bmp_bytes(text, 40);
+    let mut buf = Vec::with_capacity(4 + bytes.len());
     buf.push(tag_id);
     buf.push(tag_type);
     buf.extend_from_slice(&ttl_sec.to_le_bytes());
-    buf.extend_from_slice(&ascii);
+    buf.extend_from_slice(&bytes);
     buf
 }
 
-/// 0x33 SET_TAG（带配色 ASCII_STYLED = 0x11，适用于 tag_id 9..=13，纯 RAM 零 Flash 写入）：
-/// tag_id(u8) + 0x11(u8) + ttl_s(u16 LE) + bg_rgb565(u16 LE) + fg_rgb565(u16 LE) + text_ascii
+/// 0x33 SET_TAG（带配色 STYLED = 0x11，适用于 tag_id 9..=13，纯 RAM 零 Flash 写入）：
+/// tag_id(u8) + 0x11(u8) + ttl_s(u16 LE) + bg_rgb565(u16 LE) + fg_rgb565(u16 LE) + text_utf8
 pub fn build_set_styled_tag_payload(
     tag_id: u8,
     ttl_sec: u16,
     bg_rgb565: u16,
     fg_rgb565: u16,
-    text_ascii: &str,
+    text: &str,
 ) -> Vec<u8> {
-    let ascii: Vec<u8> = text_ascii
-        .bytes()
-        .filter(|&b| (0x20..=0x7E).contains(&b))
-        .take(40)
-        .collect();
-    let mut buf = Vec::with_capacity(8 + ascii.len());
+    let bytes = sanitize_utf8_bmp_bytes(text, 40);
+    let mut buf = Vec::with_capacity(8 + bytes.len());
     buf.push(tag_id);
     buf.push(0x11);
     buf.extend_from_slice(&ttl_sec.to_le_bytes());
     buf.extend_from_slice(&bg_rgb565.to_le_bytes());
     buf.extend_from_slice(&fg_rgb565.to_le_bytes());
-    buf.extend_from_slice(&ascii);
+    buf.extend_from_slice(&bytes);
     buf
 }
 
@@ -637,7 +649,18 @@ pub fn connect_success_beep_payload() -> Vec<u8> {
     )
 }
 
-/// 0x60 STATUS_SET v2 载荷参数（22 B 核心头 + 4*count B 动作 ID + TLV 0x01..0x05）
+/// 0x60 STATUS_SET v2 TLV 0x08 单个右侧自定义胶囊条目
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusChipSpec {
+    /// 0=无图标, 1=圆点, 2=时钟图标
+    pub icon_kind: u8,
+    pub bg_rgb565: u16,
+    pub fg_rgb565: u16,
+    pub accent_rgb565: u16,
+    pub text: String,
+}
+
+/// 0x60 STATUS_SET v2 载荷参数（22 B 核心头 + 4*count B 动作 ID + TLV 0x01..0x08）
 #[derive(Debug, Clone)]
 pub struct StatusSetV2Params {
     pub source_epoch: u32,
@@ -651,7 +674,7 @@ pub struct StatusSetV2Params {
     /// 0=LOOP_LAST, 1=LOOP_ALL
     pub face_repeat: u8,
     pub action_ids: Vec<u32>,
-    /// TLV 0x01: 1..16 B 可打印 ASCII（省略时固件兜底 SRC UNKNOWN）
+    /// TLV 0x01: 1..16 B UTF-8/ASCII（省略时固件兜底 SRC UNKNOWN）
     pub source_label: Option<String>,
     /// TLV 0x02: 来源圆点 RGB565
     pub source_dot_rgb565: Option<u16>,
@@ -661,6 +684,10 @@ pub struct StatusSetV2Params {
     pub status_bar: Option<(u16, u8, u8)>,
     /// TLV 0x05: 状态主字渐变 (top_rgb565, bottom_rgb565)
     pub status_text: Option<(u16, u16)>,
+    /// TLV 0x07: 自定义左下主状态标题（1..24 B UTF-8，需固件 features bit 15）
+    pub custom_title: Option<String>,
+    /// TLV 0x08: 自定义右侧胶囊列表（1..3 项，纯上位机推送，需固件 features bit 15）
+    pub custom_chips: Option<Vec<StatusChipSpec>>,
 }
 
 /// 构造 0x60 STATUS_SET v2 载荷（对齐 peekbit-spec/contracts/UFW1_PROTOCOL.md 与黄金向量 seq9/seq10）
@@ -669,15 +696,11 @@ pub fn build_status_set_v2_payload(params: &StatusSetV2Params) -> Vec<u8> {
     // state_id == 9 (STANDBY) 规范禁止携带任何 TLV
     if params.state_id != 9 {
         if let Some(ref label) = params.source_label {
-            let ascii: Vec<u8> = label
-                .bytes()
-                .filter(|b| (0x20..=0x7E).contains(b))
-                .take(16)
-                .collect();
-            if !ascii.is_empty() && ascii.iter().any(|&b| b != 0x20) {
+            let bytes = sanitize_utf8_bmp_bytes(label, 16);
+            if !bytes.is_empty() && bytes.iter().any(|&b| b != 0x20) {
                 tlvs.push(0x01);
-                tlvs.push(ascii.len() as u8);
-                tlvs.extend_from_slice(&ascii);
+                tlvs.push(bytes.len() as u8);
+                tlvs.extend_from_slice(&bytes);
             }
         }
         if let Some(dot) = params.source_dot_rgb565 {
@@ -703,6 +726,38 @@ pub fn build_status_set_v2_payload(params: &StatusSetV2Params) -> Vec<u8> {
             tlvs.push(4);
             tlvs.extend_from_slice(&top.to_le_bytes());
             tlvs.extend_from_slice(&bottom.to_le_bytes());
+        }
+        if let Some(ref title) = params.custom_title {
+            let bytes = sanitize_utf8_bmp_bytes(title, 24);
+            if !bytes.is_empty() && bytes.iter().any(|&b| b != 0x20) {
+                tlvs.push(0x07);
+                tlvs.push(bytes.len() as u8);
+                tlvs.extend_from_slice(&bytes);
+            }
+        }
+        if let Some(ref chips) = params.custom_chips {
+            let mut body: Vec<u8> = Vec::new();
+            let mut encoded_count = 0u8;
+            body.push(0); // placeholder for count
+            for chip in chips.iter().take(3) {
+                let text_bytes = sanitize_utf8_bmp_bytes(&chip.text, 28);
+                if text_bytes.is_empty() || !text_bytes.iter().any(|&b| b != 0x20) {
+                    continue;
+                }
+                body.push(chip.icon_kind.min(2));
+                body.extend_from_slice(&chip.bg_rgb565.to_le_bytes());
+                body.extend_from_slice(&chip.fg_rgb565.to_le_bytes());
+                body.extend_from_slice(&chip.accent_rgb565.to_le_bytes());
+                body.push(text_bytes.len() as u8);
+                body.extend_from_slice(&text_bytes);
+                encoded_count += 1;
+            }
+            if encoded_count > 0 && body.len() <= 200 {
+                body[0] = encoded_count;
+                tlvs.push(0x08);
+                tlvs.push(body.len() as u8);
+                tlvs.extend_from_slice(&body);
+            }
         }
     }
 
@@ -914,6 +969,59 @@ pub fn parse_media_read_response(data: &[u8]) -> Result<MediaReadChunk, Protocol
     })
 }
 
+/// 0x5E GET_FONT_CHARSET 单页响应
+#[derive(Debug, Clone)]
+pub struct FontCharsetPage {
+    pub font_id: u8,
+    pub font_height: u8,
+    /// bit 0: has_full_ascii (0x20..=0x7E); bit 1: codepoints 仅列出非 ASCII (>= 0x80)
+    pub flags: u8,
+    pub total_count: u16,
+    pub next_index: u16,
+    pub codepoints: Vec<u16>,
+}
+
+/// 0x5E GET_FONT_CHARSET 请求（3 B）：[font_id:u8, start_index:u16 LE]
+pub fn build_get_font_charset_payload(font_id: u8, start_index: u16) -> [u8; 3] {
+    let idx = start_index.to_le_bytes();
+    [font_id, idx[0], idx[1]]
+}
+
+/// 0x5E GET_FONT_CHARSET 响应（8 + 2*returned_count B）
+pub fn parse_font_charset_response(data: &[u8]) -> Result<FontCharsetPage, ProtocolError> {
+    if data.len() < 8 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_FONT_CHARSET 响应过短: {} B",
+            data.len()
+        )));
+    }
+    let font_id = data[0];
+    let font_height = data[1];
+    let flags = data[2];
+    let returned = data[3] as usize;
+    let total_count = u16::from_le_bytes([data[4], data[5]]);
+    let next_index = u16::from_le_bytes([data[6], data[7]]);
+    if data.len() < 8 + returned * 2 {
+        return Err(ProtocolError::InvalidResponse(format!(
+            "GET_FONT_CHARSET 码点截断: 声明 {returned} 项，实际 {} B",
+            data.len() - 8
+        )));
+    }
+    let mut codepoints = Vec::with_capacity(returned);
+    for i in 0..returned {
+        let off = 8 + i * 2;
+        codepoints.push(u16::from_le_bytes([data[off], data[off + 1]]));
+    }
+    Ok(FontCharsetPage {
+        font_id,
+        font_height,
+        flags,
+        total_count,
+        next_index,
+        codepoints,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -978,6 +1086,8 @@ mod tests {
             chip_style: None,
             status_bar: None,
             status_text: None,
+            custom_title: None,
+            custom_chips: None,
         });
         let wire = encode_wire_frame(cmd::STATUS_SET, 9, &payload).unwrap();
         let expected = hex_to_bytes(
@@ -1003,6 +1113,8 @@ mod tests {
             chip_style: Some((0x2124, 0xFFFF)),
             status_bar: Some((0x45BF, 0, 0)),
             status_text: Some((0xFFFF, 0x867F)),
+            custom_title: None,
+            custom_chips: None,
         });
         let wire = encode_wire_frame(cmd::STATUS_SET, 10, &payload).unwrap();
         let expected = hex_to_bytes(

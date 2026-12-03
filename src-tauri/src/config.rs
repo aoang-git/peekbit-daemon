@@ -76,6 +76,9 @@ pub struct AgentStateOverride {
     pub max_display_seconds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_timeout_seconds: Option<u32>,
+    /// 自定义状态主标题（UTF-8，如“思考中”/“WORK”，留空使用默认文案）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
     /// 该 Agent 此状态的提示音 ID（None/""=关闭，默认关闭；可为预置或自定义音效 ID）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound_id: Option<String>,
@@ -421,6 +424,7 @@ fn default_agent_profile(
             stale_timeout_seconds: Some(300),
             sound_id: None,
             sound_repeat: None,
+            custom_title: None,
         },
     );
     states.insert(
@@ -434,6 +438,7 @@ fn default_agent_profile(
             stale_timeout_seconds: Some(1800),
             sound_id: None,
             sound_repeat: None,
+            custom_title: None,
         },
     );
     states.insert(
@@ -447,6 +452,7 @@ fn default_agent_profile(
             stale_timeout_seconds: Some(0),
             sound_id: None,
             sound_repeat: None,
+            custom_title: None,
         },
     );
     states.insert(
@@ -460,6 +466,7 @@ fn default_agent_profile(
             stale_timeout_seconds: Some(0),
             sound_id: None,
             sound_repeat: None,
+            custom_title: None,
         },
     );
     states.insert(
@@ -473,6 +480,7 @@ fn default_agent_profile(
             stale_timeout_seconds: Some(0),
             sound_id: None,
             sound_repeat: None,
+            custom_title: None,
         },
     );
 
@@ -620,12 +628,24 @@ fn is_hex_color(value: &str) -> bool {
         && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
-fn is_valid_ascii_label(label: &str) -> bool {
+fn is_valid_utf8_label(label: &str, max_bytes: usize) -> bool {
     let bytes = label.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 16
-        && bytes.iter().all(|&b| (0x20..=0x7E).contains(&b))
-        && bytes.iter().any(|&b| b != 0x20)
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return false;
+    }
+    let mut has_visible = false;
+    for ch in label.chars() {
+        let cp = ch as u32;
+        let ok = (0x20..=0x7E).contains(&cp)
+            || ((0x00A0..=0xFFFF).contains(&cp) && !(0xD800..=0xDFFF).contains(&cp));
+        if !ok {
+            return false;
+        }
+        if ch != ' ' {
+            has_visible = true;
+        }
+    }
+    has_visible
 }
 
 fn is_valid_ascii_affix(value: &str) -> bool {
@@ -697,9 +717,9 @@ impl DaemonConfig {
                     "无效的 Agent ID: {agent_id}"
                 )));
             }
-            if !is_valid_ascii_label(&profile.label) {
+            if !is_valid_utf8_label(&profile.label, 16) {
                 return Err(ConfigError::Validation(format!(
-                    "Agent [{agent_id}] 的显示名称必须为 1..16 位可打印 ASCII"
+                    "Agent [{agent_id}] 的显示名称必须为 1..16 B 合法 UTF-8 字符"
                 )));
             }
             if !is_hex_color(&profile.dot_color) {
@@ -978,10 +998,20 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_ascii_agent_label() {
+    fn validates_utf8_and_rejects_invalid_agent_label() {
         let mut cfg = DaemonConfig::default();
         if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
-            p.label = "中文名称".to_string();
+            p.label = "中文名称".to_string(); // 12 B UTF-8 <= 16 B
+        }
+        assert!(cfg.validate().is_ok());
+
+        if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
+            p.label = "超过十六字节的中文名称".to_string(); // > 16 B
+        }
+        assert!(cfg.validate().is_err());
+
+        if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
+            p.label = "A\nB".to_string(); // control char
         }
         assert!(cfg.validate().is_err());
     }

@@ -9,17 +9,17 @@ import {
   Monitor,
   Moon,
   RefreshCw,
-  Settings,
   SlidersHorizontal,
   Square,
   Tag,
-  Upload,
+  Type,
   X,
 } from 'lucide-react';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { WorkspaceBoardCard } from './components/WorkspaceBoardCard';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
 import { AlertsSettingsPanel } from './features/AlertsSettingsPanel';
+import { FontCharsetPanel } from './features/FontCharsetPanel';
 import { OnlineTagsPanel } from './features/OnlineTagsPanel';
 import {
   applyHardwareDisplaySettings,
@@ -48,7 +48,7 @@ import type {
 } from './types/daemon';
 import { renderSfntClockDataUrl } from './lib/sfntPreview';
 
-type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'maintenance';
+type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'fonts';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'device', label: '设备', icon: Monitor },
@@ -56,7 +56,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'monitor', label: '标签', icon: Tag },
   { id: 'display', label: '硬件设置', icon: SlidersHorizontal },
   { id: 'alerts', label: '提醒', icon: Bell },
-  { id: 'maintenance', label: '维护', icon: Settings },
+  { id: 'fonts', label: '字库查询', icon: Type },
 ];
 
 function formatClock(date: Date): string {
@@ -341,8 +341,8 @@ export default function App() {
         return { title: '硬件设置', desc: '调整屏幕亮度、夜间控制（分时调暗与静音）、时钟字体与显示方向。' };
       case 'alerts':
         return { title: '提醒', desc: '配置多功能闹钟、蜂鸣器状态跳变联动音效与自定义调音台。' };
-      case 'maintenance':
-        return { title: '维护', desc: '管理本地桥接配对、离线 .ufs2 固件刷入与救砖。' };
+      case 'fonts':
+        return { title: '字库查询', desc: '回读本机固件支持的字符范围，检测输入文本是否缺字并预览真实字号与字体效果。' };
     }
   }, [activeTab, summary?.capabilities.supportsHwMonitorStream]);
 
@@ -1328,32 +1328,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'maintenance' && (
-            <div className="flex flex-col gap-3.5">
-              <section className="mica-card flex items-center justify-between rounded-[14px] p-4">
-                <div>
-                  <div className="font-semibold text-slate-900">本地桥接服务</div>
-                  <p className="mt-0.5 font-mono-num text-[12px] text-slate-500">
-                    http://127.0.0.1:{summary.bridgePort} · 已配对 {summary.pairedClientCount} 个网页
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="mica-btn-danger cursor-pointer rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
-                >
-                  撤销全部配对
-                </button>
-              </section>
-
-              <section className="mica-card flex flex-col items-center justify-center gap-2 rounded-[14px] border-dashed border-[#ff5b1c]/40 p-6 text-center">
-                <Upload className="h-6 w-6 text-[#ff5b1c]" />
-                <div className="font-medium text-slate-800">本地 .ufs2 固件刷入 / 救砖恢复</div>
-                <p className="text-[12px] text-slate-500">
-                  M1 后续接入 UFW1/UFS2 烧录管线后，可在此直接拖入签名 .ufs2 固件包
-                </p>
-              </section>
-            </div>
-          )}
+          {activeTab === 'fonts' && <FontCharsetPanel summary={summary} />}
         </main>
       </div>
     </div>

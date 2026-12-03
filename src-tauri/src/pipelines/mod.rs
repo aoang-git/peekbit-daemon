@@ -16,7 +16,10 @@ use crate::alerts::{AlertsEngine, BuzzerTriggerResult};
 use crate::config::{AgentProfileConfig, AgentSourceMode, DaemonConfig};
 use crate::device::{ConnectedDeviceSnapshot, DeviceManager};
 use crate::ingress::AgentIngressManager;
-use crate::protocol::ufw1::{hex_to_rgb565, normalize_face_wire_id, StatusSetV2Params};
+use crate::protocol::ufw1::{
+    hex_to_rgb565, normalize_face_wire_id, StatusChipSpec, StatusSetV2Params,
+    FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM,
+};
 
 const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
 const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -190,6 +193,7 @@ struct PipelineInner {
     current_winner: Option<ActiveDisplayKey>,
     current_winner_since: Option<Instant>,
     last_pushed_sig: Option<String>,
+    last_pushed_elapsed_label: Option<String>,
     last_buzzer_state: Option<(String, String, &'static str)>,
     last_push_at: Option<Instant>,
     source_epoch: u32,
@@ -206,6 +210,7 @@ impl PipelineInner {
             current_winner: None,
             current_winner_since: None,
             last_pushed_sig: None,
+            last_pushed_elapsed_label: None,
             last_buzzer_state: None,
             last_push_at: None,
             source_epoch: 1,
@@ -551,20 +556,29 @@ impl AgentArbitratorPipeline {
         }
 
         let (lease_ms, renew_ms) = resolve_lease_and_renew(dev_snap);
+        let supports_custom_agent = dev_snap
+            .caps
+            .as_ref()
+            .map(|c| (c.features & FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM) != 0)
+            .unwrap_or(false);
 
         match decision {
             Some(win) => {
+                let elapsed_label = format_elapsed_chip_text(win.elapsed_sec);
                 let (should_push, is_meaningful_change, source_epoch, status_instance_id) = {
                     let Ok(mut inner) = self.inner.write() else {
                         return;
                     };
                     let changed = inner.last_pushed_sig.as_deref() != Some(win.signature.as_str());
+                    let chip_tick_due = supports_custom_agent
+                        && inner.last_pushed_elapsed_label.as_deref()
+                            != Some(elapsed_label.as_str());
                     let renew_due = inner
                         .last_push_at
                         .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(renew_ms as u64))
                         .unwrap_or(true);
 
-                    if !changed && !renew_due {
+                    if !changed && !chip_tick_due && !renew_due {
                         (false, false, inner.source_epoch, inner.status_instance_id)
                     } else {
                         if changed {
@@ -583,12 +597,14 @@ impl AgentArbitratorPipeline {
                     source_epoch,
                     status_instance_id,
                     lease_ms,
+                    supports_custom_agent,
                 );
 
                 match device.push_agent_status(&params) {
                     Ok(()) => {
                         let should_beep = if let Ok(mut inner) = self.inner.write() {
                             inner.last_pushed_sig = Some(win.signature.clone());
+                            inner.last_pushed_elapsed_label = Some(elapsed_label.clone());
                             inner.last_push_at = Some(now);
                             inner.device_has_active_status = true;
                             let state_tuple = (
@@ -1015,13 +1031,11 @@ fn mode_accepts_session(mode: &AgentSourceMode, source_channel: Option<&str>) ->
     }
 }
 
-/// 格式化来源胶囊标签（1..16 B ASCII）；多任务并行时自动追加 " [N]"
+/// 格式化来源胶囊标签（1..16 B BMP UTF-8）；多任务并行时自动追加 " [N]"
 pub fn format_source_label_with_parallel(base_label: &str, parallel_active_count: usize) -> String {
-    let clean: String = base_label
-        .bytes()
-        .filter(|b| (0x20..=0x7E).contains(b))
-        .map(|b| b as char)
-        .collect::<String>()
+    let clean_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(base_label, 16);
+    let clean = String::from_utf8(clean_bytes)
+        .unwrap_or_default()
         .trim()
         .to_string();
     let fallback = if clean.is_empty() {
@@ -1031,12 +1045,16 @@ pub fn format_source_label_with_parallel(base_label: &str, parallel_active_count
     };
 
     if parallel_active_count <= 1 {
-        return fallback.chars().take(16).collect();
+        return fallback;
     }
 
     let suffix = format!(" [{parallel_active_count}]");
-    let max_base = 16usize.saturating_sub(suffix.len());
-    let base_trimmed: String = fallback.chars().take(max_base).collect::<String>().trim_end().to_string();
+    let max_base_bytes = 16usize.saturating_sub(suffix.len());
+    let base_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(&fallback, max_base_bytes);
+    let base_trimmed = String::from_utf8(base_bytes)
+        .unwrap_or_default()
+        .trim_end()
+        .to_string();
     format!("{base_trimmed}{suffix}")
 }
 
@@ -1220,8 +1238,11 @@ fn arbitrate_winner(
         .map(|v| format!("{v:?}"))
         .unwrap_or_else(|| "auto".to_string());
 
+    let custom_title_sig = state_override
+        .and_then(|o| o.custom_title.as_deref())
+        .unwrap_or("");
     let signature = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         chosen_rec.agent_id,
         chosen_rec.session_id,
         chosen_rec.state.as_key(),
@@ -1231,6 +1252,7 @@ fn arbitrate_winner(
         chosen_profile.chip_fg_color.as_deref().unwrap_or(""),
         bar_hex,
         faces_sig,
+        custom_title_sig,
     );
 
     Some(ArbitrationWinner {
@@ -1265,11 +1287,21 @@ fn resolve_lease_and_renew(snap: &ConnectedDeviceSnapshot) -> (u16, u16) {
     (15000, 4000)
 }
 
+fn format_elapsed_chip_text(elapsed_sec: u32) -> String {
+    if elapsed_sec < 60 {
+        format!("{elapsed_sec}s")
+    } else {
+        let mins = (elapsed_sec / 60).min(99);
+        format!("{mins}min")
+    }
+}
+
 fn build_status_params(
     win: &ArbitrationWinner,
     source_epoch: u32,
     status_instance_id: u32,
     lease_ms: u16,
+    supports_custom_agent: bool,
 ) -> StatusSetV2Params {
     let state_rule = win.profile.states.get(win.state.as_key());
 
@@ -1317,6 +1349,37 @@ fn build_status_params(
         _ => None,
     };
 
+    let (custom_title, custom_chips) = if supports_custom_agent {
+        let title = state_rule
+            .and_then(|r| r.custom_title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| win.state.as_zh_label())
+            .to_string();
+        let (c_bg, c_fg) = chip_style.unwrap_or((0x2124, 0xFFFF));
+        let dot_accent = dot_rgb565.unwrap_or_else(|| hex_to_rgb565(bar_hex));
+        let clock_accent = if chip_style.is_some() { c_fg } else { 0xA514 };
+        let chips = vec![
+            StatusChipSpec {
+                icon_kind: 1, // dot
+                bg_rgb565: c_bg,
+                fg_rgb565: c_fg,
+                accent_rgb565: dot_accent,
+                text: win.formatted_label.clone(),
+            },
+            StatusChipSpec {
+                icon_kind: 2, // clock
+                bg_rgb565: c_bg,
+                fg_rgb565: c_fg,
+                accent_rgb565: clock_accent,
+                text: format_elapsed_chip_text(win.elapsed_sec),
+            },
+        ];
+        (Some(title), Some(chips))
+    } else {
+        (None, None)
+    };
+
     let agent_instance_id = stable_agent_instance_id(&win.agent_id, &win.session_id);
 
     StatusSetV2Params {
@@ -1334,6 +1397,8 @@ fn build_status_params(
         chip_style,
         status_bar,
         status_text,
+        custom_title,
+        custom_chips,
     }
 }
 
@@ -1519,6 +1584,7 @@ mod tests {
             inner.sessions.insert(
                 ("codex".to_string(), "s1".to_string()),
                 SessionRecord {
+                    turn_id: 1,
                     agent_id: "codex".to_string(),
                     session_id: "s1".to_string(),
                     source_channel: None,
@@ -1527,6 +1593,7 @@ mod tests {
                     state_entered_at: t0,
                     last_activity_at: t0,
                     frozen_elapsed_sec: None,
+                    action_steps: 1,
                     in_flight_tools: 1,
                     pending_assistant_silence_at: None,
                 },
@@ -1539,6 +1606,7 @@ mod tests {
             inner.sessions.insert(
                 ("claude".to_string(), "s2".to_string()),
                 SessionRecord {
+                    turn_id: 2,
                     agent_id: "claude".to_string(),
                     session_id: "s2".to_string(),
                     source_channel: None,
@@ -1547,6 +1615,7 @@ mod tests {
                     state_entered_at: t0 + Duration::from_secs(3),
                     last_activity_at: t0 + Duration::from_secs(3),
                     frozen_elapsed_sec: None,
+                    action_steps: 1,
                     in_flight_tools: 1,
                     pending_assistant_silence_at: None,
                 },

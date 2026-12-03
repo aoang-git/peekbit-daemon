@@ -264,16 +264,13 @@ impl TagCollectorEngine {
                     }
                 }
                 "custom" => {
-                    let clean: String = item
-                        .param
-                        .as_deref()
-                        .unwrap_or("")
-                        .chars()
-                        .filter(|c| c.is_ascii() && !c.is_ascii_control())
-                        .take(40)
-                        .collect();
+                    let bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(
+                        item.param.as_deref().unwrap_or(""),
+                        40,
+                    );
+                    let clean = String::from_utf8(bytes).unwrap_or_default();
                     TagPreviewResult {
-                        text: if clean.is_empty() {
+                        text: if clean.trim().is_empty() {
                             "PEEKBIT".to_string()
                         } else {
                             clean
@@ -533,7 +530,7 @@ pub fn format_net_tag(rx_bps: f64, tx_bps: f64, fmt: Option<&OnlineTagFormat>) -
 pub fn format_weather_tag(temp_c: i64, cond: &str, fmt: Option<&OnlineTagFormat>) -> String {
     let mode = fmt.and_then(|f| f.mode.as_deref()).unwrap_or("temp_cond");
     let prefix = fmt.and_then(|f| f.primary_prefix.as_deref()).unwrap_or("");
-    let unit = fmt.and_then(|f| f.suffix.as_deref()).unwrap_or("C");
+    let unit = fmt.and_then(|f| f.suffix.as_deref()).unwrap_or("℃");
     let raw = match mode {
         "temp_only" => format!("{prefix}{temp_c}{unit}"),
         _ => format!("{prefix}{temp_c}{unit} {cond}"),

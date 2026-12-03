@@ -15,19 +15,21 @@ use crate::config::DaemonConfig;
 use crate::protocol::crc32c::crc32c;
 use crate::protocol::sgpk::{decode_sgpk_v3, encode_base64};
 use crate::protocol::ufw1::{
-    self, build_buzzer_play_payload, build_get_face_catalog_payload, build_hello_payload,
-    build_media_info_payload, build_media_read_payload, build_set_brightness_payload,
-    build_set_brightness_preview_payload, build_set_device_settings_payload,
-    build_set_face_ext_payload, build_set_home_payload, build_set_persist_tag_payload,
-    build_set_styled_tag_payload, build_set_tag_color_profile_payload, build_set_tag_payload,
-    build_set_time_payload, build_status_clear_payload, build_status_set_v2_payload, cmd,
-    connect_success_beep_payload, decode_response_frame, encode_wire_frame, hex_to_rgb565,
-    parse_brightness_response, parse_caps_response, parse_device_settings_response,
-    parse_face_ext_response, parse_get_face_catalog_response, parse_hello_response,
+    self, build_buzzer_play_payload, build_get_face_catalog_payload,
+    build_get_font_charset_payload, build_hello_payload, build_media_info_payload,
+    build_media_read_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
+    build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
+    build_set_persist_tag_payload, build_set_styled_tag_payload,
+    build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload,
+    build_status_clear_payload, build_status_set_v2_payload, cmd, connect_success_beep_payload,
+    decode_response_frame, encode_wire_frame, hex_to_rgb565, parse_brightness_response,
+    parse_caps_response, parse_device_settings_response, parse_face_ext_response,
+    parse_font_charset_response, parse_get_face_catalog_response, parse_hello_response,
     parse_media_info_response, parse_media_read_response, parse_persist_tags_response,
     parse_tag_color_profile_response, rgb565_to_hex, BrightnessData, BuzzerStep, DeviceCaps,
     DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot, PersistTagsData, ProtocolError,
-    StatusSetV2Params, Ufw1Response, FACE_WIRE_CUSTOM_BASE, RESOURCE_MAX_CHUNK_BYTES,
+    StatusSetV2Params, Ufw1Response, FACE_WIRE_CUSTOM_BASE,
+    FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM, RESOURCE_MAX_CHUNK_BYTES,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -464,12 +466,32 @@ pub struct HardwareFaceResources {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFontCharsetEntry {
+    pub font_id: u8,
+    pub font_height: u8,
+    pub has_full_ascii: bool,
+    pub extra_chars: String,
+    pub total_glyphs: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceFontCharsetInfo {
+    pub synced_from_device: bool,
+    pub supports_utf8_and_custom_agent: bool,
+    pub label_font: Option<DeviceFontCharsetEntry>,
+    pub status_font: Option<DeviceFontCharsetEntry>,
+}
+
 struct DeviceInner {
     port: Option<Box<dyn SerialPort>>,
     snapshot: Option<ConnectedDeviceSnapshot>,
     hw_cache: Option<HardwareSettingsCache>,
     face_resources: Option<HardwareFaceResources>,
     font_resources: Option<HardwareFontResources>,
+    font_charset: Option<DeviceFontCharsetInfo>,
     seq: u16,
     /// 手动点击断开连接后锁存，阻止自动重连，直至用户再次手动连接
     manual_disconnect_latched: bool,
@@ -493,6 +515,7 @@ impl Default for DeviceInner {
             hw_cache: None,
             face_resources: None,
             font_resources: None,
+            font_charset: None,
             seq: 1,
             manual_disconnect_latched: false,
             bridge_yield_leases: std::collections::HashMap::new(),
@@ -519,6 +542,34 @@ impl DeviceManager {
     pub fn snapshot(&self) -> (Option<ConnectedDeviceSnapshot>, bool) {
         let guard = self.inner.lock().unwrap();
         (guard.snapshot.clone(), guard.manual_disconnect_latched)
+    }
+
+    pub fn get_font_charset(&self, refresh: bool) -> DeviceFontCharsetInfo {
+        let mut guard = self.inner.lock().unwrap();
+        let needs_read = refresh || guard.font_charset.is_none();
+        if needs_read && guard.port.is_some() {
+            let is_boot = guard
+                .snapshot
+                .as_ref()
+                .map(|s| s.mode == "boot")
+                .unwrap_or(false);
+            if !is_boot {
+                let supports_charset = guard
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.caps.as_ref())
+                    .map(|c| (c.features & FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM) != 0)
+                    .unwrap_or(false);
+                let mut seq = guard.seq;
+                let info = {
+                    let port = guard.port.as_mut().unwrap();
+                    read_device_font_charset(port.as_mut(), &mut seq, supports_charset)
+                };
+                guard.seq = seq;
+                guard.font_charset = Some(info);
+            }
+        }
+        guard.font_charset.clone().unwrap_or_default()
     }
 
     /// 供 Web Studio Local Bridge 申请/续期串口让出租约，并立即释放当前串口
@@ -1325,6 +1376,8 @@ impl DeviceManager {
             chip_style: None,
             status_bar: None,
             status_text: None,
+            custom_title: None,
+            custom_chips: None,
         });
         let res = {
             let port = guard.port.as_mut().unwrap();
@@ -1667,14 +1720,19 @@ impl DeviceManager {
             }
         }
 
-        // 5. 应用模式下自动回读硬件持久化显示设置、自定义字库与图片/GIF 资源（单命令容错，不影响连接本身）
-        let (hw_cache, font_resources, face_resources) = if !is_boot {
+        // 5. 应用模式下自动回读硬件持久化显示设置、自定义字库、图片/GIF 资源与内置字符集能力（单命令容错，不影响连接本身）
+        let supports_charset = caps
+            .as_ref()
+            .map(|c| (c.features & FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM) != 0)
+            .unwrap_or(false);
+        let (hw_cache, font_resources, face_resources, font_charset) = if !is_boot {
             let cache = read_all_hardware_settings(port.as_mut(), &mut seq);
             let fonts = read_hardware_font_resources(port.as_mut(), &mut seq);
             let faces = read_hardware_face_resources(port.as_mut(), &mut seq);
-            (Some(cache), Some(fonts), Some(faces))
+            let charset = read_device_font_charset(port.as_mut(), &mut seq, supports_charset);
+            (Some(cache), Some(fonts), Some(faces), Some(charset))
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
 
         let snapshot = build_snapshot(port_name, &hello, caps, mode);
@@ -1685,6 +1743,7 @@ impl DeviceManager {
         guard.hw_cache = hw_cache;
         guard.font_resources = font_resources;
         guard.face_resources = face_resources;
+        guard.font_charset = font_charset;
         guard.seq = seq;
         guard.last_ping = Instant::now();
         // 无论是手动连接还是自动连接成功，锁存态与让出态此时必清空
@@ -1692,6 +1751,69 @@ impl DeviceManager {
         guard.bridge_yield_leases.clear();
 
         Ok(snapshot)
+    }
+}
+
+fn read_single_font_charset(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    font_id: u8,
+) -> Option<DeviceFontCharsetEntry> {
+    let mut start_index: u16 = 0;
+    let mut font_height: u8 = 0;
+    let mut has_full_ascii = false;
+    let mut extra_chars = String::new();
+    for _ in 0..16 {
+        let req = build_get_font_charset_payload(font_id, start_index);
+        let resp = exchange_on_port(port, seq, cmd::GET_FONT_CHARSET, &req, 1000).ok()?;
+        if resp.status != 0 {
+            return None;
+        }
+        let page = parse_font_charset_response(&resp.data).ok()?;
+        font_height = page.font_height;
+        has_full_ascii = (page.flags & 0x01) != 0;
+        for cp in page.codepoints {
+            if let Some(ch) = char::from_u32(cp as u32) {
+                if !has_full_ascii || cp >= 0x80 {
+                    extra_chars.push(ch);
+                }
+            }
+        }
+        if page.next_index == 0xFFFF {
+            break;
+        }
+        start_index = page.next_index;
+    }
+    let total_glyphs = extra_chars.chars().count() + if has_full_ascii { 95 } else { 0 };
+    Some(DeviceFontCharsetEntry {
+        font_id,
+        font_height,
+        has_full_ascii,
+        extra_chars,
+        total_glyphs,
+    })
+}
+
+fn read_device_font_charset(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    supports_utf8_and_custom_agent: bool,
+) -> DeviceFontCharsetInfo {
+    if !supports_utf8_and_custom_agent {
+        return DeviceFontCharsetInfo {
+            synced_from_device: true,
+            supports_utf8_and_custom_agent: false,
+            label_font: None,
+            status_font: None,
+        };
+    }
+    let label_font = read_single_font_charset(port, seq, 0);
+    let status_font = read_single_font_charset(port, seq, 1);
+    DeviceFontCharsetInfo {
+        synced_from_device: label_font.is_some() || status_font.is_some(),
+        supports_utf8_and_custom_agent: true,
+        label_font,
+        status_font,
     }
 }
 

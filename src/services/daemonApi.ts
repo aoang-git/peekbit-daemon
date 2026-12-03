@@ -6,6 +6,7 @@ import type {
   BuzzerStepConfig,
   DaemonConfig,
   DaemonRuntimeSummary,
+  DeviceFontCharsetInfo,
   HardwareDisplaySettings,
   HardwareFaceResources,
   HardwareFontResources,
@@ -432,6 +433,32 @@ export async function openStudioUrl(): Promise<void> {
     return;
   }
   await invoke('open_studio_url');
+}
+
+const MOCK_FONT_CHARSET: DeviceFontCharsetInfo = {
+  syncedFromDevice: true,
+  supportsUtf8AndCustomAgent: true,
+  labelFont: {
+    fontId: 0,
+    fontHeight: 20,
+    hasFullAscii: true,
+    extraChars:
+      '°℃℉↑↓←→·±×÷—…¥€★一二三四五六七八九十廿卅初正冬腊闰年月日周农历晴阴多云雨雪雾雷风霾霜温湿大小中微阵负载内存显功耗频网速上传下载离线在粉丝关注赞藏星万亿步轮次任务待命确认完成失败中断空闲东西南北高低今明时分秒度',
+    totalGlyphs: 205,
+  },
+  statusFont: {
+    fontId: 1,
+    fontHeight: 32,
+    hasFullAscii: true,
+    extraChars:
+      '工作中需要确认已完成任务中断执行失败工具关闭网络异常未知状态等待指令激活通信思考分析编写调试测构建生运行暂停取消超时就绪空闲命审批警告休息',
+    totalGlyphs: 154,
+  },
+};
+
+export async function getDeviceFontCharset(refresh = false): Promise<DeviceFontCharsetInfo> {
+  if (!isTauri()) return structuredClone(MOCK_FONT_CHARSET);
+  return invoke<DeviceFontCharsetInfo>('get_device_font_charset', { refresh });
 }
 
 export async function windowMinimize(): Promise<void> {

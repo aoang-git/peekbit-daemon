@@ -163,6 +163,18 @@ async fn get_hardware_face_resources(
 }
 
 #[tauri::command]
+async fn get_device_font_charset(
+    state: State<'_, Arc<AppState>>,
+    refresh: Option<bool>,
+) -> Result<device::DeviceFontCharsetInfo, String> {
+    let state_bg = Arc::clone(state.inner());
+    let do_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || state_bg.device.get_font_charset(do_refresh))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn get_hardware_font_resources(
     state: State<'_, Arc<AppState>>,
     refresh: Option<bool>,
@@ -514,6 +526,7 @@ pub fn run() {
             get_hardware_display_settings,
             get_hardware_face_resources,
             get_hardware_font_resources,
+            get_device_font_charset,
             preview_hardware_face,
             play_buzzer_steps,
             stop_buzzer_now,

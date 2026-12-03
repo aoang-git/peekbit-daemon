@@ -47,6 +47,7 @@ import {
   clearAgentStatusLogs,
   exportAgentStatusLogs,
   getAgentIngressStatus,
+  getDeviceFontCharset,
   getHardwareFaceResources,
   openAgentRuntimeDir,
   playBuzzerPreset,
@@ -66,6 +67,8 @@ import type {
   AgentVisualStateKey,
   DaemonConfig,
   DaemonRuntimeSummary,
+  DeviceFontCharsetEntry,
+  DeviceFontCharsetInfo,
   HardwareFaceCatalogItemView,
   HardwareFaceResources,
   HardwareMediaSlotView,
@@ -207,6 +210,37 @@ function sanitizeAsciiLabel(raw: string): string {
   return raw.replace(/[^\x20-\x7E]/g, '').slice(0, 16);
 }
 
+function filterTextByFontCharset(
+  raw: string,
+  entry: DeviceFontCharsetEntry | null,
+  supportsUtf8: boolean,
+  maxBytes: number,
+): { value: string; blocked: string[] } {
+  const encoder = new TextEncoder();
+  let out = '';
+  let usedBytes = 0;
+  const blockedSet = new Set<string>();
+  for (const ch of Array.from(raw)) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const isAscii = cp >= 0x20 && cp <= 0x7e;
+    const supported =
+      !supportsUtf8 || !entry
+        ? isAscii
+        : (entry.hasFullAscii && isAscii) || entry.extraChars.includes(ch);
+    if (!supported) {
+      blockedSet.add(ch);
+      continue;
+    }
+    const chBytes = encoder.encode(ch).length;
+    if (usedBytes + chBytes > maxBytes) {
+      break;
+    }
+    out += ch;
+    usedBytes += chBytes;
+  }
+  return { value: out, blocked: Array.from(blockedSet) };
+}
+
 export function AgentSettingsPanel({
   config,
   summary,
@@ -233,6 +267,13 @@ export function AgentSettingsPanel({
   // 硬件已保存的图片/GIF 槽位与内置表情目录回读状态
   const [hwFaces, setHwFaces] = useState<HardwareFaceResources | null>(null);
   const [hwFacesLoading, setHwFacesLoading] = useState(false);
+  const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
+  const [sourceDraft, setSourceDraft] = useState<string>('');
+  const [titleDraft, setTitleDraft] = useState<string>('');
+  const sourceComposingRef = useRef(false);
+  const titleComposingRef = useRef(false);
+  const [blockedHint, setBlockedHint] = useState<string | null>(null);
+  const blockedTimerRef = useRef<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [plDragFrom, setPlDragFrom] = useState<number | null>(null);
   const [plDragOver, setPlDragOver] = useState<number | null>(null);
@@ -257,6 +298,30 @@ export function AgentSettingsPanel({
   useEffect(() => {
     setRuntimeDirDraft(config.agentRuntime.runtimeDir ?? '');
   }, [config.agentRuntime.runtimeDir]);
+
+  useEffect(() => {
+    let active = true;
+    void getDeviceFontCharset(false)
+      .then((info) => {
+        if (active) setFontCharset(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [summary.deviceConnected, summary.uid]);
+
+  const notifyBlockedChars = (fieldName: string, blocked: string[]) => {
+    if (blocked.length === 0) return;
+    if (blockedTimerRef.current !== null) {
+      window.clearTimeout(blockedTimerRef.current);
+    }
+    setBlockedHint(`${fieldName}已拦截不支持的字符：${blocked.join(' ')}`);
+    blockedTimerRef.current = window.setTimeout(() => {
+      setBlockedHint(null);
+      blockedTimerRef.current = null;
+    }, 2600);
+  };
 
   useEffect(() => {
     if (!activeColorPopover) return;
@@ -920,6 +985,20 @@ export function AgentSettingsPanel({
 
   const stateTabMeta = STATE_TABS.find((t) => t.key === activeStateKey) ?? STATE_TABS[0];
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
+  const displayStateTitle = currentStateRule.customTitle?.trim() || stateTabMeta.label;
+  const supportsUtf8Charset = Boolean(fontCharset?.supportsUtf8AndCustomAgent);
+
+  useEffect(() => {
+    if (!sourceComposingRef.current) {
+      setSourceDraft(selectedProfile?.label ?? '');
+    }
+  }, [effectiveSelectedId, selectedProfile?.label]);
+
+  useEffect(() => {
+    if (!titleComposingRef.current) {
+      setTitleDraft(currentStateRule.customTitle ?? '');
+    }
+  }, [effectiveSelectedId, activeStateKey, currentStateRule.customTitle]);
   const barColor = currentStateRule.barColor ?? stateTabMeta.defaultBar;
   const textTopColor = currentStateRule.textTopColor ?? '#FFFFFF';
   const textBottomColor = currentStateRule.textBottomColor ?? '#86D2FF';
@@ -1521,25 +1600,131 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {/* 来源显示名（仅单个 Agent 独立设置，与顶栏形成统一的两端对齐） */}
-          {!isGlobalSelected && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.06] pt-3">
-              <div className="flex items-center gap-2">
-                <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
-                <span className="text-[11px] text-slate-400">1–16 位 ASCII</span>
+          {/* 来源显示名 & 状态显示名（同行两列对齐，实时拦截本机字库不支持的字符） */}
+          <div className="flex flex-col gap-1.5 border-t border-black/[0.06] pt-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* 左列：来源显示名 */}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-col">
+                  <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
+                  <span className="text-[10.5px] text-slate-400">
+                    {isGlobalSelected
+                      ? '各 Agent 独立设置'
+                      : supportsUtf8Charset
+                        ? '胶囊字库 · 1–16 B'
+                        : '1–16 位 ASCII'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  disabled={isGlobalSelected}
+                  value={isGlobalSelected ? '各 Agent 独立' : sourceDraft}
+                  onCompositionStart={() => {
+                    sourceComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    sourceComposingRef.current = false;
+                    const { value, blocked } = filterTextByFontCharset(
+                      e.currentTarget.value,
+                      fontCharset?.labelFont ?? null,
+                      supportsUtf8Charset,
+                      16,
+                    );
+                    notifyBlockedChars('来源显示名', blocked);
+                    setSourceDraft(value);
+                    if (value.trim().length > 0) {
+                      updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
+                    }
+                  }}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (sourceComposingRef.current) {
+                      setSourceDraft(raw);
+                      return;
+                    }
+                    const { value, blocked } = filterTextByFontCharset(
+                      raw,
+                      fontCharset?.labelFont ?? null,
+                      supportsUtf8Charset,
+                      16,
+                    );
+                    notifyBlockedChars('来源显示名', blocked);
+                    setSourceDraft(value);
+                    if (value.trim().length > 0) {
+                      updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!isGlobalSelected && sourceDraft.trim().length === 0) {
+                      setSourceDraft(selectedProfile.label);
+                    }
+                  }}
+                  placeholder="Codex"
+                  className="mica-btn select-text w-40 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                />
               </div>
-              <input
-                type="text"
-                value={selectedProfile.label}
-                onChange={(e) => {
-                  const next = sanitizeAsciiLabel(e.target.value);
-                  if (!next) return;
-                  updateProfile(effectiveSelectedId, (p) => ({ ...p, label: next }));
-                }}
-                className="mica-btn w-56 rounded-[8px] px-2.5 py-1 font-mono-num text-[12.5px] text-slate-900 outline-none"
-              />
+
+              {/* 右列：状态显示名（按当前选中状态 Tab 独立配置） */}
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex min-w-0 flex-col">
+                  <label className="text-[12.5px] font-medium text-slate-700">状态显示名</label>
+                  <span className="text-[10.5px] text-slate-400">
+                    {supportsUtf8Charset
+                      ? `状态大字 · 留空默认「${stateTabMeta.label}」`
+                      : '需新版固件支持自定义'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  disabled={!supportsUtf8Charset}
+                  value={titleDraft}
+                  onCompositionStart={() => {
+                    titleComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    titleComposingRef.current = false;
+                    const { value, blocked } = filterTextByFontCharset(
+                      e.currentTarget.value,
+                      fontCharset?.statusFont ?? null,
+                      supportsUtf8Charset,
+                      24,
+                    );
+                    notifyBlockedChars('状态显示名', blocked);
+                    setTitleDraft(value);
+                    updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                      ...r,
+                      customTitle: value.trim().length > 0 ? value : undefined,
+                    }));
+                  }}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (titleComposingRef.current) {
+                      setTitleDraft(raw);
+                      return;
+                    }
+                    const { value, blocked } = filterTextByFontCharset(
+                      raw,
+                      fontCharset?.statusFont ?? null,
+                      supportsUtf8Charset,
+                      24,
+                    );
+                    notifyBlockedChars('状态显示名', blocked);
+                    setTitleDraft(value);
+                    updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                      ...r,
+                      customTitle: value.trim().length > 0 ? value : undefined,
+                    }));
+                  }}
+                  placeholder={stateTabMeta.label}
+                  className="mica-btn select-text w-40 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                />
+              </div>
             </div>
-          )}
+
+            {blockedHint && (
+              <div className="text-[11px] font-medium text-rose-600">{blockedHint}</div>
+            )}
+          </div>
 
           {/* 一级视觉主轴：状态切换 Tab（与下方设备预览及状态配置强绑定） */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07]">
@@ -1600,7 +1785,7 @@ export function AgentSettingsPanel({
                         backgroundImage: `linear-gradient(180deg, ${textTopColor}, ${textBottomColor})`,
                       }}
                     >
-                      {stateTabMeta.label}
+                      {displayStateTitle}
                     </span>
                   </button>
 

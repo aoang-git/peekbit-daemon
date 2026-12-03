@@ -106,6 +106,7 @@ export interface AgentStateOverride {
   textBottomColor?: string;
   maxDisplaySeconds?: number;
   staleTimeoutSeconds?: number;
+  customTitle?: string;
   soundId?: string | null;
   soundRepeat?: number;
 }
@@ -370,6 +371,21 @@ export interface WorkspaceSessionItem {
   actionSteps: number;
   elapsedSec: number;
   paletteSeed: number;
+}
+
+export interface DeviceFontCharsetEntry {
+  fontId: number;
+  fontHeight: number;
+  hasFullAscii: boolean;
+  extraChars: string;
+  totalGlyphs: number;
+}
+
+export interface DeviceFontCharsetInfo {
+  syncedFromDevice: boolean;
+  supportsUtf8AndCustomAgent: boolean;
+  labelFont: DeviceFontCharsetEntry | null;
+  statusFont: DeviceFontCharsetEntry | null;
 }
 
 export interface DaemonRuntimeSummary {
