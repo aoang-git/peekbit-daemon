@@ -544,8 +544,7 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className="text-[11.5px] font-medium text-slate-500">个性化编辑器</span>
+                <div className="flex shrink-0 items-center">
                   <button
                     type="button"
                     onClick={() => void openStudioUrl()}
@@ -594,13 +593,22 @@ export default function App() {
                         }
                         return (
                           <span
-                            className={`tracking-wider text-[#62c8ff] ${
+                            className={`inline-flex items-center text-[#62c8ff] ${
                               activeClockSkin === 1
                                 ? 'font-clock-builtin-1 text-[44px]'
                                 : 'font-clock-builtin-0 text-[40px]'
                             }`}
                           >
-                            {nowText}
+                            {Array.from(nowText).map((ch, idx) => (
+                              <span
+                                key={idx}
+                                className={`inline-block text-center ${
+                                  ch === ':' ? 'w-[0.32em]' : 'w-[0.66em]'
+                                }`}
+                              >
+                                {ch}
+                              </span>
+                            ))}
                           </span>
                         );
                       })()}
@@ -634,21 +642,26 @@ export default function App() {
                               : '等待设备插入'}
                       </span>
                     </div>
-                    <p className="truncate font-mono-num text-[11px] text-slate-500">
-                      {summary.boardResolution} · UID:{' '}
-                      {summary.uid ? summary.uid.slice(0, 12) : '未识别'} ·{' '}
-                      {summary.firmwareLabel ?? '—'}
+                    <p
+                      className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-sans text-[11px] text-slate-500 tabular-nums"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      <span>
+                        {summary.boardResolution
+                          .replace(/^\s*\d+(?:\.\d+)?\s*英寸\s*/i, '')
+                          .replace(/(\d+)\s*[xX]\s*(\d+)/g, '$1×$2')}
+                      </span>
+                      <span className="text-slate-300">·</span>
+                      <span>UID: {summary.uid ? summary.uid.slice(0, 12) : '未识别'}</span>
+                      <span className="text-slate-300">·</span>
+                      <span>
+                        {summary.deviceConnected ? (summary.firmwareLabel ?? '—') : '—'}
+                      </span>
                     </p>
                   </div>
 
-                  {deviceFeedback && (
-                    <div
-                      className={`rounded-[8px] px-2.5 py-1 text-[11.5px] ${
-                        deviceFeedback.isError
-                          ? 'bg-red-50 text-red-600'
-                          : 'bg-emerald-50 text-emerald-700'
-                      }`}
-                    >
+                  {deviceFeedback?.isError && (
+                    <div className="rounded-[8px] bg-red-50 px-2.5 py-1 text-[11.5px] text-red-600">
                       {deviceFeedback.text}
                     </div>
                   )}
@@ -660,7 +673,7 @@ export default function App() {
                         手动选择串口
                       </label>
                       <label
-                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium select-none ${
                           summary.deviceConnected
                             ? 'cursor-pointer text-slate-600'
                             : 'cursor-not-allowed text-slate-400'
@@ -688,8 +701,28 @@ export default function App() {
                               },
                             }));
                           }}
-                          className="h-3.5 w-3.5 cursor-pointer rounded accent-[#ff5b1c] disabled:cursor-not-allowed disabled:opacity-50"
+                          className="sr-only"
                         />
+                        <span
+                          aria-hidden="true"
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                            config.device.autoConnect
+                              ? 'border-[#FF611E] bg-[#FF611E] text-white'
+                              : 'border-[#D6D3D1] bg-white hover:border-[#FF611E]/60'
+                          } ${!summary.deviceConnected ? 'opacity-50' : ''}`}
+                        >
+                          {config.device.autoConnect && (
+                            <svg viewBox="0 0 12 12" className="h-2.5 w-2.5" fill="none">
+                              <path
+                                d="M2.5 6.2L5 8.7L9.5 3.5"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          )}
+                        </span>
                         <span>自动连接</span>
                       </label>
                     </div>
