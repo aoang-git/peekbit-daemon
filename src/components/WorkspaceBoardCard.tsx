@@ -61,6 +61,24 @@ const CLIP_FIRST = 'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 
 const CLIP_MID = 'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%)';
 const CLIP_LAST = 'polygon(0 0, 100% 0, 100% 100%, 0 100%, 8px 50%)';
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/** 历史行：沿用首段色相，从左到右柔和渐淡，统一深暖灰文字保证可读性 */
+function getMonochromeFadePalette(baseHex: string): FourSegmentPalette {
+  return [
+    { bg: hexToRgba(baseHex, 0.34), fg: '#3F3C39' },
+    { bg: hexToRgba(baseHex, 0.23), fg: '#44403C' },
+    { bg: hexToRgba(baseHex, 0.15), fg: '#57534E' },
+    { bg: hexToRgba(baseHex, 0.09), fg: '#57534E' },
+  ];
+}
+
 function formatElapsed(sec: number): string {
   if (sec < 60) return `${sec}秒`;
   const mins = Math.floor(sec / 60);
@@ -136,16 +154,16 @@ export function WorkspaceBoardCard({
       ) : (
         <div ref={listRef} className="flex h-0 min-h-0 flex-1 flex-col gap-2 overflow-hidden">
           {visible.map((item) => {
-            const palette = VIBRANT_PALETTES[item.paletteSeed % VIBRANT_PALETTES.length];
+            const vibrant = VIBRANT_PALETTES[item.paletteSeed % VIBRANT_PALETTES.length];
+            const palette = item.active ? vibrant : getMonochromeFadePalette(vibrant[0].bg);
 
             return (
               <div
                 key={`${item.turnId}-${item.agentId}`}
-                className={`inline-flex h-[18px] max-w-full shrink-0 items-center font-mono-num text-[10.5px] font-semibold leading-none transition-all ${
-                  item.active
-                    ? 'opacity-100'
-                    : 'opacity-55 saturate-[0.42] hover:opacity-80 hover:saturate-[0.65]'
+                className={`inline-flex h-[18px] max-w-full shrink-0 items-center font-sans text-[10.5px] font-semibold not-italic leading-none tabular-nums transition-all ${
+                  item.active ? 'opacity-100' : 'hover:brightness-[0.96]'
                 }`}
+                style={{ fontStyle: 'normal', fontVariantNumeric: 'tabular-nums' }}
               >
                 {/* 1. 活跃会话来源 */}
                 <span
@@ -156,7 +174,7 @@ export function WorkspaceBoardCard({
                     clipPath: CLIP_FIRST,
                   }}
                 >
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate leading-[1.35]">{item.label}</span>
                 </span>
 
                 {/* 2. 状态（与 1 保留间距） */}

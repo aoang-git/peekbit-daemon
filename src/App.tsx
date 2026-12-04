@@ -439,7 +439,11 @@ export default function App() {
         </header>
 
         {/* 主内容滚动区 */}
-        <main className="mica-scroll flex flex-1 flex-col overflow-y-auto px-7 pb-6 pt-1">
+        <main
+          className={`mica-scroll flex flex-1 flex-col px-7 pt-1 ${
+            activeTab === 'device' ? 'overflow-hidden pb-4' : 'overflow-y-auto pb-6'
+          }`}
+        >
           <div className="mb-3.5 flex items-center justify-between gap-4">
             <div>
               <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
@@ -509,7 +513,7 @@ export default function App() {
           </div>
 
           {activeTab === 'device' && (
-            <div className="flex flex-1 flex-col gap-3">
+            <div className="flex min-h-0 flex-1 flex-col gap-2.5">
               {/* 服务状态监控栏 + 个性化编辑器入口 */}
               <section className="mica-card flex flex-wrap items-center justify-between gap-2 rounded-[12px] px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -557,11 +561,11 @@ export default function App() {
               </section>
 
               {/* 主体一屏双栏：左栏（通栏时钟预览 + 设备信息 + 基础守护与串口） | 右栏（竖向工作区看板） */}
-              <div className="grid flex-1 grid-cols-12 items-stretch gap-3">
-                <section className="mica-card col-span-6 flex flex-col gap-2.5 rounded-[14px] px-4 py-3.5">
+              <div className="grid min-h-0 flex-1 grid-cols-12 items-stretch gap-3">
+                <section className="mica-card col-span-6 flex min-h-0 flex-col gap-2 rounded-[14px] px-4 py-3">
                   {/* 上部：时钟预览放大占满卡片宽度 */}
                   <div className="flex flex-col items-center gap-1">
-                    <div className="flex h-[88px] w-full items-center justify-center overflow-hidden rounded-[13px] border-[2.5px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] px-4 shadow-sm">
+                    <div className="flex h-[82px] w-full items-center justify-center overflow-hidden rounded-[13px] border-[2.5px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] px-4 shadow-sm">
                       {(() => {
                         const activeClockSkin =
                           isDeviceConnected && deviceHwDisplay.syncedFromDevice
