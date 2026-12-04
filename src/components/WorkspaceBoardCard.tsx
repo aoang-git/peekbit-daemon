@@ -1,4 +1,8 @@
+import { useEffect, useRef, useState } from 'react';
 import type { WorkspaceSessionItem } from '../types/daemon';
+
+const ROW_HEIGHT = 18;
+const ROW_GAP = 8;
 
 interface SegmentStyle {
   bg: string;
@@ -53,14 +57,6 @@ const VIBRANT_PALETTES: readonly FourSegmentPalette[] = [
   ],
 ];
 
-/** 非活跃（历史记录）柔和灰阶配色（适当加深末段轮廓，在白底上更清晰） */
-const INACTIVE_PALETTE: FourSegmentPalette = [
-  { bg: '#CBD5E1', fg: '#334155' },
-  { bg: '#D6DEE8', fg: '#475569' },
-  { bg: '#DCE3EC', fg: '#475569' },
-  { bg: '#E2E8F0', fg: '#64748B' },
-];
-
 const CLIP_FIRST = 'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%)';
 const CLIP_MID = 'polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%, 8px 50%)';
 const CLIP_LAST = 'polygon(0 0, 100% 0, 100% 100%, 0 100%, 8px 50%)';
@@ -85,10 +81,31 @@ interface WorkspaceBoardCardProps {
  */
 export function WorkspaceBoardCard({
   sessions,
-  maxItems = 10,
+  maxItems = 20,
   className = '',
 }: WorkspaceBoardCardProps) {
-  const visible = sessions.slice(0, maxItems);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [fitCount, setFitCount] = useState<number>(maxItems);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+
+    const updateFitCount = () => {
+      const h = el.clientHeight;
+      if (h <= 0) return;
+      const count = Math.max(0, Math.floor((h + ROW_GAP) / (ROW_HEIGHT + ROW_GAP)));
+      setFitCount(count);
+    };
+
+    updateFitCount();
+    const observer = new ResizeObserver(updateFitCount);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const visible = sessions.slice(0, Math.min(maxItems, fitCount));
+  const activeCount = sessions.filter((s) => s.active).length;
 
   return (
     <section
@@ -96,29 +113,43 @@ export function WorkspaceBoardCard({
     >
       <div className="flex shrink-0 items-center justify-between gap-2">
         <h3 className="text-[13.5px] font-semibold text-slate-900">工作区看板</h3>
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+            activeCount > 0
+              ? 'bg-[#ff5b1c]/12 text-[#d94a12]'
+              : 'bg-slate-200/75 text-slate-500'
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              activeCount > 0 ? 'bg-[#ff5b1c] animate-pulse' : 'bg-slate-400'
+            }`}
+          />
+          {activeCount > 0 ? `${activeCount} 个活跃` : '0 个活跃'}
+        </span>
       </div>
 
-      {visible.length === 0 ? (
+      {sessions.length === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[10px] border border-dashed border-black/[0.08] bg-black/[0.015] px-4 text-center text-[11.5px] text-slate-400">
           暂无 Agent 会话记录，触发任意 Agent 任务后将在此实时显示
         </div>
       ) : (
-        <div className="flex flex-1 flex-col gap-2 overflow-hidden">
+        <div ref={listRef} className="flex h-0 min-h-0 flex-1 flex-col gap-2 overflow-hidden">
           {visible.map((item) => {
-            const palette = item.active
-              ? VIBRANT_PALETTES[item.paletteSeed % VIBRANT_PALETTES.length]
-              : INACTIVE_PALETTE;
+            const palette = VIBRANT_PALETTES[item.paletteSeed % VIBRANT_PALETTES.length];
 
             return (
               <div
                 key={`${item.turnId}-${item.agentId}`}
-                className={`inline-flex h-[24px] max-w-full shrink-0 items-center font-mono-num text-[10.5px] font-semibold leading-none transition-opacity ${
-                  item.active ? 'opacity-100' : 'opacity-85'
+                className={`inline-flex h-[18px] max-w-full shrink-0 items-center font-mono-num text-[10.5px] font-semibold leading-none transition-all ${
+                  item.active
+                    ? 'opacity-100'
+                    : 'opacity-55 saturate-[0.42] hover:opacity-80 hover:saturate-[0.65]'
                 }`}
               >
                 {/* 1. 活跃会话来源 */}
                 <span
-                  className="inline-flex h-full max-w-[104px] items-center rounded-l-full pl-2.5 pr-3"
+                  className="inline-flex h-full max-w-[120px] items-center rounded-l-full pl-[15px] pr-[18px]"
                   style={{
                     backgroundColor: palette[0].bg,
                     color: palette[0].fg,
@@ -128,9 +159,9 @@ export function WorkspaceBoardCard({
                   <span className="truncate">{item.label}</span>
                 </span>
 
-                {/* 2. 状态 */}
+                {/* 2. 状态（与 1 保留间距） */}
                 <span
-                  className="-ml-[5px] inline-flex h-full shrink-0 items-center pl-3 pr-2.5 font-sans"
+                  className="-ml-[3.5px] inline-flex h-full shrink-0 items-center pl-[18px] pr-[15px] font-sans"
                   style={{
                     backgroundColor: palette[1].bg,
                     color: palette[1].fg,
@@ -140,9 +171,9 @@ export function WorkspaceBoardCard({
                   {item.stateLabel}
                 </span>
 
-                {/* 3. 动作轮数 */}
+                {/* 3. 动作轮数（与 2 三角边缘无缝连接，仍区分颜色） */}
                 <span
-                  className="-ml-[5px] inline-flex h-full shrink-0 items-center pl-3 pr-2.5"
+                  className="-ml-[8px] inline-flex h-full shrink-0 items-center pl-[18px] pr-[15px]"
                   style={{
                     backgroundColor: palette[2].bg,
                     color: palette[2].fg,
@@ -152,9 +183,9 @@ export function WorkspaceBoardCard({
                   {item.actionSteps}步
                 </span>
 
-                {/* 4. 活跃时长 */}
+                {/* 4. 活跃时长（与 3 保留间距） */}
                 <span
-                  className="-ml-[5px] inline-flex h-full shrink-0 items-center rounded-r-full pl-3 pr-2.5"
+                  className="-ml-[3.5px] inline-flex h-full shrink-0 items-center rounded-r-full pl-[18px] pr-[15px]"
                   style={{
                     backgroundColor: palette[3].bg,
                     color: palette[3].fg,

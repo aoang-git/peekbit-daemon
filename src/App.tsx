@@ -362,9 +362,12 @@ export default function App() {
           data-tauri-drag-region
           className="mb-4 flex items-center gap-2.5 px-2.5 py-1.5"
         >
-          <span className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#ff5b1c] to-[#3b82f6] text-[10px] font-bold text-white shadow-xs">
-            PB
-          </span>
+          <img
+            src="/logo.png"
+            alt="PeekBit"
+            draggable={false}
+            className="h-7 w-7 shrink-0 object-contain"
+          />
           <span className="text-[14px] font-semibold tracking-tight text-slate-900">
             PeekBit Daemon
           </span>
@@ -436,7 +439,7 @@ export default function App() {
         </header>
 
         {/* 主内容滚动区 */}
-        <main className="mica-scroll flex-1 overflow-y-auto px-7 pb-6 pt-1">
+        <main className="mica-scroll flex flex-1 flex-col overflow-y-auto px-7 pb-6 pt-1">
           <div className="mb-3.5 flex items-center justify-between gap-4">
             <div>
               <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
@@ -506,7 +509,7 @@ export default function App() {
           </div>
 
           {activeTab === 'device' && (
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-1 flex-col gap-3">
               {/* 服务状态监控栏 + 个性化编辑器入口 */}
               <section className="mica-card flex flex-wrap items-center justify-between gap-2 rounded-[12px] px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -539,28 +542,6 @@ export default function App() {
                     />
                     {summary.yieldedToStudio ? 'Studio 已连接' : 'Studio 未连接'}
                   </span>
-
-                  {(() => {
-                    const activeCount = (summary.workspaceSessions ?? []).filter(
-                      (s) => s.active,
-                    ).length;
-                    return (
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          activeCount > 0
-                            ? 'bg-[#ff5b1c]/12 text-[#d94a12]'
-                            : 'bg-slate-200/75 text-slate-500'
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            activeCount > 0 ? 'bg-[#ff5b1c] animate-pulse' : 'bg-slate-400'
-                          }`}
-                        />
-                        {activeCount > 0 ? `${activeCount} 个活跃` : '0 个活跃'}
-                      </span>
-                    );
-                  })()}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
@@ -568,20 +549,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void openStudioUrl()}
-                    className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
+                    className="flex cursor-pointer items-center gap-1.5 rounded-[7.5px] bg-[#FF611E] px-[11px] py-[4.5px] text-[12.5px] font-bold text-white shadow-xs transition hover:bg-[#e85517]"
                   >
                     打开 PeekBit Studio
-                    <ExternalLink className="h-3 w-3" />
+                    <ExternalLink className="h-[13px] w-[13px]" />
                   </button>
                 </div>
               </section>
 
               {/* 主体一屏双栏：左栏（通栏时钟预览 + 设备信息 + 基础守护与串口） | 右栏（竖向工作区看板） */}
-              <div className="grid grid-cols-12 items-stretch gap-3">
-                <section className="mica-card col-span-6 flex flex-col gap-3 rounded-[14px] p-4">
+              <div className="grid flex-1 grid-cols-12 items-stretch gap-3">
+                <section className="mica-card col-span-6 flex flex-col gap-2.5 rounded-[14px] px-4 py-3.5">
                   {/* 上部：时钟预览放大占满卡片宽度 */}
                   <div className="flex flex-col items-center gap-1">
-                    <div className="flex h-[96px] w-full items-center justify-center overflow-hidden rounded-[13px] border-[2.5px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] px-4 shadow-sm">
+                    <div className="flex h-[88px] w-full items-center justify-center overflow-hidden rounded-[13px] border-[2.5px] border-slate-900 bg-gradient-to-b from-[#0b1018] to-[#05070b] px-4 shadow-sm">
                       {(() => {
                         const activeClockSkin =
                           isDeviceConnected && deviceHwDisplay.syncedFromDevice
@@ -672,146 +653,182 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* 中部：手动选择串口 + 断开/连接按钮同一行并排 */}
-                  <div className="flex flex-col gap-1.5 border-t border-black/[0.06] pt-3">
-                    <div className="flex items-center justify-between">
+                  {/* 中部：手动选择串口 + 断开/连接按钮（自动连接对齐下拉框右缘） */}
+                  <div className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 border-t border-black/[0.06] pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
                       <label className="text-[11.5px] font-medium text-slate-600">
                         手动选择串口
                       </label>
+                      <label
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                          summary.deviceConnected
+                            ? 'cursor-pointer text-slate-600'
+                            : 'cursor-not-allowed text-slate-400'
+                        }`}
+                        title={
+                          summary.deviceConnected
+                            ? '勾选后记住当前设备并自动连接；手动断开后自动取消并忘记'
+                            : '请先连接设备后再操作自动连接'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={config.device.autoConnect}
+                          disabled={!summary.deviceConnected}
+                          onChange={(e) => {
+                            const val = e.target.checked;
+                            persistConfig((c) => ({
+                              ...c,
+                              device: {
+                                ...c.device,
+                                autoConnect: val,
+                                preferredUid: val
+                                  ? (summary.uid ?? c.device.preferredUid)
+                                  : null,
+                              },
+                            }));
+                          }}
+                          className="h-3.5 w-3.5 cursor-pointer rounded accent-[#ff5b1c] disabled:cursor-not-allowed disabled:opacity-50"
+                        />
+                        <span>自动连接</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshPorts()}
+                      className="flex cursor-pointer items-center justify-self-end gap-1 text-[11px] font-medium text-[#ff5b1c] hover:underline"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      扫描
+                    </button>
+                    <select
+                      value={selectedPort}
+                      onChange={(e) => setSelectedPort(e.target.value)}
+                      className="mica-btn min-w-0 w-full rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-800 outline-none"
+                    >
+                      {ports.length === 0 ? (
+                        <option value="">未检测到串口</option>
+                      ) : (
+                        ports.map((p) => (
+                          <option key={p.portName} value={p.portName}>
+                            {p.portName}
+                            {p.modeHint === 'app'
+                              ? ' · PeekBit (应用)'
+                              : p.modeHint === 'boot'
+                                ? ' · PeekBit (Boot)'
+                                : p.product
+                                  ? ` · ${p.product}`
+                                  : ''}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    {summary.deviceConnected ? (
                       <button
                         type="button"
-                        onClick={() => void refreshPorts()}
-                        className="flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[#ff5b1c] hover:underline"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleManualDisconnect()}
+                        className="mica-btn-danger shrink-0 cursor-pointer rounded-[8px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
                       >
-                        <RefreshCw className="h-3 w-3" />
-                        扫描
+                        断开
                       </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <select
-                        value={selectedPort}
-                        onChange={(e) => setSelectedPort(e.target.value)}
-                        className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-800 outline-none"
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleManualConnect()}
+                        className="shrink-0 cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:opacity-50"
                       >
-                        {ports.length === 0 ? (
-                          <option value="">未检测到串口</option>
-                        ) : (
-                          ports.map((p) => (
-                            <option key={p.portName} value={p.portName}>
-                              {p.portName}
-                              {p.modeHint === 'app'
-                                ? ' · PeekBit (应用)'
-                                : p.modeHint === 'boot'
-                                  ? ' · PeekBit (Boot)'
-                                  : p.product
-                                    ? ` · ${p.product}`
-                                    : ''}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                      {summary.deviceConnected ? (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void handleManualDisconnect()}
-                          className="mica-btn-danger shrink-0 cursor-pointer rounded-[8px] px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
-                        >
-                          断开
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void handleManualConnect()}
-                          className="shrink-0 cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:opacity-50"
-                        >
-                          {busyAction === 'connect'
-                            ? '连接中...'
-                            : summary.yieldedToStudio
-                              ? '收回'
-                              : '连接'}
-                        </button>
-                      )}
-                    </div>
+                        {busyAction === 'connect'
+                          ? '连接中...'
+                          : summary.yieldedToStudio
+                            ? '收回'
+                            : '连接'}
+                      </button>
+                    )}
                   </div>
 
-                  {/* 下部：基础守护 2x2 开关网格（单行对齐不折行） */}
-                  <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 border-t border-black/[0.06] pt-3">
+                  {/* 下部：基础守护开关（自适应占满剩余纵向空间，分段滑块风格） */}
+                  <div className="flex flex-1 flex-col justify-around border-t border-black/[0.06] pt-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[12px] text-slate-700">开机自动启动</span>
-                      <ToggleSwitch
-                        checked={config.device.autoStart}
-                        ariaLabel="开机自动启动"
-                        onChange={(val) =>
-                          persistConfig((c) => ({ ...c, device: { ...c.device, autoStart: val } }))
-                        }
-                      />
-                    </div>
-                    <div
-                      className="flex items-center justify-between gap-2"
-                      title={
-                        summary.deviceConnected
-                          ? '开启后记住当前设备并自动连接；手动断开后自动关闭并忘记'
-                          : '请先连接设备后再操作自动连接'
-                      }
-                    >
-                      <span
-                        className={`text-[12px] ${
-                          summary.deviceConnected ? 'text-slate-700' : 'text-slate-400'
-                        }`}
-                      >
-                        自动连接
-                      </span>
-                      <ToggleSwitch
-                        checked={config.device.autoConnect}
-                        disabled={!summary.deviceConnected}
-                        ariaLabel="自动连接当前设备"
-                        onChange={(val) =>
-                          persistConfig((c) => ({
-                            ...c,
-                            device: {
-                              ...c.device,
-                              autoConnect: val,
-                              preferredUid: val ? (summary.uid ?? c.device.preferredUid) : null,
-                            },
-                          }))
-                        }
-                      />
+                      <div className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]">
+                        {([true, false] as const).map((val) => (
+                          <button
+                            key={String(val)}
+                            type="button"
+                            onClick={() =>
+                              persistConfig((c) => ({
+                                ...c,
+                                device: { ...c.device, autoStart: val },
+                              }))
+                            }
+                            className={`cursor-pointer rounded-[5.5px] px-[11px] py-[3px] text-[12px] font-medium transition-all ${
+                              config.device.autoStart === val
+                                ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {val ? '开启' : '关闭'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[12px] text-slate-700">自动同步时间</span>
-                      <ToggleSwitch
-                        checked={config.device.autoTimeSync}
-                        ariaLabel="连接后自动同步时间"
-                        onChange={(val) =>
-                          persistConfig((c) => ({
-                            ...c,
-                            device: { ...c.device, autoTimeSync: val },
-                          }))
-                        }
-                      />
+                      <div className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]">
+                        {([true, false] as const).map((val) => (
+                          <button
+                            key={String(val)}
+                            type="button"
+                            onClick={() =>
+                              persistConfig((c) => ({
+                                ...c,
+                                device: { ...c.device, autoTimeSync: val },
+                              }))
+                            }
+                            className={`cursor-pointer rounded-[5.5px] px-[11px] py-[3px] text-[12px] font-medium transition-all ${
+                              config.device.autoTimeSync === val
+                                ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {val ? '开启' : '关闭'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="flex items-center justify-between gap-2" title="夜间静音时段不响">
                       <span className="text-[12px] text-slate-700">连接提示音</span>
-                      <ToggleSwitch
-                        checked={config.device.playConnectBeep}
-                        ariaLabel="连接成功提示音"
-                        onChange={(val) =>
-                          persistConfig((c) => ({
-                            ...c,
-                            device: { ...c.device, playConnectBeep: val },
-                          }))
-                        }
-                      />
+                      <div className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]">
+                        {([true, false] as const).map((val) => (
+                          <button
+                            key={String(val)}
+                            type="button"
+                            onClick={() =>
+                              persistConfig((c) => ({
+                                ...c,
+                                device: { ...c.device, playConnectBeep: val },
+                              }))
+                            }
+                            className={`cursor-pointer rounded-[5.5px] px-[11px] py-[3px] text-[12px] font-medium transition-all ${
+                              config.device.playConnectBeep === val
+                                ? 'bg-white text-[#ff5b1c] shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {val ? '开启' : '关闭'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </section>
 
-                {/* 右栏：竖向工作区看板（与左栏等高，最多展示 10 条，不可滚动） */}
+                {/* 右栏：竖向工作区看板（与左栏等高，最多 20 条，超出高度自动整条裁剪） */}
                 <WorkspaceBoardCard
                   sessions={summary.workspaceSessions ?? []}
-                  maxItems={10}
+                  maxItems={20}
                   className="col-span-6"
                 />
               </div>

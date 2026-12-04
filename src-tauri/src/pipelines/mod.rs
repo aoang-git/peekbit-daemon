@@ -25,7 +25,8 @@ const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
 const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
 const ASSISTANT_SILENCE_COMPLETE_DELAY: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentDisplayState {
     Working,
     WaitingConfirmation,
@@ -156,13 +157,71 @@ struct ActiveDisplayKey {
     formatted_label: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CompletedTurnRecord {
     turn_id: u64,
     agent_id: String,
     state: AgentDisplayState,
     action_steps: u32,
     elapsed_sec: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedWorkspaceHistory {
+    next_turn_id: u64,
+    completed_turns: Vec<CompletedTurnRecord>,
+}
+
+const MAX_WORKSPACE_HISTORY: usize = 20;
+
+fn workspace_history_path() -> Option<std::path::PathBuf> {
+    directories::BaseDirs::new().map(|base| {
+        base.config_dir()
+            .join("PeekBit")
+            .join("daemon")
+            .join("workspace_history.json")
+    })
+}
+
+fn load_workspace_history() -> (u64, VecDeque<CompletedTurnRecord>) {
+    let Some(path) = workspace_history_path() else {
+        return (1, VecDeque::new());
+    };
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return (1, VecDeque::new());
+    };
+    let Ok(mut parsed) = serde_json::from_str::<PersistedWorkspaceHistory>(&raw) else {
+        return (1, VecDeque::new());
+    };
+    parsed.completed_turns.truncate(MAX_WORKSPACE_HISTORY);
+    let max_tid = parsed
+        .completed_turns
+        .iter()
+        .map(|r| r.turn_id)
+        .max()
+        .unwrap_or(0);
+    let next_turn_id = parsed.next_turn_id.max(max_tid.saturating_add(1)).max(1);
+    (next_turn_id, VecDeque::from(parsed.completed_turns))
+}
+
+fn save_workspace_history(snapshot: &PersistedWorkspaceHistory) {
+    let Some(path) = workspace_history_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(snapshot) {
+        let tmp_path = path.with_extension("json.tmp");
+        if std::fs::write(&tmp_path, &json).is_ok() {
+            if std::fs::rename(&tmp_path, &path).is_err() {
+                let _ = std::fs::write(&path, &json);
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -203,9 +262,10 @@ struct PipelineInner {
 
 impl PipelineInner {
     fn new() -> Self {
+        let (next_turn_id, completed_turns) = load_workspace_history();
         Self {
-            next_turn_id: 1,
-            completed_turns: VecDeque::new(),
+            next_turn_id,
+            completed_turns,
             sessions: BTreeMap::new(),
             current_winner: None,
             current_winner_since: None,
@@ -293,6 +353,7 @@ impl AgentArbitratorPipeline {
                 .map(|r| matches!(r.trim().to_lowercase().as_str(), "assistant" | "model"))
                 .unwrap_or(false);
 
+        let mut persist_snapshot: Option<PersistedWorkspaceHistory> = None;
         if let Ok(mut inner) = self.inner.write() {
             let key = (agent.clone(), sid.clone());
             let mut allocated_turn_id: Option<u64> = None;
@@ -424,10 +485,17 @@ impl AgentArbitratorPipeline {
             }
             if let Some(done) = archived_turn {
                 inner.completed_turns.push_front(done);
-                while inner.completed_turns.len() > 16 {
+                while inner.completed_turns.len() > MAX_WORKSPACE_HISTORY {
                     inner.completed_turns.pop_back();
                 }
+                persist_snapshot = Some(PersistedWorkspaceHistory {
+                    next_turn_id: inner.next_turn_id,
+                    completed_turns: inner.completed_turns.iter().cloned().collect(),
+                });
             }
+        }
+        if let Some(snapshot) = persist_snapshot {
+            save_workspace_history(&snapshot);
         }
     }
 
@@ -454,8 +522,8 @@ impl AgentArbitratorPipeline {
             .collect();
         active_records.sort_by(|a, b| b.last_activity_at.cmp(&a.last_activity_at));
 
-        let mut out: Vec<WorkspaceSessionItem> = Vec::with_capacity(12);
-        for rec in active_records.into_iter().take(12) {
+        let mut out: Vec<WorkspaceSessionItem> = Vec::with_capacity(20);
+        for rec in active_records.into_iter().take(20) {
             out.push(WorkspaceSessionItem {
                 turn_id: rec.turn_id,
                 agent_id: rec.agent_id.clone(),
@@ -471,7 +539,7 @@ impl AgentArbitratorPipeline {
         }
 
         for done in inner.completed_turns.iter() {
-            if out.len() >= 12 {
+            if out.len() >= 20 {
                 break;
             }
             out.push(WorkspaceSessionItem {
