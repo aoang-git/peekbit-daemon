@@ -6,6 +6,7 @@ pub mod device;
 pub mod ingress;
 pub mod pipelines;
 pub mod protocol;
+pub mod registry;
 pub mod script_engine;
 pub mod state;
 pub mod tray;
@@ -27,6 +28,7 @@ use crate::device::{
 use crate::ingress::{
     resolve_connection_file_path, spawn_agent_ingress_loop, AgentIngressSnapshot,
 };
+use crate::registry::RegistryState;
 use crate::state::{AppState, DaemonRuntimeSummary};
 use crate::tray::STUDIO_URL;
 
@@ -669,6 +671,26 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_registry_state(state: State<'_, Arc<AppState>>) -> RegistryState {
+    state.registry.snapshot()
+}
+
+#[tauri::command]
+async fn sync_registry(
+    state: State<'_, Arc<AppState>>,
+    force: Option<bool>,
+) -> Result<RegistryState, String> {
+    let app_state = Arc::clone(state.inner());
+    let force_flag = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = app_state.get_config();
+        app_state.registry.sync(&cfg.registry, force_flag)
+    })
+    .await
+    .map_err(|e| format!("规则同步任务异常: {e}"))?
+}
+
+#[tauri::command]
 fn window_close_destroy(
     state: State<'_, Arc<AppState>>,
     window: tauri::WebviewWindow,
@@ -727,6 +749,8 @@ pub fn run() {
             stop_agent_runtime,
             restart_agent_runtime,
             open_agent_runtime_dir,
+            get_registry_state,
+            sync_registry,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,
@@ -743,6 +767,15 @@ pub fn run() {
 
             // 启动自定义 JS 脚本标签异步定时调度循环
             script_engine::ScriptTagScheduler::spawn_loop(Arc::clone(&daemon_state));
+
+            // 启动后后台异步检查一次云端规则仓库（失败静默使用本地缓存）
+            let reg_state = Arc::clone(&daemon_state);
+            std::thread::spawn(move || {
+                let cfg = reg_state.get_config();
+                if cfg.registry.auto_check {
+                    let _ = reg_state.registry.sync(&cfg.registry, false);
+                }
+            });
 
             // 启动独立的设备守护线程（串口心跳 + 自动扫描连接 + 按 fastRefreshMs 周期推送在线标签）
             let handle = app.handle().clone();

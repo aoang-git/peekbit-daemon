@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronUp,
+  CloudDownload,
   Play,
   Plus,
   RefreshCw,
@@ -17,9 +18,11 @@ import {
   getDeviceFontCharset,
   getOfflineTagsSettings,
   getOnlineTagPreviews,
+  getRegistryState,
   previewOfflineTagsNow,
   pushOnlineTagsNow,
   saveOfflineTagsSettings,
+  syncRegistry,
   testCustomTagScript,
 } from '../services/daemonApi';
 import type {
@@ -30,6 +33,8 @@ import type {
   OnlineTagFormat,
   OnlineTagItem,
   OnlineTagKind,
+  RegistryState,
+  RegistryTagScriptItem,
   TagPreviewResult,
 } from '../types/daemon';
 
@@ -358,6 +363,55 @@ export function OnlineTagsPanel({
     paramTimersRef.current[itemId] = window.setTimeout(() => {
       commitParamNow(itemId, cleaned);
     }, 600);
+  };
+
+  const [registry, setRegistry] = useState<RegistryState | null>(null);
+  const [scriptMarketOpen, setScriptMarketOpen] = useState(false);
+  const [scriptSyncing, setScriptSyncing] = useState(false);
+  const [scriptSyncHint, setScriptSyncHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getRegistryState()
+      .then((res) => {
+        if (active) setRegistry(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSyncTagScripts = async () => {
+    setScriptSyncing(true);
+    setScriptSyncHint(null);
+    try {
+      const next = await syncRegistry(true);
+      setRegistry(next);
+      setScriptSyncHint(`已同步脚本库 v${next.manifest.version}（共 ${next.manifest.tagScripts.length} 项）`);
+    } catch (e) {
+      setScriptSyncHint(`同步失败：${String(e)}`);
+    } finally {
+      setScriptSyncing(false);
+    }
+  };
+
+  const handleInstallRegistryScript = (script: RegistryTagScriptItem) => {
+    if (tags.length >= MAX_ONLINE_TAGS) return;
+    const newId = `tag-script-${script.id}-${Date.now().toString(36)}`;
+    const nextItem: OnlineTagItem = {
+      id: newId,
+      kind: 'custom',
+      enabled: true,
+      bgColor: script.bgColor || '#2563EB',
+      fgColor: script.fgColor || '#FFFFFF',
+      param: script.name.slice(0, 20),
+      format: { mode: 'script' },
+      scriptCode: script.scriptCode,
+      scriptIntervalSec: script.intervalSec || 300,
+    };
+    updateTags((prev) => [...prev, nextItem]);
+    setExpandedId(newId);
   };
 
   const handleAddTag = () => {
@@ -1953,6 +2007,82 @@ export function OnlineTagsPanel({
           <Plus className="h-3.5 w-3.5" />
           {tags.length >= MAX_ONLINE_TAGS ? '已达 5 个上限' : '添加并自动配色'}
         </button>
+      </section>
+
+      {/* 在线 JS 脚本库（由规则仓库统一分发，支持联网热更新） */}
+      <section className="mica-card flex flex-col gap-2.5 rounded-[13px] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setScriptMarketOpen((v) => !v)}
+            className="flex cursor-pointer items-center gap-2 text-left"
+          >
+            <span className="text-[12.5px] font-semibold text-slate-800">在线 JS 脚本库</span>
+            <span className="rounded-full bg-black/[0.06] px-2 py-0.5 font-mono-num text-[10.5px] text-slate-600">
+              {registry?.manifest.tagScripts.length ?? 0} 项
+            </span>
+            {scriptMarketOpen ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={scriptSyncing}
+            onClick={() => void handleSyncTagScripts()}
+            className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+          >
+            <CloudDownload className={`h-3.5 w-3.5 ${scriptSyncing ? 'animate-pulse' : ''}`} />
+            {scriptSyncing ? '同步中…' : '同步云端脚本'}
+          </button>
+        </div>
+
+        {scriptSyncHint && (
+          <div className="rounded-[8px] bg-black/[0.04] px-2.5 py-1.5 text-[11px] text-slate-600">
+            {scriptSyncHint}
+          </div>
+        )}
+
+        {scriptMarketOpen && (
+          <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
+            {(registry?.manifest.tagScripts ?? []).map((script) => (
+              <div
+                key={script.id}
+                className="flex items-center justify-between gap-2.5 rounded-[10px] border border-black/[0.06] bg-white/65 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: script.bgColor }}
+                    />
+                    <span className="truncate text-[12px] font-semibold text-slate-800">
+                      {script.name}
+                    </span>
+                    {script.version && (
+                      <span className="font-mono-num text-[10px] text-slate-400">
+                        v{script.version}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-500" title={script.description}>
+                    {script.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={tags.length >= MAX_ONLINE_TAGS}
+                  onClick={() => handleInstallRegistryScript(script)}
+                  className="mica-btn shrink-0 cursor-pointer rounded-[7px] px-2.5 py-1 text-[11px] font-medium text-[#d94a12] hover:border-[#ff5b1c]/50 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  安装
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

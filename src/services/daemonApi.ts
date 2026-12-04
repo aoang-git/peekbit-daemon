@@ -12,6 +12,7 @@ import type {
   HardwareFontResources,
   OfflineTagsSettings,
   OnlineTagFormat,
+  RegistryState,
   ReminderRuleConfig,
   ReminderRuntimeStatus,
   SerialPortInfo,
@@ -83,6 +84,7 @@ let mockConfig: DaemonConfig = {
         interrupted: { faceIds: [4], barColor: '#A855F7', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
       },
     },
+    agentOrder: ['codex', 'claude', 'cursor', 'opencode', 'deepseek', 'pi', 'antigravity'],
     agentProfiles: {
       codex: makeDefaultProfile('file', 'Codex', '#FF5B1C', '#2A1B14', '#FFD7C7'),
       claude: makeDefaultProfile('file', 'Claude', '#D97706', '#2B2114', '#FDE68A'),
@@ -131,6 +133,11 @@ let mockConfig: DaemonConfig = {
   bridge: {
     port: 17307,
     allowedOrigins: ['https://peekbit.aoangen.top', 'http://localhost:5173'],
+  },
+  registry: {
+    primaryUrl: 'https://peekbit.aoangen.top/registry/v1',
+    fallbackUrls: [],
+    autoCheck: true,
   },
 };
 
@@ -449,6 +456,83 @@ export async function restartAgentRuntime(): Promise<AgentIngressSnapshot> {
 export async function openAgentRuntimeDir(): Promise<void> {
   if (!isTauri()) return;
   await invoke('open_agent_runtime_dir');
+}
+
+const MOCK_REGISTRY_STATE: RegistryState = {
+  manifest: {
+    schemaVersion: 1,
+    version: '2026.12.04-mock',
+    updatedAt: '2026-12-04T00:00:00Z',
+    agents: [
+      {
+        id: 'codex',
+        label: 'Codex',
+        dotColor: '#FF5B1C',
+        chipBgColor: '#2A1B14',
+        chipFgColor: '#FFD7C7',
+        supportsFileMonitor: true,
+        description: 'OpenAI Codex CLI / Desktop 本地会话监听',
+      },
+      {
+        id: 'claude',
+        label: 'Claude',
+        dotColor: '#D97706',
+        chipBgColor: '#2B2114',
+        chipFgColor: '#FDE68A',
+        supportsFileMonitor: true,
+        description: 'Anthropic Claude Code 本地会话监听',
+      },
+      {
+        id: 'cline',
+        label: 'Cline',
+        dotColor: '#0EA5E9',
+        chipBgColor: '#132533',
+        chipFgColor: '#BAE6FD',
+        supportsFileMonitor: false,
+        description: 'VS Code Cline 插件上报来源',
+      },
+      {
+        id: 'windsurf',
+        label: 'Windsurf',
+        dotColor: '#14B8A6',
+        chipBgColor: '#112928',
+        chipFgColor: '#99F6E4',
+        supportsFileMonitor: false,
+        description: 'Windsurf Cascade Hook 上报来源',
+      },
+    ],
+    tagScripts: [
+      {
+        id: 'usd-cny-rate',
+        name: '美元兑人民币汇率',
+        description: '通过公开免密汇率接口获取实时 USD/CNY 汇率',
+        version: '1.0.0',
+        intervalSec: 1800,
+        bgColor: '#0F766E',
+        fgColor: '#FFFFFF',
+        scriptCode: 'function main() { return "USD 7.25"; }',
+      },
+    ],
+    updates: null,
+  },
+  status: 'builtin',
+};
+
+export async function getRegistryState(): Promise<RegistryState> {
+  if (!isTauri()) return structuredClone(MOCK_REGISTRY_STATE);
+  return invoke<RegistryState>('get_registry_state');
+}
+
+export async function syncRegistry(force = false): Promise<RegistryState> {
+  if (!isTauri()) {
+    return {
+      ...structuredClone(MOCK_REGISTRY_STATE),
+      status: 'synced',
+      sourceUrl: 'https://peekbit.aoangen.top/registry/v1/manifest.json',
+      syncedAtMs: Date.now(),
+    };
+  }
+  return invoke<RegistryState>('sync_registry', { force });
 }
 
 export async function openStudioUrl(): Promise<void> {

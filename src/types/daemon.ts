@@ -179,6 +179,69 @@ export interface ReminderRuntimeStatus {
   nextFireMs: number | null;
 }
 
+export interface RegistryConfig {
+  primaryUrl: string;
+  fallbackUrls: string[];
+  autoCheck: boolean;
+}
+
+export interface RegistryAgentItem {
+  id: string;
+  label: string;
+  dotColor: string;
+  chipBgColor?: string;
+  chipFgColor?: string;
+  supportsFileMonitor: boolean;
+  description: string;
+  docsUrl?: string;
+}
+
+export interface RegistryTagScriptItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  intervalSec: number;
+  bgColor: string;
+  fgColor: string;
+  scriptCode: string;
+  minDaemonVersion?: string;
+}
+
+export interface RegistryUpdatesInfo {
+  daemonVersion?: string;
+  daemonUrl?: string;
+  runtimeVersion?: string;
+  runtimeUrl?: string;
+  notes?: string;
+}
+
+export interface RegistryManifest {
+  schemaVersion: number;
+  version: string;
+  updatedAt: string;
+  agents: RegistryAgentItem[];
+  tagScripts: RegistryTagScriptItem[];
+  updates?: RegistryUpdatesInfo | null;
+}
+
+export interface RegistryState {
+  manifest: RegistryManifest;
+  status: 'builtin' | 'cached' | 'synced' | 'error' | string;
+  sourceUrl?: string;
+  syncedAtMs?: number;
+  etag?: string;
+  lastError?: string;
+}
+
+export interface RuntimeCapabilityItem {
+  agent: string;
+  source: string;
+  surfaces: string[];
+  facts: string[];
+  limitations: string[];
+}
+
 export interface DaemonConfig {
   schemaVersion: 1;
   device: {
@@ -202,6 +265,7 @@ export interface DaemonConfig {
     parallelCountPrefix?: string;
     parallelCountSuffix?: string;
     globalOverride?: AgentGlobalOverrideConfig;
+    agentOrder?: string[];
     agentProfiles: Record<string, AgentProfileConfig>;
     standbyFaceIds?: number[];
     stateRules?: Record<
@@ -240,6 +304,7 @@ export interface DaemonConfig {
     port: 17307;
     allowedOrigins: string[];
   };
+  registry?: RegistryConfig;
 }
 
 export interface HardwareDisplaySettings {
@@ -369,6 +434,7 @@ export interface AgentIngressSnapshot {
   lastEventAtMs?: number;
   factCount: number;
   agents: Record<string, AgentLiveStatus>;
+  capabilities?: RuntimeCapabilityItem[];
   recentLogs: AgentStatusLogEntry[];
 }
 

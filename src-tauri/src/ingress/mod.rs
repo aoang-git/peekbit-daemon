@@ -67,6 +67,20 @@ pub struct AgentLiveStatus {
     pub last_updated_at_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCapabilityItem {
+    pub agent: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub surfaces: Vec<String>,
+    #[serde(default)]
+    pub facts: Vec<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentIngressSnapshot {
@@ -91,6 +105,7 @@ pub struct AgentIngressSnapshot {
     pub last_event_at_ms: Option<u64>,
     pub fact_count: u64,
     pub agents: BTreeMap<String, AgentLiveStatus>,
+    pub capabilities: Vec<RuntimeCapabilityItem>,
     pub recent_logs: Vec<AgentStatusLogEntry>,
 }
 
@@ -111,6 +126,7 @@ impl Default for AgentIngressSnapshot {
             last_event_at_ms: None,
             fact_count: 0,
             agents: BTreeMap::new(),
+            capabilities: Vec::new(),
             recent_logs: Vec::new(),
         }
     }
@@ -1006,6 +1022,23 @@ pub fn spawn_agent_ingress_loop(state: Arc<AppState>) {
                     .sleep_or_wake(Duration::from_secs(5), loop_gen)
                     .await;
                 continue;
+            }
+
+            // 1.5 动态拉取 GET /v3/capabilities（宣告当前 Runtime 支持的本地文件监测来源）
+            let caps_url = format!("{base_url}/v3/capabilities");
+            if let Ok(caps_resp) = info_client
+                .get(&caps_url)
+                .bearer_auth(&conn_file.token)
+                .send()
+                .await
+            {
+                if caps_resp.status().is_success() {
+                    if let Ok(caps) = caps_resp.json::<Vec<RuntimeCapabilityItem>>().await {
+                        state.ingress.update_snapshot(|s| {
+                            s.capabilities = caps;
+                        });
+                    }
+                }
             }
 
             // 2. 建立 GET /v3/events SSE 长连接

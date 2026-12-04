@@ -2,8 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   Clock,
+  CloudDownload,
   Copy,
   Download,
   FolderOpen,
@@ -50,6 +53,7 @@ import {
   getAgentIngressStatus,
   getDeviceFontCharset,
   getHardwareFaceResources,
+  getRegistryState,
   openAgentRuntimeDir,
   playBuzzerPreset,
   previewAgentStatus,
@@ -57,6 +61,7 @@ import {
   reconnectAgentRuntime,
   restartAgentRuntime,
   stopAgentRuntime,
+  syncRegistry,
 } from '../services/daemonApi';
 import type {
   AgentGlobalOverrideConfig,
@@ -73,6 +78,8 @@ import type {
   HardwareFaceCatalogItemView,
   HardwareFaceResources,
   HardwareMediaSlotView,
+  RegistryAgentItem,
+  RegistryState,
 } from '../types/daemon';
 
 /** 与附件一致的纵向三滑块配置图标 */
@@ -100,17 +107,6 @@ function VerticalSlidersIcon({ className = 'h-4 w-4' }: { className?: string }) 
   );
 }
 
-/** Agent_Status_Runtime 内置支持本地文件监听的 5 类来源 */
-const LOCAL_FILE_MONITOR_SUPPORTED = new Set([
-  'codex',
-  'claude',
-  'deepseek',
-  'pi',
-  'antigravity',
-]);
-
-/** 预置顺序（自定义来源自动排在其后） */
-const BUILTIN_ORDER = ['codex', 'claude', 'cursor', 'opencode', 'deepseek', 'pi', 'antigravity'];
 const GLOBAL_CARD_ID = '__global__';
 
 const DEFAULT_GLOBAL_OVERRIDE: AgentGlobalOverrideConfig = {
@@ -213,17 +209,33 @@ export function AgentSettingsPanel({
   onUpdateConfig,
 }: AgentSettingsPanelProps) {
   const profiles = config.agentRuntime.agentProfiles;
+  const configuredOrder = config.agentRuntime.agentOrder ?? [];
   const sortedIds = [
-    ...BUILTIN_ORDER.filter((id) => id in profiles),
+    ...configuredOrder.filter((id) => id in profiles),
     ...Object.keys(profiles)
-      .filter((id) => !BUILTIN_ORDER.includes(id))
+      .filter((id) => !configuredOrder.includes(id))
       .sort(),
   ];
 
-  const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? 'codex');
+  const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? GLOBAL_CARD_ID);
   const [cardsExpanded, setCardsExpanded] = useState(false);
   const cardsRowRef = useRef<HTMLDivElement | null>(null);
+  const [registry, setRegistry] = useState<RegistryState | null>(null);
+  const [registrySyncing, setRegistrySyncing] = useState(false);
+  const [registrySyncHint, setRegistrySyncHint] = useState<string | null>(null);
   const [activeStateKey, setActiveStateKey] = useState<AgentVisualStateKey>('working');
+
+  useEffect(() => {
+    let active = true;
+    void getRegistryState()
+      .then((res) => {
+        if (active) setRegistry(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const el = cardsRowRef.current;
@@ -723,88 +735,186 @@ export function AgentSettingsPanel({
     }));
   };
 
-  const handleAddCustomAgent = () => {
-    const cleanId = newAgentId
+  const fileMonitorSupportedSet = useMemo(() => {
+    const caps = ingress?.capabilities ?? [];
+    if (caps.length > 0) {
+      return new Set(
+        caps
+          .filter((c) => c.source === 'file' || !c.source)
+          .map((c) => c.agent.toLowerCase()),
+      );
+    }
+    const regAgents = registry?.manifest.agents ?? [];
+    return new Set(
+      regAgents
+        .filter((a) => a.supportsFileMonitor)
+        .map((a) => a.id.toLowerCase()),
+    );
+  }, [ingress?.capabilities, registry?.manifest.agents]);
+
+  const discoveredAgentIds = useMemo(() => {
+    const found = new Set<string>();
+    for (const id of Object.keys(ingress?.agents ?? {})) {
+      if (!(id in profiles)) found.add(id);
+    }
+    for (const cap of ingress?.capabilities ?? []) {
+      const id = cap.agent.toLowerCase();
+      if (id && !(id in profiles)) found.add(id);
+    }
+    return Array.from(found).sort();
+  }, [ingress?.agents, ingress?.capabilities, profiles]);
+
+  const availableCatalogAgents = useMemo(() => {
+    const list = registry?.manifest.agents ?? [];
+    return list.filter((item) => !(item.id in profiles));
+  }, [registry?.manifest.agents, profiles]);
+
+  const handleSyncRegistry = async () => {
+    setRegistrySyncing(true);
+    setRegistrySyncHint(null);
+    try {
+      const next = await syncRegistry(true);
+      setRegistry(next);
+      setRegistrySyncHint(`已同步规则清单 v${next.manifest.version}`);
+    } catch (e) {
+      setRegistrySyncHint(`同步失败：${String(e)}`);
+    } finally {
+      setRegistrySyncing(false);
+    }
+  };
+
+  const addAgentProfile = (spec: {
+    id: string;
+    label: string;
+    mode?: AgentSourceMode;
+    dotColor?: string;
+    chipBgColor?: string;
+    chipFgColor?: string;
+  }) => {
+    const cleanId = spec.id
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '');
     const cleanLabel = filterTextByFontCharset(
-      newAgentLabel.trim() || cleanId,
+      spec.label.trim() || cleanId,
       fontCharset?.labelFont ?? null,
       Boolean(fontCharset?.supportsUtf8AndCustomAgent),
       16,
     ).value;
     if (!cleanId || !cleanLabel || cleanId in profiles) return;
 
-    onUpdateConfig((c) => ({
-      ...c,
-      agentRuntime: {
-        ...c.agentRuntime,
-        agentProfiles: {
-          ...c.agentRuntime.agentProfiles,
-          [cleanId]: {
-            mode: 'plugin',
-            label: cleanLabel,
-            dotColor: '#0EA5E9',
-            chipBgColor: '#132433',
-            chipFgColor: '#BAE6FD',
-            states: {
-              working: {
-                faceIds: [1],
-                barColor: '#38BDF8',
-                maxDisplaySeconds: 0,
-                staleTimeoutSeconds: 300,
-              },
-              waiting_confirmation: {
-                faceIds: [2],
-                barColor: '#F5A524',
-                maxDisplaySeconds: 0,
-                staleTimeoutSeconds: 1800,
-              },
-              completed: {
-                faceIds: [3],
-                barColor: '#2FBF71',
-                maxDisplaySeconds: 10,
-                staleTimeoutSeconds: 0,
-              },
-              failed: {
-                faceIds: [4],
-                barColor: '#EF4444',
-                maxDisplaySeconds: 15,
-                staleTimeoutSeconds: 0,
-              },
-              interrupted: {
-                faceIds: [4],
-                barColor: '#A855F7',
-                maxDisplaySeconds: 10,
-                staleTimeoutSeconds: 0,
-              },
-            },
-          },
-        },
-      },
-    }));
-    setSelectedId(cleanId);
-    setNewAgentId('');
-    setNewAgentLabel('');
-    setAddingCustom(false);
-  };
+    const mode: AgentSourceMode =
+      spec.mode ?? (fileMonitorSupportedSet.has(cleanId) ? 'file' : 'plugin');
 
-  const handleDeleteCustomAgent = (agentId: string) => {
-    if (BUILTIN_ORDER.includes(agentId)) return;
     onUpdateConfig((c) => {
-      const nextProfiles = { ...c.agentRuntime.agentProfiles };
-      delete nextProfiles[agentId];
+      const prevOrder = c.agentRuntime.agentOrder ?? sortedIds;
+      const nextOrder = prevOrder.includes(cleanId) ? prevOrder : [...prevOrder, cleanId];
       return {
         ...c,
         agentRuntime: {
           ...c.agentRuntime,
+          agentOrder: nextOrder,
+          agentProfiles: {
+            ...c.agentRuntime.agentProfiles,
+            [cleanId]: {
+              mode,
+              label: cleanLabel,
+              dotColor: spec.dotColor ?? '#0EA5E9',
+              chipBgColor: spec.chipBgColor ?? '#132433',
+              chipFgColor: spec.chipFgColor ?? '#BAE6FD',
+              states: {
+                working: {
+                  faceIds: [1],
+                  barColor: '#38BDF8',
+                  maxDisplaySeconds: 0,
+                  staleTimeoutSeconds: 300,
+                },
+                waiting_confirmation: {
+                  faceIds: [2],
+                  barColor: '#F5A524',
+                  maxDisplaySeconds: 0,
+                  staleTimeoutSeconds: 1800,
+                },
+                completed: {
+                  faceIds: [3],
+                  barColor: '#2FBF71',
+                  maxDisplaySeconds: 10,
+                  staleTimeoutSeconds: 0,
+                },
+                failed: {
+                  faceIds: [4],
+                  barColor: '#EF4444',
+                  maxDisplaySeconds: 15,
+                  staleTimeoutSeconds: 0,
+                },
+                interrupted: {
+                  faceIds: [4],
+                  barColor: '#A855F7',
+                  maxDisplaySeconds: 10,
+                  staleTimeoutSeconds: 0,
+                },
+              },
+            },
+          },
+        },
+      };
+    });
+    setSelectedId(cleanId);
+  };
+
+  const handleAddFromCatalog = (item: RegistryAgentItem) => {
+    addAgentProfile({
+      id: item.id,
+      label: item.label,
+      mode: fileMonitorSupportedSet.has(item.id) || item.supportsFileMonitor ? 'file' : 'plugin',
+      dotColor: item.dotColor,
+      chipBgColor: item.chipBgColor,
+      chipFgColor: item.chipFgColor,
+    });
+  };
+
+  const handleAddCustomAgent = () => {
+    addAgentProfile({
+      id: newAgentId,
+      label: newAgentLabel || newAgentId,
+    });
+    setNewAgentId('');
+    setNewAgentLabel('');
+  };
+
+  const handleDeleteAgent = (agentId: string) => {
+    onUpdateConfig((c) => {
+      const nextProfiles = { ...c.agentRuntime.agentProfiles };
+      delete nextProfiles[agentId];
+      const nextOrder = (c.agentRuntime.agentOrder ?? sortedIds).filter((id) => id !== agentId);
+      return {
+        ...c,
+        agentRuntime: {
+          ...c.agentRuntime,
+          agentOrder: nextOrder,
           agentProfiles: nextProfiles,
         },
       };
     });
-    const fallback = sortedIds.find((id) => id !== agentId) ?? 'codex';
-    setSelectedId(fallback);
+    if (selectedId === agentId) {
+      const fallback = sortedIds.find((id) => id !== agentId) ?? GLOBAL_CARD_ID;
+      setSelectedId(fallback);
+    }
+  };
+
+  const handleMoveAgent = (agentId: string, delta: -1 | 1) => {
+    const idx = sortedIds.indexOf(agentId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= sortedIds.length) return;
+    const nextOrder = [...sortedIds];
+    [nextOrder[idx], nextOrder[target]] = [nextOrder[target], nextOrder[idx]];
+    onUpdateConfig((c) => ({
+      ...c,
+      agentRuntime: {
+        ...c.agentRuntime,
+        agentOrder: nextOrder,
+      },
+    }));
   };
 
   const effectiveStatus = ingress?.status ?? (summary.agentRuntimeConnected ? 'connected' : 'not_installed');
@@ -1036,11 +1146,9 @@ export function AgentSettingsPanel({
   const staleTimeoutSec =
     currentStateRule.staleTimeoutSeconds ?? stateTabMeta.defaultTimeoutSec;
   const supportsLocal = effectiveSelectedId
-    ? LOCAL_FILE_MONITOR_SUPPORTED.has(effectiveSelectedId)
+    ? fileMonitorSupportedSet.has(effectiveSelectedId.toLowerCase())
     : false;
-  const isCustomSelected = effectiveSelectedId
-    ? !isGlobalSelected && !BUILTIN_ORDER.includes(effectiveSelectedId)
-    : false;
+  const canDeleteSelected = Boolean(effectiveSelectedId && !isGlobalSelected);
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -1486,16 +1594,21 @@ export function AgentSettingsPanel({
             );
           })}
 
-          {/* 末尾虚线「+ 自定义来源」卡片 */}
+          {/* 末尾虚线「+ 管理 / 添加来源」卡片 */}
           <button
             type="button"
             onClick={() => setAddingCustom((v) => !v)}
-            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed border-slate-300/90 bg-white/35 px-3 py-2.5 text-[12.5px] font-medium text-slate-600 transition-colors hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c] ${
+            className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed border-slate-300/90 bg-white/35 px-3 py-2.5 text-[12.5px] font-medium text-slate-600 transition-colors hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c] ${
               cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
             }`}
           >
             <Plus className="h-4 w-4" />
-            自定义来源
+            管理来源
+            {discoveredAgentIds.length > 0 && (
+              <span className="rounded-full bg-[#ff5b1c] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                +{discoveredAgentIds.length}
+              </span>
+            )}
           </button>
         </div>
 
@@ -1520,46 +1633,191 @@ export function AgentSettingsPanel({
         </button>
       </section>
 
-      {/* 新增自定义来源行内表单 */}
+      {/* 来源管理与规则仓库抽屉（新增 / 规则库拉取 / 自动发现 / 排序与删除） */}
       {addingCustom && (
-        <section className="mica-card flex flex-wrap items-center gap-2.5 rounded-[12px] px-4 py-2.5">
-          <span className="text-[12px] font-medium text-slate-800">新增插件来源</span>
-          <input
-            type="text"
-            value={newAgentId}
-            onChange={(e) => setNewAgentId(e.target.value)}
-            placeholder="来源 ID（如 cline）"
-            className="mica-btn w-40 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
-          />
-          <input
-            type="text"
-            value={newAgentLabel}
-            onChange={(e) => {
-              const { value } = filterTextByFontCharset(
-                e.target.value,
-                fontCharset?.labelFont ?? null,
-                supportsUtf8Charset,
-                16,
-              );
-              setNewAgentLabel(value);
-            }}
-            placeholder={supportsUtf8Charset ? '副屏显示名（支持中英文）' : '副屏显示名（ASCII）'}
-            className="mica-btn w-44 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
-          />
-          <button
-            type="button"
-            onClick={handleAddCustomAgent}
-            className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#e54f15]"
-          >
-            添加
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddingCustom(false)}
-            className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[12px] text-slate-600"
-          >
-            取消
-          </button>
+        <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[13px] font-semibold text-slate-900">管理 Agent 监控来源</div>
+              <div className="text-[11px] text-slate-500">
+                支持从规则仓库一键添加、自动发现未知上报来源、手动新增及调整排序删除
+                {registry?.manifest.version ? ` · 清单 v${registry.manifest.version}` : ''}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={registrySyncing}
+                onClick={() => void handleSyncRegistry()}
+                className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+              >
+                <CloudDownload className={`h-3.5 w-3.5 ${registrySyncing ? 'animate-pulse' : ''}`} />
+                {registrySyncing ? '同步中…' : '同步云端清单'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingCustom(false)}
+                className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] text-slate-600"
+              >
+                收起
+              </button>
+            </div>
+          </div>
+
+          {registrySyncHint && (
+            <div className="rounded-[8px] bg-black/[0.04] px-2.5 py-1.5 text-[11px] text-slate-600">
+              {registrySyncHint}
+            </div>
+          )}
+
+          {/* 自动发现的未知来源（来自 Runtime SSE 或 /v3/capabilities） */}
+          {discoveredAgentIds.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-[10px] border border-[#ff5b1c]/25 bg-[#ff5b1c]/[0.04] p-2.5">
+              <div className="text-[11.5px] font-semibold text-[#d94a12]">
+                已自动发现 {discoveredAgentIds.length} 个未纳入卡片的来源
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {discoveredAgentIds.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() =>
+                      addAgentProfile({
+                        id,
+                        label: id.slice(0, 1).toUpperCase() + id.slice(1),
+                      })
+                    }
+                    className="flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#ff5b1c]/35 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-800 hover:border-[#ff5b1c] hover:text-[#ff5b1c]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span className="font-mono-num">{id}</span>
+                    {fileMonitorSupportedSet.has(id) && (
+                      <span className="rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-700">
+                        本地
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 规则库可添加清单 */}
+          {availableCatalogAgents.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[11.5px] font-medium text-slate-600">规则库推荐来源（一键添加）</div>
+              <div className="flex flex-wrap gap-2">
+                {availableCatalogAgents.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.description}
+                    onClick={() => handleAddFromCatalog(item)}
+                    className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] text-slate-700 hover:border-[#ff5b1c]/50"
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: item.dotColor }}
+                    />
+                    <span className="font-medium">{item.label}</span>
+                    <span className="font-mono-num text-[10.5px] text-slate-400">{item.id}</span>
+                    <Plus className="h-3 w-3 text-[#ff5b1c]" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 手动新增自定义来源 */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-black/[0.06] pt-2.5">
+            <span className="text-[11.5px] font-medium text-slate-700">手动新增</span>
+            <input
+              type="text"
+              value={newAgentId}
+              onChange={(e) => setNewAgentId(e.target.value)}
+              placeholder="来源 ID（如 cline）"
+              className="mica-btn w-36 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+            />
+            <input
+              type="text"
+              value={newAgentLabel}
+              onChange={(e) => {
+                const { value } = filterTextByFontCharset(
+                  e.target.value,
+                  fontCharset?.labelFont ?? null,
+                  supportsUtf8Charset,
+                  16,
+                );
+                setNewAgentLabel(value);
+              }}
+              placeholder={supportsUtf8Charset ? '副屏显示名（支持中英文）' : '副屏显示名（ASCII）'}
+              className="mica-btn w-44 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleAddCustomAgent}
+              className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#e54f15]"
+            >
+              添加
+            </button>
+          </div>
+
+          {/* 已添加来源排序与删除 */}
+          {sortedIds.length > 0 && (
+            <div className="flex flex-col gap-1.5 border-t border-black/[0.06] pt-2.5">
+              <div className="text-[11.5px] font-medium text-slate-600">
+                已添加来源顺序与删除（{sortedIds.length} 项）
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {sortedIds.map((id, idx) => {
+                  const p = profiles[id];
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-2 rounded-[8px] border border-black/[0.06] bg-white/60 px-2.5 py-1.5 text-[12px]"
+                    >
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: p.dotColor }}
+                        />
+                        <span className="truncate font-medium text-slate-800">{p.label}</span>
+                        <span className="font-mono-num text-[10.5px] text-slate-400">{id}</span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMoveAgent(id, -1)}
+                          title="前移"
+                          className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-black/[0.06] disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === sortedIds.length - 1}
+                          onClick={() => handleMoveAgent(id, 1)}
+                          title="后移"
+                          className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-black/[0.06] disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAgent(id)}
+                          title="删除该来源"
+                          className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1585,10 +1843,10 @@ export function AgentSettingsPanel({
                   {effectiveSelectedId}
                 </span>
               )}
-              {isCustomSelected && (
+              {canDeleteSelected && (
                 <button
                   type="button"
-                  onClick={() => handleDeleteCustomAgent(effectiveSelectedId)}
+                  onClick={() => handleDeleteAgent(effectiveSelectedId)}
                   className="mica-btn-danger ml-1 flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px]"
                 >
                   <Trash2 className="h-3 w-3" />

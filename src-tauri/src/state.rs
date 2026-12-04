@@ -9,6 +9,7 @@ use crate::config::{default_config_path, load_or_create, save_atomic, ConfigErro
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 use crate::ingress::AgentIngressManager;
 use crate::pipelines::AgentArbitratorPipeline;
+use crate::registry::RegistryManager;
 use crate::script_engine::ScriptTagScheduler;
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +78,7 @@ pub struct AppState {
     pub ingress: Arc<AgentIngressManager>,
     pub pipeline: Arc<AgentArbitratorPipeline>,
     pub alerts: Arc<AlertsEngine>,
+    pub registry: Arc<RegistryManager>,
 }
 
 impl AppState {
@@ -94,6 +96,7 @@ impl AppState {
             ingress: AgentIngressManager::new(),
             pipeline: AgentArbitratorPipeline::new(),
             alerts: AlertsEngine::new(),
+            registry: RegistryManager::new(),
         })
     }
 

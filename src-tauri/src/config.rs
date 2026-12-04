@@ -29,6 +29,33 @@ pub struct DaemonConfig {
     pub collectors: CollectorsConfig,
     pub alerts: AlertsConfig,
     pub bridge: BridgeConfig,
+    #[serde(default)]
+    pub registry: RegistryConfig,
+}
+
+fn default_registry_primary_url() -> String {
+    crate::registry::DEFAULT_REGISTRY_PRIMARY_URL.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryConfig {
+    #[serde(default = "default_registry_primary_url")]
+    pub primary_url: String,
+    #[serde(default)]
+    pub fallback_urls: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+}
+
+impl Default for RegistryConfig {
+    fn default() -> Self {
+        Self {
+            primary_url: default_registry_primary_url(),
+            fallback_urls: Vec::new(),
+            auto_check: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -197,6 +224,9 @@ pub struct AgentRuntimeConfig {
     /// 全局统一接管配置（开启后忽略各 Agent 独立样式/时长/提示音/播放列表，保留各 Agent 自身来源名与监测模式）
     #[serde(default)]
     pub global_override: AgentGlobalOverrideConfig,
+    /// Agent 卡片自定义展示顺序（规范化存储，替代硬编码 BUILTIN_ORDER）
+    #[serde(default)]
+    pub agent_order: Vec<String>,
     #[serde(default)]
     pub agent_profiles: BTreeMap<String, AgentProfileConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -635,6 +665,15 @@ impl Default for DaemonConfig {
                 parallel_count_prefix: default_parallel_count_prefix(),
                 parallel_count_suffix: String::new(),
                 global_override: AgentGlobalOverrideConfig::default(),
+                agent_order: vec![
+                    "codex".into(),
+                    "claude".into(),
+                    "cursor".into(),
+                    "opencode".into(),
+                    "deepseek".into(),
+                    "pi".into(),
+                    "antigravity".into(),
+                ],
                 agent_profiles: default_agent_profiles(),
                 standby_face_ids: Some(vec![1]),
                 state_rules: Some(state_rules),
@@ -671,6 +710,7 @@ impl Default for DaemonConfig {
                     "http://127.0.0.1:5173".into(),
                 ],
             },
+            registry: RegistryConfig::default(),
         }
     }
 }
@@ -1025,13 +1065,6 @@ pub fn load_or_create(path: &Path) -> Result<DaemonConfig, ConfigError> {
     let mut cfg: DaemonConfig = serde_json::from_str(&text)?;
     if cfg.agent_runtime.agent_profiles.is_empty() {
         cfg.agent_runtime.agent_profiles = default_agent_profiles();
-    } else if !cfg.agent_runtime.agent_profiles.contains_key("antigravity") {
-        // 升级旧配置自动补齐新接入的 Antigravity 内置来源
-        if let Some(ag) = default_agent_profiles().remove("antigravity") {
-            cfg.agent_runtime
-                .agent_profiles
-                .insert("antigravity".to_string(), ag);
-        }
     }
     cfg.validate()?;
     Ok(cfg)
