@@ -124,6 +124,14 @@ pub struct AgentProfileConfig {
     pub chip_bg_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_chip_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_chip_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_chip_fg_color: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<String, AgentStateOverride>,
 }
@@ -166,6 +174,14 @@ pub struct AgentGlobalOverrideConfig {
     pub chip_bg_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_chip_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_chip_fg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_chip_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_chip_fg_color: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<String, AgentStateOverride>,
 }
@@ -184,6 +200,10 @@ impl Default for AgentGlobalOverrideConfig {
             dot_color: base.dot_color,
             chip_bg_color: base.chip_bg_color,
             chip_fg_color: base.chip_fg_color,
+            timer_chip_bg_color: None,
+            timer_chip_fg_color: None,
+            parallel_chip_bg_color: None,
+            parallel_chip_fg_color: None,
             states: base.states,
         }
     }
@@ -567,6 +587,10 @@ fn default_agent_profile(
         dot_color: dot_color.to_string(),
         chip_bg_color: Some(chip_bg.to_string()),
         chip_fg_color: Some(chip_fg.to_string()),
+        timer_chip_bg_color: None,
+        timer_chip_fg_color: None,
+        parallel_chip_bg_color: None,
+        parallel_chip_fg_color: None,
         states,
     }
 }

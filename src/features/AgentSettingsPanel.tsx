@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   ChevronDown,
   Clock,
   CloudDownload,
@@ -22,6 +20,7 @@ import {
   ScrollText,
   Shapes,
   Shuffle,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   Square,
@@ -220,6 +219,10 @@ export function AgentSettingsPanel({
   const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? GLOBAL_CARD_ID);
   const [cardsExpanded, setCardsExpanded] = useState(false);
   const cardsRowRef = useRef<HTMLDivElement | null>(null);
+  const [cardDragFrom, setCardDragFrom] = useState<string | null>(null);
+  const [cardDragOver, setCardDragOver] = useState<string | null>(null);
+  const suppressCardClickRef = useRef(false);
+  const [globalDisplayOpen, setGlobalDisplayOpen] = useState(false);
   const [registry, setRegistry] = useState<RegistryState | null>(null);
   const [registrySyncing, setRegistrySyncing] = useState(false);
   const [registrySyncHint, setRegistrySyncHint] = useState<string | null>(null);
@@ -252,7 +255,7 @@ export function AgentSettingsPanel({
     return () => el.removeEventListener('wheel', handleWheel);
   }, [cardsExpanded]);
   const [activeColorPopover, setActiveColorPopover] = useState<
-    'status_text' | 'status_bar' | 'source_chip' | null
+    'status_text' | 'status_bar' | 'source_chip' | 'timer_chip' | 'parallel_chip' | null
   >(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
   const [addingCustom, setAddingCustom] = useState(false);
@@ -530,6 +533,10 @@ export function AgentSettingsPanel({
         dotColor: globalOverride.dotColor,
         chipBgColor: globalOverride.chipBgColor,
         chipFgColor: globalOverride.chipFgColor,
+        timerChipBgColor: globalOverride.timerChipBgColor,
+        timerChipFgColor: globalOverride.timerChipFgColor,
+        parallelChipBgColor: globalOverride.parallelChipBgColor,
+        parallelChipFgColor: globalOverride.parallelChipFgColor,
         states: globalOverride.states,
       }
     : effectiveSelectedId
@@ -563,6 +570,10 @@ export function AgentSettingsPanel({
           dotColor: cur.dotColor,
           chipBgColor: cur.chipBgColor,
           chipFgColor: cur.chipFgColor,
+          timerChipBgColor: cur.timerChipBgColor,
+          timerChipFgColor: cur.timerChipFgColor,
+          parallelChipBgColor: cur.parallelChipBgColor,
+          parallelChipFgColor: cur.parallelChipFgColor,
           states: cur.states,
         };
         const next = updater(asProfile);
@@ -571,6 +582,10 @@ export function AgentSettingsPanel({
           dotColor: next.dotColor,
           chipBgColor: next.chipBgColor,
           chipFgColor: next.chipFgColor,
+          timerChipBgColor: next.timerChipBgColor,
+          timerChipFgColor: next.timerChipFgColor,
+          parallelChipBgColor: next.parallelChipBgColor,
+          parallelChipFgColor: next.parallelChipFgColor,
           states: next.states,
         };
       });
@@ -902,19 +917,77 @@ export function AgentSettingsPanel({
     }
   };
 
-  const handleMoveAgent = (agentId: string, delta: -1 | 1) => {
-    const idx = sortedIds.indexOf(agentId);
-    const target = idx + delta;
-    if (idx < 0 || target < 0 || target >= sortedIds.length) return;
-    const nextOrder = [...sortedIds];
-    [nextOrder[idx], nextOrder[target]] = [nextOrder[target], nextOrder[idx]];
-    onUpdateConfig((c) => ({
-      ...c,
-      agentRuntime: {
-        ...c.agentRuntime,
-        agentOrder: nextOrder,
-      },
-    }));
+  const handleReorderAgentCard = (fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    onUpdateConfig((c) => {
+      const ids = Object.keys(c.agentRuntime.agentProfiles);
+      const baseOrder = [
+        ...(c.agentRuntime.agentOrder ?? []).filter((id) => id in c.agentRuntime.agentProfiles),
+        ...ids.filter((id) => !(c.agentRuntime.agentOrder ?? []).includes(id)).sort(),
+      ];
+      const fromIdx = baseOrder.indexOf(fromId);
+      const toIdx = baseOrder.indexOf(toId);
+      if (fromIdx < 0 || toIdx < 0) return c;
+      const nextOrder = [...baseOrder];
+      const [moved] = nextOrder.splice(fromIdx, 1);
+      nextOrder.splice(toIdx, 0, moved);
+      return {
+        ...c,
+        agentRuntime: {
+          ...c.agentRuntime,
+          agentOrder: nextOrder,
+        },
+      };
+    });
+  };
+
+  const handleCardPointerDown = (e: React.PointerEvent<HTMLDivElement>, agentId: string) => {
+    if (!addingCustom || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-card-delete]')) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+    let currentOver: string | null = null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
+        dragging = true;
+        setCardDragFrom(agentId);
+        document.body.style.cursor = 'grabbing';
+        document.body.style.userSelect = 'none';
+      }
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const hitId = el?.closest<HTMLElement>('[data-agent-card-id]')?.dataset.agentCardId ?? null;
+      if (hitId !== currentOver) {
+        currentOver = hitId;
+        setCardDragOver(hitId);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      if (dragging) {
+        suppressCardClickRef.current = true;
+        window.setTimeout(() => {
+          suppressCardClickRef.current = false;
+        }, 0);
+        if (currentOver && currentOver !== agentId) {
+          handleReorderAgentCard(agentId, currentOver);
+        }
+      }
+      setCardDragFrom(null);
+      setCardDragOver(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const effectiveStatus = ingress?.status ?? (summary.agentRuntimeConnected ? 'connected' : 'not_installed');
@@ -1148,7 +1221,12 @@ export function AgentSettingsPanel({
   const supportsLocal = effectiveSelectedId
     ? fileMonitorSupportedSet.has(effectiveSelectedId.toLowerCase())
     : false;
-  const canDeleteSelected = Boolean(effectiveSelectedId && !isGlobalSelected);
+  const sourceChipBg = selectedProfile?.chipBgColor ?? '#2A384C';
+  const sourceChipFg = selectedProfile?.chipFgColor ?? '#F8FAFC';
+  const timerChipBg = selectedProfile?.timerChipBgColor ?? sourceChipBg;
+  const timerChipFg = selectedProfile?.timerChipFgColor ?? sourceChipFg;
+  const parallelChipBg = selectedProfile?.parallelChipBgColor ?? sourceChipBg;
+  const parallelChipFg = selectedProfile?.parallelChipFgColor ?? sourceChipFg;
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -1388,99 +1466,9 @@ export function AgentSettingsPanel({
             </div>
           </div>
         )}
-
-        {/* 多 Agent 并行全局切换策略行（合并在同一全局卡片内） */}
-        <div
-          className={`flex flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.05] px-4 py-2.5 transition-opacity ${
-            !config.agentRuntime.enabled ? 'opacity-60' : ''
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-[12.5px] font-semibold text-slate-800">多 Agent 并行切换</span>
-            <div
-              role="radiogroup"
-              aria-label="多 Agent 并行切换模式"
-              className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5 text-[11.5px]"
-            >
-              {(
-                [
-                  {
-                    id: 'latest_active',
-                    label: '最新活跃优先',
-                    hint: '当前活跃 Agent 持续动作时刷新保护期保持显示；超过保护时间无动作再切换到最新有动作的 Agent',
-                  },
-                  {
-                    id: 'carousel',
-                    label: '固定时间切换',
-                    hint: '同优先级多 Agent 按固定间隔依次轮播显示',
-                  },
-                ] as const
-              ).map((opt) => {
-                const active =
-                  (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    title={opt.hint}
-                    onClick={() =>
-                      onUpdateConfig((c) => ({
-                        ...c,
-                        agentRuntime: {
-                          ...c.agentRuntime,
-                          parallelSwitchMode: opt.id,
-                        },
-                      }))
-                    }
-                    className={`cursor-pointer rounded-[6px] px-2.5 py-1 font-medium transition ${
-                      active
-                        ? 'bg-white text-[#ff5b1c] shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div
-            className="flex items-center gap-1.5"
-            title={
-              (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
-                ? '当前显示 Agent 有新动作即刷新保护期，保护期内不会被其他同级 Agent 抢屏'
-                : '多个同级活跃 Agent 的固定轮播切换间隔'
-            }
-          >
-            <span className="text-[12px] font-medium text-slate-600">
-              {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
-                ? '保护时间'
-                : '切换间隔'}
-            </span>
-            <input
-              type="number"
-              min={1}
-              max={300}
-              value={config.agentRuntime.parallelSwitchSeconds ?? 10}
-              onChange={(e) => {
-                const parsed = Math.max(1, Math.min(300, Number(e.target.value) || 10));
-                onUpdateConfig((c) => ({
-                  ...c,
-                  agentRuntime: {
-                    ...c.agentRuntime,
-                    parallelSwitchSeconds: parsed,
-                  },
-                }));
-              }}
-              className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
-            />
-            <span className="text-[11.5px] text-slate-500">秒</span>
-          </div>
-        </div>
       </section>
 
-      {/* 2. 上方单选卡片（默认单行横向滚动，可点击右侧三角按钮展开为三列网格） */}
+      {/* 2. 上方单选卡片（默认单行横向滚动；点击「管理来源」时自动展开并支持卡片拖拽排序与角标删除） */}
       <section
         className={`flex items-start gap-2 transition-opacity ${
           !config.agentRuntime.enabled ? 'opacity-60' : ''
@@ -1494,7 +1482,7 @@ export function AgentSettingsPanel({
               : 'flex min-w-0 flex-1 flex-nowrap gap-2.5 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
           }
         >
-          {/* 第一位：全局配置卡片（左侧橙色粗描边突出重点） */}
+          {/* 第一位：全局配置卡片（锁定首位，不可拖动、不可删除，左侧橙色粗描边突出重点） */}
           <button
             type="button"
             onClick={() => setSelectedId(GLOBAL_CARD_ID)}
@@ -1545,66 +1533,106 @@ export function AgentSettingsPanel({
             const modeMeta =
               MODE_OPTIONS.find((m) => m.id === profile.mode) ?? MODE_OPTIONS[0];
             const status = getStatusInfo(agentId, profile);
+            const isDragging = cardDragFrom === agentId;
+            const isDragTarget = cardDragOver === agentId && cardDragFrom !== agentId;
 
             return (
-              <button
+              <div
                 key={agentId}
-                type="button"
-                onClick={() => setSelectedId(agentId)}
-                className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
-                  cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
-                } ${
-                  isSelected
-                    ? 'border-[#ff5b1c] bg-white/92 shadow-sm ring-2 ring-[#ff5b1c]/15'
-                    : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+                data-agent-card-id={agentId}
+                onPointerDown={(e) => handleCardPointerDown(e, agentId)}
+                className={`relative select-none ${cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'} ${
+                  isDragging ? 'opacity-45 scale-[0.98]' : ''
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (suppressCardClickRef.current) return;
+                    setSelectedId(agentId);
+                  }}
+                  className={`flex w-full flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
+                    addingCustom ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                  } ${
+                    isDragTarget
+                      ? 'border-[#ff5b1c] bg-[#ff5b1c]/[0.08] ring-2 ring-[#ff5b1c]/30'
+                      : isSelected
+                        ? 'border-[#ff5b1c] bg-white/92 shadow-sm ring-2 ring-[#ff5b1c]/15'
+                        : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: profile.dotColor }}
+                      />
+                      <span className="truncate text-[13px] font-semibold text-slate-900">
+                        {profile.label}
+                      </span>
+                    </div>
                     <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: profile.dotColor }}
-                    />
-                    <span className="truncate text-[13px] font-semibold text-slate-900">
-                      {profile.label}
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                        profile.mode === 'off'
+                          ? 'bg-slate-200/80 text-slate-500'
+                          : 'bg-[#ff5b1c]/12 text-[#d94a12]'
+                      }`}
+                    >
+                      {modeMeta.badge}
                     </span>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                      profile.mode === 'off'
-                        ? 'bg-slate-200/80 text-slate-500'
-                        : 'bg-[#ff5b1c]/12 text-[#d94a12]'
-                    }`}
-                  >
-                    {modeMeta.badge}
-                  </span>
-                </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                  <span
-                    className="flex items-center gap-1.5 truncate"
-                    title={status.title}
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span
+                      className="flex items-center gap-1.5 truncate"
+                      title={status.title}
+                    >
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
+                      <span className="truncate">{status.text}</span>
+                    </span>
+                    <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
+                  </div>
+                </button>
+
+                {/* 管理模式下显示右上角删除角标 */}
+                {addingCustom && (
+                  <button
+                    type="button"
+                    data-card-delete="true"
+                    title={`删除 ${profile.label}`}
+                    aria-label={`删除 ${profile.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteAgent(agentId);
+                    }}
+                    className="absolute -right-1.5 -top-1.5 z-10 flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full bg-rose-500 text-white shadow-sm ring-2 ring-white transition hover:bg-rose-600"
                   >
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
-                    <span className="truncate">{status.text}</span>
-                  </span>
-                  <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
-                </div>
-              </button>
+                    <X className="h-2.5 w-2.5 stroke-[2.8]" />
+                  </button>
+                )}
+              </div>
             );
           })}
 
-          {/* 末尾虚线「+ 管理 / 添加来源」卡片 */}
+          {/* 末尾虚线「+ 管理来源」卡片 */}
           <button
             type="button"
-            onClick={() => setAddingCustom((v) => !v)}
-            className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed border-slate-300/90 bg-white/35 px-3 py-2.5 text-[12.5px] font-medium text-slate-600 transition-colors hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c] ${
+            onClick={() => {
+              const next = !addingCustom;
+              setAddingCustom(next);
+              if (next) setCardsExpanded(true);
+            }}
+            className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-3 py-2.5 text-[12.5px] font-medium transition-colors ${
               cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+            } ${
+              addingCustom
+                ? 'border-[#ff5b1c] bg-[#ff5b1c]/[0.06] text-[#ff5b1c]'
+                : 'border-slate-300/90 bg-white/35 text-slate-600 hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c]'
             }`}
           >
-            <Plus className="h-4 w-4" />
-            管理来源
-            {discoveredAgentIds.length > 0 && (
+            <Plus className={`h-4 w-4 transition-transform ${addingCustom ? 'rotate-45' : ''}`} />
+            {addingCustom ? '完成管理' : '管理来源'}
+            {discoveredAgentIds.length > 0 && !addingCustom && (
               <span className="rounded-full bg-[#ff5b1c] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
                 +{discoveredAgentIds.length}
               </span>
@@ -1633,14 +1661,14 @@ export function AgentSettingsPanel({
         </button>
       </section>
 
-      {/* 来源管理与规则仓库抽屉（新增 / 规则库拉取 / 自动发现 / 排序与删除） */}
+      {/* 精简版来源管理抽屉（拖拽排序与删除已整合到上方卡片本身） */}
       {addingCustom && (
         <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-[13px] font-semibold text-slate-900">管理 Agent 监控来源</div>
               <div className="text-[11px] text-slate-500">
-                支持从规则仓库一键添加、自动发现未知上报来源、手动新增及调整排序删除
+                直接拖动上方 Agent 卡片调整顺序，点击右上角 × 删除；下方可同步或添加新来源
                 {registry?.manifest.version ? ` · 清单 v${registry.manifest.version}` : ''}
               </div>
             </div>
@@ -1659,7 +1687,7 @@ export function AgentSettingsPanel({
                 onClick={() => setAddingCustom(false)}
                 className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] text-slate-600"
               >
-                收起
+                完成
               </button>
             </div>
           </div>
@@ -1670,7 +1698,6 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {/* 自动发现的未知来源（来自 Runtime SSE 或 /v3/capabilities） */}
           {discoveredAgentIds.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-[10px] border border-[#ff5b1c]/25 bg-[#ff5b1c]/[0.04] p-2.5">
               <div className="text-[11.5px] font-semibold text-[#d94a12]">
@@ -1702,7 +1729,6 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {/* 规则库可添加清单 */}
           {availableCatalogAgents.length > 0 && (
             <div className="flex flex-col gap-1.5">
               <div className="text-[11.5px] font-medium text-slate-600">规则库推荐来源（一键添加）</div>
@@ -1728,7 +1754,6 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {/* 手动新增自定义来源 */}
           <div className="flex flex-wrap items-center gap-2 border-t border-black/[0.06] pt-2.5">
             <span className="text-[11.5px] font-medium text-slate-700">手动新增</span>
             <input
@@ -1761,63 +1786,6 @@ export function AgentSettingsPanel({
               添加
             </button>
           </div>
-
-          {/* 已添加来源排序与删除 */}
-          {sortedIds.length > 0 && (
-            <div className="flex flex-col gap-1.5 border-t border-black/[0.06] pt-2.5">
-              <div className="text-[11.5px] font-medium text-slate-600">
-                已添加来源顺序与删除（{sortedIds.length} 项）
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {sortedIds.map((id, idx) => {
-                  const p = profiles[id];
-                  return (
-                    <div
-                      key={id}
-                      className="flex items-center justify-between gap-2 rounded-[8px] border border-black/[0.06] bg-white/60 px-2.5 py-1.5 text-[12px]"
-                    >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: p.dotColor }}
-                        />
-                        <span className="truncate font-medium text-slate-800">{p.label}</span>
-                        <span className="font-mono-num text-[10.5px] text-slate-400">{id}</span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => handleMoveAgent(id, -1)}
-                          title="前移"
-                          className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-black/[0.06] disabled:opacity-30"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === sortedIds.length - 1}
-                          onClick={() => handleMoveAgent(id, 1)}
-                          title="后移"
-                          className="cursor-pointer rounded p-0.5 text-slate-500 hover:bg-black/[0.06] disabled:opacity-30"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAgent(id)}
-                          title="删除该来源"
-                          className="cursor-pointer rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </section>
       )}
 
@@ -1842,16 +1810,6 @@ export function AgentSettingsPanel({
                 <span className="font-mono-num text-[11.5px] text-slate-400">
                   {effectiveSelectedId}
                 </span>
-              )}
-              {canDeleteSelected && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteAgent(effectiveSelectedId)}
-                  className="mica-btn-danger ml-1 flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px]"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  删除
-                </button>
               )}
             </div>
 
@@ -1930,396 +1888,67 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {/* 来源显示名 & 状态显示名（同行两列对齐，实时拦截本机字库不支持的字符） */}
-          <div className="flex flex-col gap-1.5 border-t border-black/[0.06] pt-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {/* 左列：来源显示名 */}
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="flex min-w-0 flex-col">
-                  <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
-                  <span className="text-[10.5px] text-slate-400">
-                    {isGlobalSelected
-                      ? '各 Agent 独立设置'
-                      : supportsUtf8Charset
-                        ? '胶囊字库 · 1–16 B'
-                        : '1–16 位 ASCII'}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  disabled={isGlobalSelected}
-                  value={isGlobalSelected ? '各 Agent 独立' : sourceDraft}
-                  onCompositionStart={() => {
-                    sourceComposingRef.current = true;
-                  }}
-                  onCompositionEnd={(e) => {
-                    sourceComposingRef.current = false;
-                    const { value, blocked } = filterTextByFontCharset(
-                      e.currentTarget.value,
-                      fontCharset?.labelFont ?? null,
-                      supportsUtf8Charset,
-                      16,
-                    );
-                    notifyBlockedChars('来源显示名', blocked);
-                    setSourceDraft(value);
-                    if (value.trim().length > 0) {
-                      updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
-                    }
-                  }}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (sourceComposingRef.current) {
-                      setSourceDraft(raw);
-                      return;
-                    }
-                    const { value, blocked } = filterTextByFontCharset(
-                      raw,
-                      fontCharset?.labelFont ?? null,
-                      supportsUtf8Charset,
-                      16,
-                    );
-                    notifyBlockedChars('来源显示名', blocked);
-                    setSourceDraft(value);
-                    if (value.trim().length > 0) {
-                      updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
-                    }
-                  }}
-                  onBlur={() => {
-                    if (!isGlobalSelected && sourceDraft.trim().length === 0) {
-                      setSourceDraft(selectedProfile.label);
-                    }
-                  }}
-                  placeholder="Codex"
-                  className="mica-btn select-text w-40 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
-                />
+          {/* 当前来源基础标识（仅非全局配置时展示；状态名归位到下方状态 Tab，步数/并行归位到下方全局策略卡片） */}
+          {!isGlobalSelected && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.06] pt-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
+                <span className="text-[10.5px] text-slate-400">
+                  {supportsUtf8Charset ? '胶囊字库 · 1–16 B' : '1–16 位 ASCII'}
+                </span>
               </div>
-
-              {/* 右列：状态显示名（按当前选中状态 Tab 独立配置） */}
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="flex min-w-0 flex-col">
-                  <label className="text-[12.5px] font-medium text-slate-700">状态显示名</label>
-                  <span className="text-[10.5px] text-slate-400">
-                    {supportsUtf8Charset
-                      ? `留空默认「${stateTabMeta.label}」`
-                      : '需新版固件支持自定义'}
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  disabled={!supportsUtf8Charset}
-                  value={titleDraft}
-                  onCompositionStart={() => {
-                    titleComposingRef.current = true;
-                  }}
-                  onCompositionEnd={(e) => {
-                    titleComposingRef.current = false;
-                    const { value, blocked } = filterTextByFontCharset(
-                      e.currentTarget.value,
-                      fontCharset?.statusFont ?? null,
-                      supportsUtf8Charset,
-                      24,
-                    );
-                    notifyBlockedChars('状态显示名', blocked);
-                    setTitleDraft(value);
-                    updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                      ...r,
-                      customTitle: value.trim().length > 0 ? value : undefined,
-                    }));
-                  }}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (titleComposingRef.current) {
-                      setTitleDraft(raw);
-                      return;
-                    }
-                    const { value, blocked } = filterTextByFontCharset(
-                      raw,
-                      fontCharset?.statusFont ?? null,
-                      supportsUtf8Charset,
-                      24,
-                    );
-                    notifyBlockedChars('状态显示名', blocked);
-                    setTitleDraft(value);
-                    updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                      ...r,
-                      customTitle: value.trim().length > 0 ? value : undefined,
-                    }));
-                  }}
-                  placeholder={stateTabMeta.label}
-                  className="mica-btn select-text w-40 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
-                />
-              </div>
+              <input
+                type="text"
+                value={sourceDraft}
+                onCompositionStart={() => {
+                  sourceComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  sourceComposingRef.current = false;
+                  const { value, blocked } = filterTextByFontCharset(
+                    e.currentTarget.value,
+                    fontCharset?.labelFont ?? null,
+                    supportsUtf8Charset,
+                    16,
+                  );
+                  notifyBlockedChars('来源显示名', blocked);
+                  setSourceDraft(value);
+                  if (value.trim().length > 0) {
+                    updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
+                  }
+                }}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (sourceComposingRef.current) {
+                    setSourceDraft(raw);
+                    return;
+                  }
+                  const { value, blocked } = filterTextByFontCharset(
+                    raw,
+                    fontCharset?.labelFont ?? null,
+                    supportsUtf8Charset,
+                    16,
+                  );
+                  notifyBlockedChars('来源显示名', blocked);
+                  setSourceDraft(value);
+                  if (value.trim().length > 0) {
+                    updateProfile(effectiveSelectedId, (p) => ({ ...p, label: value }));
+                  }
+                }}
+                onBlur={() => {
+                  if (sourceDraft.trim().length === 0) {
+                    setSourceDraft(selectedProfile.label);
+                  }
+                }}
+                placeholder="Codex"
+                className="mica-btn select-text w-48 shrink-0 rounded-[8px] px-2.5 py-1 text-[12.5px] text-slate-900 outline-none"
+              />
             </div>
+          )}
 
-            {/* 第二行：来源追加步数（开关 + 前缀/后缀） & 并行数量胶囊（开关 + 前缀/后缀） */}
-            <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-              {/* 左列：执行步数开关 + 前缀/后缀 */}
-              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/55 px-3 py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-slate-700">来源追加步数</span>
-                  <ToggleSwitch
-                    checked={showActionSteps}
-                    onChange={(checked) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        agentRuntime: {
-                          ...prev.agentRuntime,
-                          showActionSteps: checked,
-                        },
-                      }))
-                    }
-                    ariaLabel="开关来源追加执行步数"
-                  />
-                </div>
-                {showActionSteps && (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={stepsPrefixDraft}
-                      onCompositionStart={() => {
-                        stepsPrefixComposingRef.current = true;
-                      }}
-                      onCompositionEnd={(e) => {
-                        stepsPrefixComposingRef.current = false;
-                        const { value, blocked } = filterTextByFontCharset(
-                          e.currentTarget.value,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('步数前缀', blocked);
-                        setStepsPrefixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
-                        }));
-                      }}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (stepsPrefixComposingRef.current) {
-                          setStepsPrefixDraft(raw);
-                          return;
-                        }
-                        const { value, blocked } = filterTextByFontCharset(
-                          raw,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('步数前缀', blocked);
-                        setStepsPrefixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
-                        }));
-                      }}
-                      placeholder="前缀"
-                      title="步数前缀（支持空格，如 ' [' 或 ' <' 或 '('）"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
-                    />
-                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
-                      3
-                    </span>
-                    <input
-                      type="text"
-                      value={stepsSuffixDraft}
-                      onCompositionStart={() => {
-                        stepsSuffixComposingRef.current = true;
-                      }}
-                      onCompositionEnd={(e) => {
-                        stepsSuffixComposingRef.current = false;
-                        const { value, blocked } = filterTextByFontCharset(
-                          e.currentTarget.value,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('步数后缀', blocked);
-                        setStepsSuffixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
-                        }));
-                      }}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (stepsSuffixComposingRef.current) {
-                          setStepsSuffixDraft(raw);
-                          return;
-                        }
-                        const { value, blocked } = filterTextByFontCharset(
-                          raw,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('步数后缀', blocked);
-                        setStepsSuffixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
-                        }));
-                      }}
-                      placeholder="后缀"
-                      title="步数后缀（如 ']' 或 '>' 或 '步'）"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 右列：并行数量胶囊开关 + 单任务显示开关 + 前缀/后缀 */}
-              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/55 px-3 py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[12px] font-medium text-slate-700">并行数量胶囊</span>
-                    {showParallelCount && (
-                      <button
-                        type="button"
-                        disabled={!supportsUtf8Charset}
-                        onClick={() =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            agentRuntime: {
-                              ...prev.agentRuntime,
-                              showParallelWhenSingle: !showParallelWhenSingle,
-                            },
-                          }))
-                        }
-                        title={
-                          showParallelWhenSingle
-                            ? '当前：单任务时也显示（点击切为仅 ≥2 并行显示）'
-                            : '当前：仅 ≥2 个任务并行时显示（点击切为单任务也显示）'
-                        }
-                        className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                          showParallelWhenSingle
-                            ? 'bg-[#ff5b1c]/12 text-[#d94a12]'
-                            : 'bg-slate-200/80 text-slate-600 hover:bg-slate-200'
-                        }`}
-                      >
-                        {showParallelWhenSingle ? '单任务显示：开' : '仅≥2并行显示'}
-                      </button>
-                    )}
-                  </div>
-                  <ToggleSwitch
-                    checked={showParallelCount}
-                    disabled={!supportsUtf8Charset}
-                    onChange={(checked) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        agentRuntime: {
-                          ...prev.agentRuntime,
-                          showParallelCount: checked,
-                        },
-                      }))
-                    }
-                    ariaLabel="开关并行活跃数量胶囊"
-                  />
-                </div>
-                {showParallelCount && (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      disabled={!supportsUtf8Charset}
-                      value={parallelPrefixDraft}
-                      onCompositionStart={() => {
-                        parallelPrefixComposingRef.current = true;
-                      }}
-                      onCompositionEnd={(e) => {
-                        parallelPrefixComposingRef.current = false;
-                        const { value, blocked } = filterTextByFontCharset(
-                          e.currentTarget.value,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('并行前缀', blocked);
-                        setParallelPrefixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
-                        }));
-                      }}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (parallelPrefixComposingRef.current) {
-                          setParallelPrefixDraft(raw);
-                          return;
-                        }
-                        const { value, blocked } = filterTextByFontCharset(
-                          raw,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('并行前缀', blocked);
-                        setParallelPrefixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
-                        }));
-                      }}
-                      placeholder="前缀"
-                      title="并行数量前缀（如 '#' / '[' / '×'）"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
-                    />
-                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
-                      3
-                    </span>
-                    <input
-                      type="text"
-                      disabled={!supportsUtf8Charset}
-                      value={parallelSuffixDraft}
-                      onCompositionStart={() => {
-                        parallelSuffixComposingRef.current = true;
-                      }}
-                      onCompositionEnd={(e) => {
-                        parallelSuffixComposingRef.current = false;
-                        const { value, blocked } = filterTextByFontCharset(
-                          e.currentTarget.value,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('并行后缀', blocked);
-                        setParallelSuffixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
-                        }));
-                      }}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (parallelSuffixComposingRef.current) {
-                          setParallelSuffixDraft(raw);
-                          return;
-                        }
-                        const { value, blocked } = filterTextByFontCharset(
-                          raw,
-                          fontCharset?.labelFont ?? null,
-                          supportsUtf8Charset,
-                          12,
-                        );
-                        notifyBlockedChars('并行后缀', blocked);
-                        setParallelSuffixDraft(value);
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
-                        }));
-                      }}
-                      placeholder="后缀"
-                      title="并行数量后缀（可选，如 ']' / '任务'）"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {blockedHint && (
-              <div className="text-[11px] font-medium text-rose-600">{blockedHint}</div>
-            )}
-          </div>
+          {blockedHint && (
+            <div className="text-[11px] font-medium text-rose-600">{blockedHint}</div>
+          )}
 
           {/* 一级视觉主轴：状态切换 Tab（与下方设备预览及状态配置强绑定） */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07]">
@@ -2405,11 +2034,11 @@ export function AgentSettingsPanel({
                   </button>
                 </div>
 
-                {/* 中右：来源(+步数)胶囊 + 计时胶囊 + 并行数量胶囊（还原实机底部三胶囊） */}
+                {/* 中右：来源(+步数)胶囊 + 计时胶囊 + 并行数量胶囊（每个胶囊均可独立点击调色） */}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    title="点击调整圆点与胶囊配色"
+                    title="点击调整来源胶囊与圆点配色"
                     onClick={() =>
                       setActiveColorPopover((cur) =>
                         cur === 'source_chip' ? null : 'source_chip',
@@ -2421,8 +2050,8 @@ export function AgentSettingsPanel({
                         : 'hover:ring-2 hover:ring-white/35'
                     }`}
                     style={{
-                      backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
-                      color: selectedProfile.chipFgColor ?? '#F8FAFC',
+                      backgroundColor: sourceChipBg,
+                      color: sourceChipFg,
                     }}
                   >
                     <span
@@ -2435,30 +2064,45 @@ export function AgentSettingsPanel({
                     </span>
                   </button>
 
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold"
+                  <button
+                    type="button"
+                    title="点击独立调整计时胶囊配色"
+                    onClick={() =>
+                      setActiveColorPopover((cur) =>
+                        cur === 'timer_chip' ? null : 'timer_chip',
+                      )
+                    }
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold transition ${
+                      activeColorPopover === 'timer_chip'
+                        ? 'ring-2 ring-[#ff5b1c]'
+                        : 'hover:ring-2 hover:ring-white/35'
+                    }`}
                     style={{
-                      backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
-                      color: selectedProfile.chipFgColor ?? '#e2ecf8',
+                      backgroundColor: timerChipBg,
+                      color: timerChipFg,
                     }}
                   >
                     <Clock className="h-3.5 w-3.5 opacity-80" />
                     20 s
-                  </span>
+                  </button>
 
                   {supportsUtf8Charset && showParallelCount && (
                     <button
                       type="button"
-                      title="并行活跃 Agent 数量胶囊（点击调整胶囊配色）"
+                      title="点击独立调整并行数量胶囊配色"
                       onClick={() =>
                         setActiveColorPopover((cur) =>
-                          cur === 'source_chip' ? null : 'source_chip',
+                          cur === 'parallel_chip' ? null : 'parallel_chip',
                         )
                       }
-                      className="inline-flex cursor-pointer items-center rounded-full px-2.5 py-1.5 font-mono-num text-[12.5px] font-bold transition hover:ring-2 hover:ring-white/35"
+                      className={`inline-flex cursor-pointer items-center rounded-full px-2.5 py-1.5 font-mono-num text-[12.5px] font-bold transition ${
+                        activeColorPopover === 'parallel_chip'
+                          ? 'ring-2 ring-[#ff5b1c]'
+                          : 'hover:ring-2 hover:ring-white/35'
+                      }`}
                       style={{
-                        backgroundColor: selectedProfile.chipBgColor ?? '#2a384c',
-                        color: selectedProfile.chipFgColor ?? '#F8FAFC',
+                        backgroundColor: parallelChipBg,
+                        color: parallelChipFg,
                       }}
                     >
                       {parallelCountPrefix}3{parallelCountSuffix}
@@ -2753,6 +2397,152 @@ export function AgentSettingsPanel({
                 </div>
               </div>
             )}
+
+            {activeColorPopover === 'timer_chip' && (
+              <div className="absolute left-56 top-full z-30 mt-2 w-72 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-slate-900">
+                    计时胶囊配色（独立）
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="恢复跟随来源胶囊"
+                      onClick={() =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          timerChipBgColor: undefined,
+                          timerChipFgColor: undefined,
+                        }))
+                      }
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveColorPopover(null)}
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊底色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={timerChipBg}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            timerChipBgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[11px] text-slate-700">
+                        {timerChipBg}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊字色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={timerChipFg}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            timerChipFgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[11px] text-slate-700">
+                        {timerChipFg}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeColorPopover === 'parallel_chip' && (
+              <div className="absolute left-72 top-full z-30 mt-2 w-72 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-slate-900">
+                    并行数量胶囊配色（独立）
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      title="恢复跟随来源胶囊"
+                      onClick={() =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          parallelChipBgColor: undefined,
+                          parallelChipFgColor: undefined,
+                        }))
+                      }
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveColorPopover(null)}
+                      className="cursor-pointer rounded p-1 text-slate-400 hover:bg-black/5 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊底色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={parallelChipBg}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            parallelChipBgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[11px] text-slate-700">
+                        {parallelChipBg}
+                      </span>
+                    </label>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[11px] text-slate-500">胶囊字色</span>
+                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
+                      <input
+                        type="color"
+                        value={parallelChipFg}
+                        onChange={(e) =>
+                          updateProfile(effectiveSelectedId, (p) => ({
+                            ...p,
+                            parallelChipFgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="truncate font-mono-num text-[11px] text-slate-700">
+                        {parallelChipFg}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 按状态独立配置区（无嵌套边框，采用均匀三列网格 + 单行播放列表顶栏） */}
@@ -2774,8 +2564,62 @@ export function AgentSettingsPanel({
               const pad2 = (n: number) => String(n).padStart(2, '0');
 
               return (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {/* 列 1：最长显示 */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* 格 1：状态显示名（归位到状态 Tab 下） */}
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-medium text-slate-700">状态显示名</span>
+                      <span className="text-[10.5px] text-slate-400">
+                        {supportsUtf8Charset ? `留空默认「${stateTabMeta.label}」` : '需新版固件'}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      disabled={!supportsUtf8Charset}
+                      value={titleDraft}
+                      onCompositionStart={() => {
+                        titleComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        titleComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.statusFont ?? null,
+                          supportsUtf8Charset,
+                          24,
+                        );
+                        notifyBlockedChars('状态显示名', blocked);
+                        setTitleDraft(value);
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          customTitle: value.trim().length > 0 ? value : undefined,
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (titleComposingRef.current) {
+                          setTitleDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.statusFont ?? null,
+                          supportsUtf8Charset,
+                          24,
+                        );
+                        notifyBlockedChars('状态显示名', blocked);
+                        setTitleDraft(value);
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          customTitle: value.trim().length > 0 ? value : undefined,
+                        }));
+                      }}
+                      placeholder={stateTabMeta.label}
+                      className="mica-btn select-text w-full rounded-[8px] px-2.5 py-1.5 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                    />
+                  </div>
+
+                  {/* 格 2：最长显示 */}
                   <div
                     className="flex flex-col gap-1.5"
                     title="从进入该状态起算，最长显示 N 秒（0 不限）"
@@ -3194,7 +3038,381 @@ export function AgentSettingsPanel({
         </section>
       )}
 
-      {/* 4. 底部状态日志（默认折叠，减少主配置页视觉干扰） */}
+      {/* 4. 全局显示与多任务策略（统一收纳跨 Agent 全局设置，默认折叠保持页面清爽） */}
+      <section
+        className={`mica-card flex flex-col rounded-[14px] transition-opacity ${
+          !config.agentRuntime.enabled ? 'opacity-60' : ''
+        }`}
+      >
+        <button
+          type="button"
+          aria-expanded={globalDisplayOpen}
+          onClick={() => setGlobalDisplayOpen((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-black/[0.015]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <SlidersHorizontal className="h-4 w-4 shrink-0 text-[#ff5b1c]" />
+            <span className="shrink-0 text-[13px] font-semibold text-slate-800">
+              全局显示与多任务策略
+            </span>
+            {!globalDisplayOpen && (
+              <span className="ml-1 truncate text-[11.5px] text-slate-400">
+                {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+                  ? '最新活跃优先'
+                  : '固定时间切换'}{' '}
+                · {config.agentRuntime.parallelSwitchSeconds ?? 10}秒 ·{' '}
+                {showActionSteps ? '显示步数' : '隐藏步数'} ·{' '}
+                {showParallelCount ? '并行胶囊开' : '并行胶囊关'}
+              </span>
+            )}
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-slate-500">
+            {globalDisplayOpen ? '收起' : '展开'}
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${globalDisplayOpen ? 'rotate-180' : ''}`}
+            />
+          </span>
+        </button>
+
+        {globalDisplayOpen && (
+          <div className="flex flex-col gap-3 border-t border-black/[0.06] px-4 pb-4 pt-3">
+            {/* 多 Agent 并行切换策略 */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-[12px] font-semibold text-slate-800">多 Agent 并行切换</span>
+                <div
+                  role="radiogroup"
+                  aria-label="多 Agent 并行切换模式"
+                  className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5 text-[11.5px]"
+                >
+                  {(
+                    [
+                      {
+                        id: 'latest_active',
+                        label: '最新活跃优先',
+                        hint: '当前活跃 Agent 持续动作时刷新保护期保持显示；超过保护时间无动作再切换到最新有动作的 Agent',
+                      },
+                      {
+                        id: 'carousel',
+                        label: '固定时间切换',
+                        hint: '同优先级多 Agent 按固定间隔依次轮播显示',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active =
+                      (config.agentRuntime.parallelSwitchMode ?? 'latest_active') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        title={opt.hint}
+                        onClick={() =>
+                          onUpdateConfig((c) => ({
+                            ...c,
+                            agentRuntime: {
+                              ...c.agentRuntime,
+                              parallelSwitchMode: opt.id,
+                            },
+                          }))
+                        }
+                        className={`cursor-pointer rounded-[6px] px-2.5 py-1 font-medium transition ${
+                          active
+                            ? 'bg-white text-[#ff5b1c] shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[12px] font-medium text-slate-600">
+                  {(config.agentRuntime.parallelSwitchMode ?? 'latest_active') === 'latest_active'
+                    ? '保护时间'
+                    : '切换间隔'}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={config.agentRuntime.parallelSwitchSeconds ?? 10}
+                  onChange={(e) => {
+                    const parsed = Math.max(1, Math.min(300, Number(e.target.value) || 10));
+                    onUpdateConfig((c) => ({
+                      ...c,
+                      agentRuntime: {
+                        ...c.agentRuntime,
+                        parallelSwitchSeconds: parsed,
+                      },
+                    }));
+                  }}
+                  className="mica-btn w-14 rounded-[7px] px-2 py-1 text-center font-mono-num text-[12px] outline-none"
+                />
+                <span className="text-[11.5px] text-slate-500">秒</span>
+              </div>
+            </div>
+
+            {/* 胶囊附加格式：来源追加步数 & 并行数量胶囊 */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-slate-700">来源追加步数</span>
+                  <ToggleSwitch
+                    checked={showActionSteps}
+                    onChange={(checked) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        agentRuntime: {
+                          ...prev.agentRuntime,
+                          showActionSteps: checked,
+                        },
+                      }))
+                    }
+                    ariaLabel="开关来源追加执行步数"
+                  />
+                </div>
+                {showActionSteps && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={stepsPrefixDraft}
+                      onCompositionStart={() => {
+                        stepsPrefixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        stepsPrefixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数前缀', blocked);
+                        setStepsPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (stepsPrefixComposingRef.current) {
+                          setStepsPrefixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数前缀', blocked);
+                        setStepsPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsPrefix: value },
+                        }));
+                      }}
+                      placeholder="前缀"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                    />
+                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
+                      3
+                    </span>
+                    <input
+                      type="text"
+                      value={stepsSuffixDraft}
+                      onCompositionStart={() => {
+                        stepsSuffixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        stepsSuffixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数后缀', blocked);
+                        setStepsSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (stepsSuffixComposingRef.current) {
+                          setStepsSuffixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('步数后缀', blocked);
+                        setStepsSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, actionStepsSuffix: value },
+                        }));
+                      }}
+                      placeholder="后缀"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12px] font-medium text-slate-700">并行数量胶囊</span>
+                    {showParallelCount && (
+                      <button
+                        type="button"
+                        disabled={!supportsUtf8Charset}
+                        onClick={() =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            agentRuntime: {
+                              ...prev.agentRuntime,
+                              showParallelWhenSingle: !showParallelWhenSingle,
+                            },
+                          }))
+                        }
+                        className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                          showParallelWhenSingle
+                            ? 'bg-[#ff5b1c]/12 text-[#d94a12]'
+                            : 'bg-slate-200/80 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {showParallelWhenSingle ? '单任务显示：开' : '仅≥2并行显示'}
+                      </button>
+                    )}
+                  </div>
+                  <ToggleSwitch
+                    checked={showParallelCount}
+                    disabled={!supportsUtf8Charset}
+                    onChange={(checked) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        agentRuntime: {
+                          ...prev.agentRuntime,
+                          showParallelCount: checked,
+                        },
+                      }))
+                    }
+                    ariaLabel="开关并行活跃数量胶囊"
+                  />
+                </div>
+                {showParallelCount && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      disabled={!supportsUtf8Charset}
+                      value={parallelPrefixDraft}
+                      onCompositionStart={() => {
+                        parallelPrefixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        parallelPrefixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行前缀', blocked);
+                        setParallelPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (parallelPrefixComposingRef.current) {
+                          setParallelPrefixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行前缀', blocked);
+                        setParallelPrefixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountPrefix: value },
+                        }));
+                      }}
+                      placeholder="前缀"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                    />
+                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
+                      3
+                    </span>
+                    <input
+                      type="text"
+                      disabled={!supportsUtf8Charset}
+                      value={parallelSuffixDraft}
+                      onCompositionStart={() => {
+                        parallelSuffixComposingRef.current = true;
+                      }}
+                      onCompositionEnd={(e) => {
+                        parallelSuffixComposingRef.current = false;
+                        const { value, blocked } = filterTextByFontCharset(
+                          e.currentTarget.value,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行后缀', blocked);
+                        setParallelSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
+                        }));
+                      }}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (parallelSuffixComposingRef.current) {
+                          setParallelSuffixDraft(raw);
+                          return;
+                        }
+                        const { value, blocked } = filterTextByFontCharset(
+                          raw,
+                          fontCharset?.labelFont ?? null,
+                          supportsUtf8Charset,
+                          12,
+                        );
+                        notifyBlockedChars('并行后缀', blocked);
+                        setParallelSuffixDraft(value);
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          agentRuntime: { ...prev.agentRuntime, parallelCountSuffix: value },
+                        }));
+                      }}
+                      placeholder="后缀"
+                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 5. 底部状态日志（默认折叠，减少主配置页视觉干扰） */}
       <section className="mica-card flex flex-col rounded-[14px]">
         <button
           type="button"

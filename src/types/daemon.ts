@@ -121,6 +121,10 @@ export interface AgentProfileConfig {
   dotColor: string;
   chipBgColor?: string;
   chipFgColor?: string;
+  timerChipBgColor?: string;
+  timerChipFgColor?: string;
+  parallelChipBgColor?: string;
+  parallelChipFgColor?: string;
   states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
 }
 
@@ -129,6 +133,10 @@ export interface AgentGlobalOverrideConfig {
   dotColor: string;
   chipBgColor?: string;
   chipFgColor?: string;
+  timerChipBgColor?: string;
+  timerChipFgColor?: string;
+  parallelChipBgColor?: string;
+  parallelChipFgColor?: string;
   states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
 }
 
