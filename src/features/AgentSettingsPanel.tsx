@@ -221,7 +221,24 @@ export function AgentSettingsPanel({
   ];
 
   const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? 'codex');
+  const [cardsExpanded, setCardsExpanded] = useState(false);
+  const cardsRowRef = useRef<HTMLDivElement | null>(null);
   const [activeStateKey, setActiveStateKey] = useState<AgentVisualStateKey>('working');
+
+  useEffect(() => {
+    const el = cardsRowRef.current;
+    if (!el || cardsExpanded) return;
+    const handleWheel = (e: WheelEvent) => {
+      // 在横向滚动区域内完全屏蔽窗口纵向滚动，将滚轮转为横向滚动
+      if (e.deltaY !== 0 || e.deltaX !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        el.scrollLeft += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [cardsExpanded]);
   const [activeColorPopover, setActiveColorPopover] = useState<
     'status_text' | 'status_bar' | 'source_chip' | null
   >(null);
@@ -1355,116 +1372,151 @@ export function AgentSettingsPanel({
         </div>
       </section>
 
-      {/* 2. 上方单选卡片网格（第一位为「全局配置」，其后为各 Agent 卡片） */}
+      {/* 2. 上方单选卡片（默认单行横向滚动，可点击右侧三角按钮展开为三列网格） */}
       <section
-        className={`grid grid-cols-3 gap-2.5 transition-opacity ${
+        className={`flex items-start gap-2 transition-opacity ${
           !config.agentRuntime.enabled ? 'opacity-60' : ''
         }`}
       >
-        {/* 第一位：全局配置卡片 */}
-        <button
-          type="button"
-          onClick={() => setSelectedId(GLOBAL_CARD_ID)}
-          className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-all ${
-            isGlobalSelected
-              ? 'border-[#ff5b1c] bg-white/95 shadow-sm ring-2 ring-[#ff5b1c]/15'
-              : globalOverride.enabled
-                ? 'border-[#ff5b1c]/40 bg-[#ff5b1c]/[0.05] hover:border-[#ff5b1c]/70 hover:bg-white/80'
-                : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
-          }`}
+        <div
+          ref={cardsRowRef}
+          className={
+            cardsExpanded
+              ? 'grid min-w-0 flex-1 grid-cols-3 gap-2.5'
+              : 'flex min-w-0 flex-1 flex-nowrap gap-2.5 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+          }
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <Sparkles
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  globalOverride.enabled ? 'text-[#ff5b1c]' : 'text-slate-500'
+          {/* 第一位：全局配置卡片（左侧橙色粗描边突出重点） */}
+          <button
+            type="button"
+            onClick={() => setSelectedId(GLOBAL_CARD_ID)}
+            className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
+              cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+            } ${
+              isGlobalSelected
+                ? 'border-[#ff5b1c] bg-white/95 shadow-sm ring-2 ring-[#ff5b1c]/15'
+                : globalOverride.enabled
+                  ? 'border-[#ff5b1c]/40 bg-[#ff5b1c]/[0.05] hover:border-[#ff5b1c]/70 hover:bg-white/80'
+                  : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+            } !border-l-4 !border-l-[#ff5b1c]`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Sparkles
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    globalOverride.enabled ? 'text-[#ff5b1c]' : 'text-slate-500'
+                  }`}
+                />
+                <span className="truncate text-[13px] font-semibold text-slate-900">
+                  全局配置
+                </span>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                  globalOverride.enabled
+                    ? 'bg-[#ff5b1c] text-white'
+                    : 'bg-slate-200/80 text-slate-500'
                 }`}
-              />
-              <span className="truncate text-[13px] font-semibold text-slate-900">
-                全局配置
+              >
+                {globalOverride.enabled ? '全局覆盖' : '未启用'}
               </span>
             </div>
-            <span
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                globalOverride.enabled
-                  ? 'bg-[#ff5b1c] text-white'
-                  : 'bg-slate-200/80 text-slate-500'
-              }`}
-            >
-              {globalOverride.enabled ? '已接管' : '未启用'}
-            </span>
-          </div>
 
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span className="truncate">
-              {globalOverride.enabled
-                ? '优先应用统一配色、时长、音效与播放列表'
-                : '开启后统一接管全部 Agent 样式与规则'}
-            </span>
-          </div>
-        </button>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span className="truncate">
+                {globalOverride.enabled
+                  ? '优先应用统一配色、时长、音效与播放列表'
+                  : '开启后统一接管全部 Agent 样式与规则'}
+              </span>
+            </div>
+          </button>
 
-        {sortedIds.map((agentId) => {
-          const profile = profiles[agentId];
-          const isSelected = agentId === effectiveSelectedId;
-          const modeMeta =
-            MODE_OPTIONS.find((m) => m.id === profile.mode) ?? MODE_OPTIONS[0];
-          const status = getStatusInfo(agentId, profile);
+          {sortedIds.map((agentId) => {
+            const profile = profiles[agentId];
+            const isSelected = agentId === effectiveSelectedId;
+            const modeMeta =
+              MODE_OPTIONS.find((m) => m.id === profile.mode) ?? MODE_OPTIONS[0];
+            const status = getStatusInfo(agentId, profile);
 
-          return (
-            <button
-              key={agentId}
-              type="button"
-              onClick={() => setSelectedId(agentId)}
-              className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-all ${
-                isSelected
-                  ? 'border-[#ff5b1c] bg-white/92 shadow-sm ring-2 ring-[#ff5b1c]/15'
-                  : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+            return (
+              <button
+                key={agentId}
+                type="button"
+                onClick={() => setSelectedId(agentId)}
+                className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
+                  cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+                } ${
+                  isSelected
+                    ? 'border-[#ff5b1c] bg-white/92 shadow-sm ring-2 ring-[#ff5b1c]/15'
+                    : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: profile.dotColor }}
+                    />
+                    <span className="truncate text-[13px] font-semibold text-slate-900">
+                      {profile.label}
+                    </span>
+                  </div>
                   <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: profile.dotColor }}
-                  />
-                  <span className="truncate text-[13px] font-semibold text-slate-900">
-                    {profile.label}
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                      profile.mode === 'off'
+                        ? 'bg-slate-200/80 text-slate-500'
+                        : 'bg-[#ff5b1c]/12 text-[#d94a12]'
+                    }`}
+                  >
+                    {modeMeta.badge}
                   </span>
                 </div>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                    profile.mode === 'off'
-                      ? 'bg-slate-200/80 text-slate-500'
-                      : 'bg-[#ff5b1c]/12 text-[#d94a12]'
-                  }`}
-                >
-                  {modeMeta.badge}
-                </span>
-              </div>
 
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                <span
-                  className="flex items-center gap-1.5 truncate"
-                  title={status.title}
-                >
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
-                  <span className="truncate">{status.text}</span>
-                </span>
-                <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
-              </div>
-            </button>
-          );
-        })}
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span
+                    className="flex items-center gap-1.5 truncate"
+                    title={status.title}
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
+                    <span className="truncate">{status.text}</span>
+                  </span>
+                  <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
+                </div>
+              </button>
+            );
+          })}
 
-        {/* 末尾虚线「+ 自定义来源」卡片 */}
+          {/* 末尾虚线「+ 自定义来源」卡片 */}
+          <button
+            type="button"
+            onClick={() => setAddingCustom((v) => !v)}
+            className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed border-slate-300/90 bg-white/35 px-3 py-2.5 text-[12.5px] font-medium text-slate-600 transition-colors hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c] ${
+              cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+            }`}
+          >
+            <Plus className="h-4 w-4" />
+            自定义来源
+          </button>
+        </div>
+
+        {/* 最右侧三角图标展开/收起按钮 */}
         <button
           type="button"
-          onClick={() => setAddingCustom((v) => !v)}
-          className="flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed border-slate-300/90 bg-white/35 px-3 py-2.5 text-[12.5px] font-medium text-slate-600 transition hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c]"
+          onClick={() => setCardsExpanded((v) => !v)}
+          title={cardsExpanded ? '收起为单行' : '展开全部 Agent 卡片'}
+          aria-label={cardsExpanded ? '收起为单行' : '展开全部 Agent 卡片'}
+          className="flex h-[60px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-[12px] border border-white/75 bg-white/55 text-slate-500 transition hover:border-[#ff5b1c]/50 hover:bg-white/85 hover:text-[#ff5b1c]"
         >
-          <Plus className="h-4 w-4" />
-          自定义来源
+          <svg
+            viewBox="0 0 12 12"
+            fill="currentColor"
+            aria-hidden="true"
+            className={`h-3 w-3 transition-transform duration-150 ${
+              cardsExpanded ? 'rotate-180' : ''
+            }`}
+          >
+            <path d="M2.2 4.2L6 8.4L9.8 4.2H2.2Z" />
+          </svg>
         </button>
       </section>
 
