@@ -10,4 +10,10 @@
 - **独立轻量控制面板**：提供浅色极简风原生快捷设置窗，覆盖开关类与基础参数调节，以及本地 `.ufs2` 应急刷入/救砖；深层像素配色、字库/GIF 工坊与社区功能由 `peekbit-studio` 承担。
 - **本地桥接（`127.0.0.1:17307`）**：向 `peekbit-studio` 网页端代理 UFW1 帧、`.ufs2` 托管烧录、Agent 摘要与后台配置读写，消除 COM 口独占冲突。
 
+## 发布与自动更新
+
+- `tauri-plugin-updater` 从 `https://peekbit.aoangen.top/updates/daemon/latest.json` 检查更新；客户端启动时检查一次，托盘/设置窗可手动触发。
+- 发布由 tag 驱动：同步三处版本号 → push `main` → push `vMAJOR.MINOR.PATCH` tag；GitHub Actions 完成测试、NSIS 构建、minisign 签名、GitHub Release 与服务器分发。
+- 发布步骤、Secrets 与已知坑见 [`../peekbit-spec/docs/RELEASE_AND_UPDATE.md`](../peekbit-spec/docs/RELEASE_AND_UPDATE.md)。
+
 > 跨仓库协议、板卡清单与黄金测试向量位于 [`../peekbit-spec/`](../peekbit-spec/README.md)。

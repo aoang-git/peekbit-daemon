@@ -1,6 +1,8 @@
 ﻿<#
 .SYNOPSIS
   构建带签名的 PeekBit Daemon NSIS 安装包，并生成 peekbit-cloud/public-dist/updates/daemon/latest.json。
+.DESCRIPTION
+  日常发版优先走 GitHub Actions（push v* tag）；本脚本仅用于本地应急构建或手动补传。
 .EXAMPLE
   .\scripts\publish-daemon-update.ps1 -Notes "修复串口重连并新增自动更新" -Deploy
 #>
@@ -77,8 +79,9 @@ Write-Host "已生成更新清单：$LatestJsonPath" -ForegroundColor Green
 Write-Host "安装包已复制到：$(Join-Path $TargetDir $FileName)" -ForegroundColor Green
 
 if ($Deploy) {
-  Write-Host "正在同步到 peekbit-server:/srv/peekbit/dist/ ..." -ForegroundColor Cyan
-  scp -r "$CloudDist\*" peekbit-server:/srv/peekbit/dist/
+  Write-Host "正在同步到 peekbit-server:/srv/peekbit/dist/updates/daemon/ ..." -ForegroundColor Cyan
+  # 只同步 daemon 子树；registry/runtime 与 daemon CI 产物不要被本地旧镜像覆盖
+  scp -r "$CloudDist\updates\daemon\*" peekbit-server:/srv/peekbit/dist/updates/daemon/
   if ($LASTEXITCODE -ne 0) { throw "scp 同步失败" }
   Write-Host "同步完成！" -ForegroundColor Green
 }

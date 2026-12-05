@@ -12,6 +12,7 @@ PeekBit `Rust + Tauri v2` 轻量化常驻后台服务。跨仓契约位于 `../p
 - Local Bridge 严格仅监听 `127.0.0.1:17307`，校验 `Origin` 白名单、返回 `Access-Control-Allow-Private-Network: true`，除 `/health` 与 `/pair` 外强制校验 `X-PeekBit-Token`。
 - 依据 `(boardId, appId, caps)` 与 Bootloader `HELLO/UFS2_INFO` 动态适配硬件与管线，禁止写死单一屏幕或容量参数。
 - 配置文件读写严格对照 `../peekbit-spec/schemas/daemon-config.schema.json`，协议帧通过 `../peekbit-spec/vectors/PROTOCOL_VECTORS.json`。
+- **发布**：同步 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 版本后，push `main` 再推 `vMAJOR.MINOR.PATCH` tag；同一版本号禁止重发；Tauri 签名私钥仅存 GitHub Secrets 与离线备份，禁止入库。详见 `../peekbit-spec/docs/RELEASE_AND_UPDATE.md`。
 - `Agent_Status_Runtime` 与外部 PC 监控软件（LHM / AIDA64）未启动或超时时必须优雅降级，严禁阻塞启动或弹窗报错卡死。
 - 所有串口与 HTTP 请求带有限超时；`0x71–0x73` 资源写入与 `.ufs2` 烧录期间自动独占串口并暂停轮询。
 
