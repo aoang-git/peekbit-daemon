@@ -1,0 +1,221 @@
+name: Release PeekBit Daemon
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, e.g. v0.1.1'
+        required: true
+        type: string
+      notes:
+        description: 'Optional release notes for latest.json'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      UPDATE_BASE_URL: https://peekbit.aoangen.top/updates/daemon
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Validate tag and sync version to manifests
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z') {
+            throw "Release tag must match vMAJOR.MINOR.PATCH (got: $env:RELEASE_TAG)"
+          }
+          $ver = $env:RELEASE_TAG.Substring(1)
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+          # 1) Sync package.json
+          $pkgPath = Join-Path $PWD "package.json"
+          $pkgText = [System.IO.File]::ReadAllText($pkgPath)
+          $pkgText = [regex]::Replace($pkgText, '"version"\s*:\s*"[^"]+"', "`"version`": `"$ver`"", 1)
+          [System.IO.File]::WriteAllText($pkgPath, $pkgText, $utf8NoBom)
+
+          # 2) Sync src-tauri/tauri.conf.json
+          $confPath = Join-Path $PWD "src-tauri\tauri.conf.json"
+          $confText = [System.IO.File]::ReadAllText($confPath)
+          $confText = [regex]::Replace($confText, '"version"\s*:\s*"[^"]+"', "`"version`": `"$ver`"", 1)
+          [System.IO.File]::WriteAllText($confPath, $confText, $utf8NoBom)
+
+          # 3) Sync src-tauri/Cargo.toml (package version)
+          $cargoPath = Join-Path $PWD "src-tauri\Cargo.toml"
+          $cargoText = [System.IO.File]::ReadAllText($cargoPath)
+          $cargoText = [regex]::Replace($cargoText, '(?m)^version\s*=\s*"[^"]+"', "version = `"$ver`"", 1)
+          [System.IO.File]::WriteAllText($cargoPath, $cargoText, $utf8NoBom)
+
+          Write-Host "Synced release version: $ver"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        run: cargo test --lib
+        working-directory: src-tauri
+
+      - name: Build signed Tauri NSIS installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing repository secret: TAURI_SIGNING_PRIVATE_KEY"
+          }
+          npm run tauri build
+
+      - name: Prepare release artifacts and latest.json
+        env:
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          $ver = $env:RELEASE_VERSION
+          $nsisDir = Join-Path $PWD "src-tauri\target\release\bundle\nsis"
+          $setupExe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $setupExe) { throw "NSIS setup executable not found in $nsisDir" }
+          $sigFile = "$($setupExe.FullName).sig"
+          if (-not (Test-Path -LiteralPath $sigFile)) { throw "Updater signature not found: $sigFile" }
+
+          $outDir = Join-Path $PWD "dist-release"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $fileName = "peekbit-daemon_${ver}_x64-setup.exe"
+          $destExe = Join-Path $outDir $fileName
+          $destSig = Join-Path $outDir "$fileName.sig"
+          Copy-Item -LiteralPath $setupExe.FullName -Destination $destExe -Force
+          Copy-Item -LiteralPath $sigFile -Destination $destSig -Force
+
+          $shaExe = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaSig = (Get-FileHash -LiteralPath $destSig -Algorithm SHA256).Hash.ToLowerInvariant()
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText(
+            (Join-Path $outDir "SHA256SUMS.txt"),
+            "$shaExe  $fileName`n$shaSig  $fileName.sig`n",
+            $utf8NoBom
+          )
+
+          $notesText = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_NOTES)) {
+            $env:INPUT_NOTES
+          } else {
+            "PeekBit Daemon $env:RELEASE_TAG"
+          }
+
+          $signature = ([System.IO.File]::ReadAllText($destSig)).Trim()
+          $manifest = [ordered]@{
+            version   = $ver
+            notes     = $notesText
+            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url       = "$($env:UPDATE_BASE_URL.TrimEnd('/'))/releases/v$ver/$fileName"
+              }
+            }
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path $outDir "latest.json"),
+            ($manifest | ConvertTo-Json -Depth 6),
+            $utf8NoBom
+          )
+
+          Write-Host "Prepared artifacts in $outDir"
+          Get-ChildItem -Path $outDir | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ver = $env:RELEASE_VERSION
+          $outDir = Join-Path $PWD "dist-release"
+          $fileName = "peekbit-daemon_${ver}_x64-setup.exe"
+          $assets = @(
+            (Join-Path $outDir $fileName),
+            (Join-Path $outDir "$fileName.sig"),
+            (Join-Path $outDir "latest.json"),
+            (Join-Path $outDir "SHA256SUMS.txt")
+          )
+          $args = @('release', 'create', $env:RELEASE_TAG, '--verify-tag', '--title', "PeekBit Daemon $env:RELEASE_TAG", '--generate-notes')
+          if ($env:RELEASE_TAG.Contains('-')) {
+            $args += @('--prerelease', '--latest=false')
+          }
+          & gh @args @assets
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub Release creation failed (exit code $LASTEXITCODE)"
+          }
+
+      - name: Deploy update package to peekbit-server (if SSH secrets configured)
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if ($env:RELEASE_TAG.Contains('-')) {
+            Write-Host "Pre-release tag ($env:RELEASE_TAG): skipping production server latest.json deploy."
+            exit 0
+          }
+          if ([string]::IsNullOrWhiteSpace($env:DEPLOY_HOST) -or [string]::IsNullOrWhiteSpace($env:DEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:DEPLOY_SSH_KEY)) {
+            Write-Host "DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY secrets not configured; skipping server deploy."
+            exit 0
+          }
+          $ver = $env:RELEASE_VERSION
+          $outDir = Join-Path $PWD "dist-release"
+          $fileName = "peekbit-daemon_${ver}_x64-setup.exe"
+
+          $sshDir = Join-Path $HOME ".ssh"
+          New-Item -ItemType Directory -Path $sshDir -Force | Out-Null
+          $keyPath = Join-Path $sshDir "deploy_key"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($keyPath, ($env:DEPLOY_SSH_KEY.Trim() + "`n"), $utf8NoBom)
+          icacls $keyPath /inheritance:r /grant:r "$($env:USERNAME):R" | Out-Null
+
+          ssh-keyscan -H $env:DEPLOY_HOST >> (Join-Path $sshDir "known_hosts")
+
+          $target = "$($env:DEPLOY_USER)@$($env:DEPLOY_HOST)"
+          ssh -i $keyPath -o BatchMode=yes $target "mkdir -p /srv/peekbit/dist/updates/daemon/releases/v$ver"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create release dir on server" }
+
+          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir $fileName) "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload setup exe" }
+
+          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir "$fileName.sig") "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName.sig"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload sig file" }
+
+          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir "latest.json") "${target}:/srv/peekbit/dist/updates/daemon/latest.json"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload latest.json" }
+
+          Write-Host "Deployed v$ver update package to $env:DEPLOY_HOST successfully!"
