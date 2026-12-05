@@ -33,8 +33,17 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       UPDATE_BASE_URL: https://peekbit.aoangen.top/updates/daemon
     steps:
+      - name: Check required signing secret (fail fast)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Host "::error title=Missing secret::缺少仓库 Secret TAURI_SIGNING_PRIVATE_KEY。请到 Settings -> Secrets and variables -> Actions 新建，值为本机 ~/.tauri/peekbit-daemon.key 的全部内容。"
+            exit 1
+          }
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
@@ -69,7 +78,7 @@ jobs:
           Write-Host "Synced release version: $ver"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm

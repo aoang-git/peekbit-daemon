@@ -28,6 +28,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { BuiltinFaceCanvas } from '../components/BuiltinFaceCanvas';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
   BUILTIN_BUZZER_PRESETS,
@@ -312,6 +313,7 @@ export function AgentSettingsPanel({
   const [blockedHint, setBlockedHint] = useState<string | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTab, setPickerTab] = useState<'all' | 'media' | 'face' | 'icon'>('all');
   const [plDragFrom, setPlDragFrom] = useState<number | null>(null);
   const [plDragOver, setPlDragOver] = useState<number | null>(null);
   const [previewPlayingId, setPreviewPlayingId] = useState<number | null>(null);
@@ -840,6 +842,15 @@ export function AgentSettingsPanel({
     }
     return map;
   }, [builtinFaces]);
+
+  const builtinFaceItems = useMemo(
+    () => builtinFaces.filter((f) => f.kind !== 'builtin-icon'),
+    [builtinFaces],
+  );
+  const builtinIconItems = useMemo(
+    () => builtinFaces.filter((f) => f.kind === 'builtin-icon'),
+    [builtinFaces],
+  );
 
   const formatWireIdShort = (rawId: number): string => {
     const u = normalizeFaceWireId(rawId);
@@ -2384,14 +2395,30 @@ export function AgentSettingsPanel({
                     firstRaw !== undefined ? customSlotIndexFromWireId(firstRaw) : null;
                   const firstThumb =
                     firstSlotIdx !== null ? mediaSlotMap.get(firstSlotIdx)?.thumbUrl : null;
-                  return firstThumb ? (
-                    <img
-                      src={firstThumb}
-                      alt="首帧预览"
-                      className="h-9 w-12 rounded-[6px] border border-white/15 bg-black object-contain"
-                      style={{ imageRendering: 'pixelated' }}
-                    />
-                  ) : null;
+                  const firstBuiltin =
+                    firstRaw !== undefined ? builtinFaceMap.get(firstRaw >>> 0) : undefined;
+                  if (firstThumb) {
+                    return (
+                      <img
+                        src={firstThumb}
+                        alt="首帧预览"
+                        className="h-9 w-12 rounded-[6px] border border-white/15 bg-black object-contain"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
+                    );
+                  }
+                  if (firstBuiltin) {
+                    return (
+                      <BuiltinFaceCanvas
+                        kind={firstBuiltin.kind === 'builtin-icon' ? 'builtin-icon' : 'builtin-face'}
+                        faceKey={firstBuiltin.key}
+                        width={48}
+                        height={36}
+                        className="rounded-[6px] border border-white/15"
+                      />
+                    );
+                  }
+                  return null;
                 })()}
                 <button
                   type="button"
@@ -3286,21 +3313,24 @@ export function AgentSettingsPanel({
                             </>
                           )
                         ) : (
-                          <>
-                            {builtinItem?.kind === 'builtin-icon' ? (
-                              <Shapes className="h-4 w-4 text-sky-500" />
-                            ) : (
-                              <Smile className="h-4 w-4 text-amber-500" />
-                            )}
-                            <span className="mt-1 max-w-[62px] truncate text-[11px] font-semibold text-slate-800">
+                          <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden rounded-[9px] bg-[#090b10]">
+                            <BuiltinFaceCanvas
+                              kind={
+                                builtinItem?.kind === 'builtin-icon' || ((u >>> 24) & 0xff) === 0x02
+                                  ? 'builtin-icon'
+                                  : 'builtin-face'
+                              }
+                              faceKey={builtinItem?.key ?? 'idle'}
+                              width={68}
+                              height={50}
+                              className="rounded-none"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 truncate bg-black/75 px-1 py-0.5 text-center text-[9.5px] font-semibold text-white">
                               {builtinItem
                                 ? formatBuiltinFaceLabel(builtinItem.key)
                                 : formatWireIdShort(u)}
                             </span>
-                            <span className="text-[9.5px] text-slate-400">
-                              {builtinItem?.kind === 'builtin-icon' ? '图标' : '表情'}
-                            </span>
-                          </>
+                          </div>
                         )}
                       </div>
                     );
@@ -3901,9 +3931,40 @@ export function AgentSettingsPanel({
                 </div>
               </div>
 
+              {/* 分类筛选栏 */}
+              <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/60 px-5 py-2">
+                <div className="inline-flex items-center gap-1 rounded-[9px] bg-black/[0.05] p-0.5 text-[11.5px]">
+                  {(
+                    [
+                      ['all', `全部`],
+                      ['media', `图片/GIF (${mediaSlotList.length})`],
+                      ['face', `动态表情 (${builtinFaceItems.length})`],
+                      ['icon', `动态图标 (${builtinIconItems.length})`],
+                    ] as const
+                  ).map(([tabId, label]) => (
+                    <button
+                      key={tabId}
+                      type="button"
+                      onClick={() => setPickerTab(tabId)}
+                      className={`cursor-pointer rounded-[7px] px-2.5 py-1 font-medium transition ${
+                        pickerTab === tabId
+                          ? 'bg-white text-[#ff5b1c] shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  点击卡片追加 · 右上角 ▶ 实机预览
+                </span>
+              </div>
+
               {/* 弹窗内容区 */}
               <div className="flex flex-col gap-5 overflow-y-auto p-5">
                 {/* 1. 设备已保存的自定义图片 / GIF */}
+                {(pickerTab === 'all' || pickerTab === 'media') && (
                 <div className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
@@ -4016,26 +4077,24 @@ export function AgentSettingsPanel({
                     </div>
                   )}
                 </div>
+                )}
 
-                {/* 2. 内置动态表情与图标 */}
+                {/* 2. 内置动态表情（0x01xxxxxx） */}
+                {(pickerTab === 'all' || pickerTab === 'face') && (
                 <div className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
                       <Smile className="h-3.5 w-3.5 text-amber-500" />
-                      <span>内置动态表情与图标</span>
+                      <span>内置动态表情</span>
                       <span className="font-mono-num text-[11px] font-normal text-slate-500">
-                        ×{builtinFaces.length}
+                        ×{builtinFaceItems.length}
                       </span>
                     </div>
-                    <span className="text-[11px] text-slate-400">
-                      点击卡片追加 · 右上角 ▶ 实机预览
-                    </span>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-2">
-                    {builtinFaces.map((face) => {
+                  <div className="grid grid-cols-5 gap-2.5">
+                    {builtinFaceItems.map((face) => {
                       const zh = formatBuiltinFaceLabel(face.key);
-                      const isIcon = face.kind === 'builtin-icon';
                       const disabled = faceIds.length >= AGENT_PLAYLIST_MAX;
                       return (
                         <div
@@ -4051,10 +4110,10 @@ export function AgentSettingsPanel({
                               appendPlaylistItem(face.wireId);
                             }
                           }}
-                          className={`group relative flex flex-col items-center justify-center gap-1 rounded-[10px] border border-black/[0.08] bg-white px-2 py-2.5 transition ${
+                          className={`group relative flex flex-col overflow-hidden rounded-[10px] border border-slate-800/80 bg-[#090b10] transition ${
                             disabled
                               ? 'cursor-not-allowed opacity-50'
-                              : 'cursor-pointer hover:border-[#ff5b1c] hover:bg-[#ff5b1c]/[0.03]'
+                              : 'cursor-pointer hover:border-[#ff5b1c] hover:ring-2 hover:ring-[#ff5b1c]/30'
                           }`}
                         >
                           {summary.deviceConnected && (
@@ -4065,31 +4124,106 @@ export function AgentSettingsPanel({
                                 e.stopPropagation();
                                 void handlePreviewFace(face.wireId);
                               }}
-                              className={`absolute right-1.5 top-1.5 flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded-full bg-black/[0.06] text-slate-600 transition hover:bg-[#ff5b1c] hover:text-white ${
+                              className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-[#ff5b1c] ${
                                 previewPlayingId === (face.wireId >>> 0)
-                                  ? 'bg-[#ff5b1c] text-white'
-                                  : 'opacity-70 group-hover:opacity-100'
+                                  ? 'bg-[#ff5b1c]'
+                                  : 'opacity-75 group-hover:opacity-100'
                               }`}
                             >
                               <Play className="h-2.5 w-2.5 fill-current" />
                             </button>
                           )}
-                          {isIcon ? (
-                            <Shapes className="h-4 w-4 text-sky-500" />
-                          ) : (
-                            <Smile className="h-4 w-4 text-amber-500" />
-                          )}
-                          <span className="max-w-full truncate text-[12px] font-semibold text-slate-800">
-                            {zh}
-                          </span>
-                          <span className="text-[10px] text-slate-400">
-                            {isIcon ? '内置图标' : '内置表情'}
-                          </span>
+                          <div className="flex h-[68px] w-full items-center justify-center">
+                            <BuiltinFaceCanvas
+                              kind="builtin-face"
+                              faceKey={face.key}
+                              width={104}
+                              height={68}
+                              className="rounded-none"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between bg-black/65 px-2 py-1 text-[10.5px] text-slate-200">
+                            <span className="truncate font-semibold">{zh}</span>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
+                )}
+
+                {/* 3. 内置动态图标（0x02xxxxxx） */}
+                {(pickerTab === 'all' || pickerTab === 'icon') && builtinIconItems.length > 0 && (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-slate-800">
+                      <Shapes className="h-3.5 w-3.5 text-sky-500" />
+                      <span>内置动态图标</span>
+                      <span className="font-mono-num text-[11px] font-normal text-slate-500">
+                        ×{builtinIconItems.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-2.5">
+                    {builtinIconItems.map((icon) => {
+                      const zh = formatBuiltinFaceLabel(icon.key);
+                      const disabled = faceIds.length >= AGENT_PLAYLIST_MAX;
+                      return (
+                        <div
+                          key={icon.wireId}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            if (!disabled) appendPlaylistItem(icon.wireId);
+                          }}
+                          onKeyDown={(e) => {
+                            if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              appendPlaylistItem(icon.wireId);
+                            }
+                          }}
+                          className={`group relative flex flex-col overflow-hidden rounded-[10px] border border-slate-800/80 bg-[#090b10] transition ${
+                            disabled
+                              ? 'cursor-not-allowed opacity-50'
+                              : 'cursor-pointer hover:border-[#ff5b1c] hover:ring-2 hover:ring-[#ff5b1c]/30'
+                          }`}
+                        >
+                          {summary.deviceConnected && (
+                            <button
+                              type="button"
+                              title={`在实机上预览「${zh}」`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handlePreviewFace(icon.wireId);
+                              }}
+                              className={`absolute right-1.5 top-1.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-[#ff5b1c] ${
+                                previewPlayingId === (icon.wireId >>> 0)
+                                  ? 'bg-[#ff5b1c]'
+                                  : 'opacity-75 group-hover:opacity-100'
+                              }`}
+                            >
+                              <Play className="h-2.5 w-2.5 fill-current" />
+                            </button>
+                          )}
+                          <div className="flex h-[68px] w-full items-center justify-center">
+                            <BuiltinFaceCanvas
+                              kind="builtin-icon"
+                              faceKey={icon.key}
+                              width={104}
+                              height={68}
+                              className="rounded-none"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between bg-black/65 px-2 py-1 text-[10.5px] text-slate-200">
+                            <span className="truncate font-semibold">{zh}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                )}
 
                 {/* 3. 特殊模式：AUTO 与 随机 */}
                 <div className="flex flex-col gap-2">
