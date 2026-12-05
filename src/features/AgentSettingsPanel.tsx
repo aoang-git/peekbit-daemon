@@ -116,24 +116,49 @@ const GLOBAL_CARD_ID = '__global__';
 
 const DEFAULT_GLOBAL_OVERRIDE: AgentGlobalOverrideConfig = {
   enabled: false,
-  dotColor: '#FF5B1C',
+  dotColor: '#38BDF8',
+  dotFollowBarColor: true,
   chipBgColor: '#2A384C',
   chipFgColor: '#F8FAFC',
   states: {
-    working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+    working: {
+      faceIds: [0],
+      barColor: '#38BDF8',
+      maxDisplaySeconds: 0,
+      staleTimeoutSeconds: 300,
+      customTitle: '工作中',
+      soundId: 'coin',
+    },
     waiting_confirmation: {
-      faceIds: [2],
+      faceIds: [0x02000002],
       barColor: '#F5A524',
       maxDisplaySeconds: 0,
       staleTimeoutSeconds: 1800,
+      soundId: 'boot',
     },
-    completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
-    failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+    completed: {
+      faceIds: [0x01000020],
+      barColor: '#2FBF71',
+      maxDisplaySeconds: 10,
+      staleTimeoutSeconds: 0,
+      customTitle: '任务完成',
+      soundId: 'done',
+      soundRepeat: 2,
+    },
+    failed: {
+      faceIds: [0x0100000e],
+      barColor: '#EF4444',
+      maxDisplaySeconds: 15,
+      staleTimeoutSeconds: 0,
+      soundId: 'error',
+    },
     interrupted: {
-      faceIds: [4],
+      faceIds: [0x0100001a],
       barColor: '#A855F7',
       maxDisplaySeconds: 10,
       staleTimeoutSeconds: 0,
+      soundId: 'alert',
+      soundRepeat: 2,
     },
   },
 };
@@ -644,6 +669,7 @@ export function AgentSettingsPanel({
         mode: 'hybrid',
         label: 'Agent Name',
         dotColor: globalOverride.dotColor,
+        dotFollowBarColor: globalOverride.dotFollowBarColor ?? true,
         chipBgColor: globalOverride.chipBgColor,
         chipFgColor: globalOverride.chipFgColor,
         timerChipBgColor: globalOverride.timerChipBgColor,
@@ -681,6 +707,7 @@ export function AgentSettingsPanel({
           mode: 'hybrid',
           label: 'Agent Name',
           dotColor: cur.dotColor,
+          dotFollowBarColor: cur.dotFollowBarColor ?? true,
           chipBgColor: cur.chipBgColor,
           chipFgColor: cur.chipFgColor,
           timerChipBgColor: cur.timerChipBgColor,
@@ -693,6 +720,7 @@ export function AgentSettingsPanel({
         return {
           ...cur,
           dotColor: next.dotColor,
+          dotFollowBarColor: next.dotFollowBarColor,
           chipBgColor: next.chipBgColor,
           chipFgColor: next.chipFgColor,
           timerChipBgColor: next.timerChipBgColor,
@@ -948,35 +976,36 @@ export function AgentSettingsPanel({
               mode,
               label: cleanLabel,
               dotColor: spec.dotColor ?? '#0EA5E9',
+              dotFollowBarColor: true,
               chipBgColor: spec.chipBgColor ?? '#132433',
               chipFgColor: spec.chipFgColor ?? '#BAE6FD',
               states: {
                 working: {
-                  faceIds: [1],
+                  faceIds: [0],
                   barColor: '#38BDF8',
                   maxDisplaySeconds: 0,
                   staleTimeoutSeconds: 300,
                 },
                 waiting_confirmation: {
-                  faceIds: [2],
+                  faceIds: [0],
                   barColor: '#F5A524',
                   maxDisplaySeconds: 0,
                   staleTimeoutSeconds: 1800,
                 },
                 completed: {
-                  faceIds: [3],
+                  faceIds: [0],
                   barColor: '#2FBF71',
                   maxDisplaySeconds: 10,
                   staleTimeoutSeconds: 0,
                 },
                 failed: {
-                  faceIds: [4],
+                  faceIds: [0],
                   barColor: '#EF4444',
                   maxDisplaySeconds: 15,
                   staleTimeoutSeconds: 0,
                 },
                 interrupted: {
-                  faceIds: [4],
+                  faceIds: [0],
                   barColor: '#A855F7',
                   maxDisplaySeconds: 10,
                   staleTimeoutSeconds: 0,
@@ -2288,7 +2317,12 @@ export function AgentSettingsPanel({
                   >
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: selectedProfile.dotColor }}
+                      style={{
+                        backgroundColor:
+                          (selectedProfile.dotFollowBarColor ?? true)
+                            ? barColor
+                            : selectedProfile.dotColor,
+                      }}
                     />
                     <span>
                       {selectedProfile.label}
@@ -2385,7 +2419,10 @@ export function AgentSettingsPanel({
                         sourceLabel: srcLabel,
                         sourceChipText: srcChip,
                         parallelChipText: parallelChip,
-                        dotColor: selectedProfile.dotColor,
+                        dotColor:
+                          (selectedProfile.dotFollowBarColor ?? true)
+                            ? barColor
+                            : selectedProfile.dotColor,
                         chipBgColor: selectedProfile.chipBgColor,
                         chipFgColor: selectedProfile.chipFgColor,
                         barColor,
@@ -2568,23 +2605,45 @@ export function AgentSettingsPanel({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                <div className="mb-2.5 flex items-center justify-between gap-2 rounded-[8px] bg-slate-50 px-2.5 py-1.5">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    圆点颜色对齐状态条
+                  </span>
+                  <ToggleSwitch
+                    checked={selectedProfile.dotFollowBarColor ?? true}
+                    onChange={(val) =>
+                      updateProfile(effectiveSelectedId, (p) => ({
+                        ...p,
+                        dotFollowBarColor: val,
+                      }))
+                    }
+                    ariaLabel="圆点颜色对齐状态条"
+                  />
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">圆点色</span>
                     <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
                       <input
                         type="color"
-                        value={selectedProfile.dotColor}
+                        value={
+                          (selectedProfile.dotFollowBarColor ?? true)
+                            ? barColor
+                            : selectedProfile.dotColor
+                        }
                         onChange={(e) =>
                           updateProfile(effectiveSelectedId, (p) => ({
                             ...p,
+                            dotFollowBarColor: false,
                             dotColor: e.target.value.toUpperCase(),
                           }))
                         }
                         className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
                       />
                       <span className="truncate font-mono-num text-[10.5px] text-slate-700">
-                        {selectedProfile.dotColor}
+                        {(selectedProfile.dotFollowBarColor ?? true)
+                          ? barColor
+                          : selectedProfile.dotColor}
                       </span>
                     </label>
                   </div>

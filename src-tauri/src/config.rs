@@ -120,6 +120,9 @@ pub struct AgentProfileConfig {
     pub mode: AgentSourceMode,
     pub label: String,
     pub dot_color: String,
+    /// 胶囊圆点是否自动对齐当前状态条颜色（默认开启）
+    #[serde(default = "default_true")]
+    pub dot_follow_bar_color: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chip_bg_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +173,9 @@ fn default_parallel_count_prefix() -> String {
 pub struct AgentGlobalOverrideConfig {
     pub enabled: bool,
     pub dot_color: String,
+    /// 胶囊圆点是否自动对齐当前状态条颜色（默认开启）
+    #[serde(default = "default_true")]
+    pub dot_follow_bar_color: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chip_bg_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,23 +194,92 @@ pub struct AgentGlobalOverrideConfig {
 
 impl Default for AgentGlobalOverrideConfig {
     fn default() -> Self {
-        let base = default_agent_profile(
-            AgentSourceMode::Hybrid,
-            "Global",
-            "#FF5B1C",
-            "#2A384C",
-            "#F8FAFC",
+        let mut states = BTreeMap::new();
+        states.insert(
+            "working".to_string(),
+            AgentStateOverride {
+                face_ids: Some(vec![0]),
+                bar_color: Some("#38BDF8".to_string()),
+                text_top_color: None,
+                text_bottom_color: None,
+                max_display_seconds: Some(0),
+                stale_timeout_seconds: Some(300),
+                custom_title: Some("工作中".to_string()),
+                sound_id: Some("coin".to_string()),
+                sound_repeat: None,
+            },
+        );
+        states.insert(
+            "waiting_confirmation".to_string(),
+            AgentStateOverride {
+                // 内置图标 0x02000002
+                face_ids: Some(vec![0x0200_0002]),
+                bar_color: Some("#F5A524".to_string()),
+                text_top_color: None,
+                text_bottom_color: None,
+                max_display_seconds: Some(0),
+                stale_timeout_seconds: Some(1800),
+                custom_title: None,
+                sound_id: Some("boot".to_string()),
+                sound_repeat: None,
+            },
+        );
+        states.insert(
+            "completed".to_string(),
+            AgentStateOverride {
+                // 内置表情 0x01000020
+                face_ids: Some(vec![0x0100_0020]),
+                bar_color: Some("#2FBF71".to_string()),
+                text_top_color: None,
+                text_bottom_color: None,
+                max_display_seconds: Some(10),
+                stale_timeout_seconds: Some(0),
+                custom_title: Some("任务完成".to_string()),
+                sound_id: Some("done".to_string()),
+                sound_repeat: Some(2),
+            },
+        );
+        states.insert(
+            "failed".to_string(),
+            AgentStateOverride {
+                // 内置表情 0x0100000E
+                face_ids: Some(vec![0x0100_000E]),
+                bar_color: Some("#EF4444".to_string()),
+                text_top_color: None,
+                text_bottom_color: None,
+                max_display_seconds: Some(15),
+                stale_timeout_seconds: Some(0),
+                custom_title: None,
+                sound_id: Some("error".to_string()),
+                sound_repeat: None,
+            },
+        );
+        states.insert(
+            "interrupted".to_string(),
+            AgentStateOverride {
+                // 内置表情 0x0100001A
+                face_ids: Some(vec![0x0100_001A]),
+                bar_color: Some("#A855F7".to_string()),
+                text_top_color: None,
+                text_bottom_color: None,
+                max_display_seconds: Some(10),
+                stale_timeout_seconds: Some(0),
+                custom_title: None,
+                sound_id: Some("alert".to_string()),
+                sound_repeat: Some(2),
+            },
         );
         Self {
             enabled: false,
-            dot_color: base.dot_color,
-            chip_bg_color: base.chip_bg_color,
-            chip_fg_color: base.chip_fg_color,
+            dot_color: "#38BDF8".to_string(),
+            dot_follow_bar_color: true,
+            chip_bg_color: Some("#2A384C".to_string()),
+            chip_fg_color: Some("#F8FAFC".to_string()),
             timer_chip_bg_color: None,
             timer_chip_fg_color: None,
             parallel_chip_bg_color: None,
             parallel_chip_fg_color: None,
-            states: base.states,
+            states,
         }
     }
 }
@@ -325,7 +400,7 @@ pub struct OnlineTagItem {
 }
 
 fn default_fast_refresh_ms() -> u32 {
-    2000
+    1000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -351,24 +426,16 @@ pub struct CollectorsConfig {
 pub fn default_online_tags() -> Vec<OnlineTagItem> {
     vec![
         OnlineTagItem {
-            id: "tag-date".into(),
-            kind: "date".into(),
-            enabled: true,
-            bg_color: "#FF4D4F".into(),
-            fg_color: "#FFFFFF".into(),
-            param: None,
-            format: None,
-            script_code: None,
-            script_interval_sec: None,
-        },
-        OnlineTagItem {
             id: "tag-ip".into(),
             kind: "ip".into(),
             enabled: true,
-            bg_color: "#1890FF".into(),
-            fg_color: "#FFFFFF".into(),
+            bg_color: "#2B4C59".into(),
+            fg_color: "#E0F2FE".into(),
             param: None,
-            format: None,
+            format: Some(OnlineTagFormat {
+                mode: Some("compact".into()),
+                ..Default::default()
+            }),
             script_code: None,
             script_interval_sec: None,
         },
@@ -376,10 +443,16 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             id: "tag-net".into(),
             kind: "net".into(),
             enabled: true,
-            bg_color: "#16B364".into(),
+            bg_color: "#FF6B2B".into(),
             fg_color: "#FFFFFF".into(),
             param: None,
-            format: None,
+            format: Some(OnlineTagFormat {
+                mode: Some("auto".into()),
+                primary_prefix: Some("↑ ".into()),
+                secondary_prefix: Some("↓ ".into()),
+                suffix: Some(String::new()),
+                ..Default::default()
+            }),
             script_code: None,
             script_interval_sec: None,
         },
@@ -387,10 +460,14 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             id: "tag-sys".into(),
             kind: "sys_load".into(),
             enabled: true,
-            bg_color: "#FF6B2B".into(),
+            bg_color: "#1890FF".into(),
             fg_color: "#FFFFFF".into(),
             param: None,
-            format: None,
+            format: Some(OnlineTagFormat {
+                mode: Some("rotate".into()),
+                rotate_sec: Some(5),
+                ..Default::default()
+            }),
             script_code: None,
             script_interval_sec: None,
         },
@@ -513,7 +590,7 @@ fn default_agent_profile(
     states.insert(
         "working".to_string(),
         AgentStateOverride {
-            face_ids: Some(vec![1]),
+            face_ids: Some(vec![0]),
             bar_color: Some("#38BDF8".to_string()),
             text_top_color: None,
             text_bottom_color: None,
@@ -527,7 +604,7 @@ fn default_agent_profile(
     states.insert(
         "waiting_confirmation".to_string(),
         AgentStateOverride {
-            face_ids: Some(vec![2]),
+            face_ids: Some(vec![0]),
             bar_color: Some("#F5A524".to_string()),
             text_top_color: None,
             text_bottom_color: None,
@@ -541,7 +618,7 @@ fn default_agent_profile(
     states.insert(
         "completed".to_string(),
         AgentStateOverride {
-            face_ids: Some(vec![3]),
+            face_ids: Some(vec![0]),
             bar_color: Some("#2FBF71".to_string()),
             text_top_color: None,
             text_bottom_color: None,
@@ -555,7 +632,7 @@ fn default_agent_profile(
     states.insert(
         "failed".to_string(),
         AgentStateOverride {
-            face_ids: Some(vec![4]),
+            face_ids: Some(vec![0]),
             bar_color: Some("#EF4444".to_string()),
             text_top_color: None,
             text_bottom_color: None,
@@ -569,7 +646,7 @@ fn default_agent_profile(
     states.insert(
         "interrupted".to_string(),
         AgentStateOverride {
-            face_ids: Some(vec![4]),
+            face_ids: Some(vec![0]),
             bar_color: Some("#A855F7".to_string()),
             text_top_color: None,
             text_bottom_color: None,
@@ -585,6 +662,7 @@ fn default_agent_profile(
         mode,
         label: label.to_string(),
         dot_color: dot_color.to_string(),
+        dot_follow_bar_color: true,
         chip_bg_color: Some(chip_bg.to_string()),
         chip_fg_color: Some(chip_fg.to_string()),
         timer_chip_bg_color: None,
@@ -599,37 +677,19 @@ pub fn default_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
     let mut map = BTreeMap::new();
     map.insert(
         "codex".into(),
-        default_agent_profile(AgentSourceMode::File, "Codex", "#FF5B1C", "#2A1B14", "#FFD7C7"),
+        default_agent_profile(AgentSourceMode::File, "Codex", "#0EA5E9", "#132433", "#BAE6FD"),
     );
     map.insert(
         "claude".into(),
-        default_agent_profile(AgentSourceMode::File, "Claude", "#D97706", "#2B2114", "#FDE68A"),
-    );
-    map.insert(
-        "cursor".into(),
-        default_agent_profile(AgentSourceMode::Plugin, "Cursor", "#3B82F6", "#162133", "#BFDBFE"),
-    );
-    map.insert(
-        "opencode".into(),
-        default_agent_profile(AgentSourceMode::Plugin, "OpenCode", "#10B981", "#132923", "#A7F3D0"),
-    );
-    map.insert(
-        "deepseek".into(),
-        default_agent_profile(AgentSourceMode::File, "DeepSeek", "#6366F1", "#1B1D36", "#C7D2FE"),
-    );
-    map.insert(
-        "pi".into(),
-        default_agent_profile(AgentSourceMode::Off, "Pi", "#EC4899", "#2E1726", "#FBCFE8"),
+        default_agent_profile(AgentSourceMode::File, "Claude", "#0EA5E9", "#132433", "#BAE6FD"),
     );
     map.insert(
         "antigravity".into(),
-        default_agent_profile(
-            AgentSourceMode::File,
-            "Antigravity",
-            "#8B5CF6",
-            "#22183A",
-            "#EDE9FE",
-        ),
+        default_agent_profile(AgentSourceMode::File, "AGY", "#0EA5E9", "#132433", "#BAE6FD"),
+    );
+    map.insert(
+        "deepseek".into(),
+        default_agent_profile(AgentSourceMode::File, "Deepseek", "#0EA5E9", "#132433", "#BAE6FD"),
     );
     map
 }
@@ -660,19 +720,20 @@ impl Default for DaemonConfig {
         );
 
         let mut event_presets = BTreeMap::new();
-        event_presets.insert("working".to_string(), None);
-        event_presets.insert("waiting_confirmation".to_string(), None);
-        event_presets.insert("completed".to_string(), None);
-        event_presets.insert("failed".to_string(), None);
-        event_presets.insert("interrupted".to_string(), None);
+        event_presets.insert("completed".to_string(), Some("triad_up".to_string()));
+        event_presets.insert("failed".to_string(), Some("low_warn".to_string()));
+        event_presets.insert(
+            "waiting_confirmation".to_string(),
+            Some("double_beep".to_string()),
+        );
 
         Self {
             schema_version: 1,
             device: DeviceConfig {
                 auto_connect: true,
-                auto_start: true,
+                auto_start: false,
                 auto_time_sync: true,
-                play_connect_beep: true,
+                play_connect_beep: false,
                 firmware_profile: "auto".into(),
                 preferred_uid: None,
             },
@@ -692,14 +753,11 @@ impl Default for DaemonConfig {
                 agent_order: vec![
                     "codex".into(),
                     "claude".into(),
-                    "cursor".into(),
-                    "opencode".into(),
-                    "deepseek".into(),
-                    "pi".into(),
                     "antigravity".into(),
+                    "deepseek".into(),
                 ],
                 agent_profiles: default_agent_profiles(),
-                standby_face_ids: Some(vec![1]),
+                standby_face_ids: Some(vec![0]),
                 state_rules: Some(state_rules),
             },
             hardware_metrics: HardwareMetricsConfig {
@@ -710,9 +768,9 @@ impl Default for DaemonConfig {
             },
             collectors: CollectorsConfig {
                 online_tags_enabled: true,
-                fast_refresh_ms: 2000,
+                fast_refresh_ms: 1000,
                 online_tags: default_online_tags(),
-                selected_tags: Some(vec![1, 7, 8, 6]),
+                selected_tags: Some(vec![1, 2, 3, 4]),
                 custom_ascii_tags: Some(vec![]),
                 weather_city: None,
                 fans_source: None,

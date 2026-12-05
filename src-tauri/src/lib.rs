@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod autostart;
 pub mod bridge;
 pub mod collectors;
 pub mod config;
@@ -74,20 +75,21 @@ fn get_daemon_config(state: State<'_, Arc<AppState>>) -> DaemonConfig {
     state.get_config()
 }
 
-#[tauri::command]
-fn save_daemon_config(
-    state: State<'_, Arc<AppState>>,
-    config: DaemonConfig,
-) -> Result<DaemonConfig, String> {
-    let prev = state.get_config();
-    let saved = state.update_config(config).map_err(|e| e.to_string())?;
+fn apply_config_side_effects(
+    state: &Arc<AppState>,
+    prev: &DaemonConfig,
+    saved: &DaemonConfig,
+) -> Result<(), String> {
+    if prev.device.auto_start != saved.device.auto_start {
+        autostart::sync_autostart(saved.device.auto_start)?;
+    }
     if prev.agent_runtime.enabled != saved.agent_runtime.enabled
         || prev.agent_runtime.runtime_dir != saved.agent_runtime.runtime_dir
     {
         state.ingress.trigger_reconnect();
     }
     state.scripts.trigger_refresh();
-    let state_bg = Arc::clone(state.inner());
+    let state_bg = Arc::clone(state);
     let saved_bg = saved.clone();
     // 异步在后台线程同步在线标签，绝不阻塞 UI 输入与配置保存
     std::thread::spawn(move || {
@@ -108,6 +110,56 @@ fn save_daemon_config(
             }
         }
     });
+    Ok(())
+}
+
+#[tauri::command]
+fn save_daemon_config(
+    state: State<'_, Arc<AppState>>,
+    config: DaemonConfig,
+) -> Result<DaemonConfig, String> {
+    let prev = state.get_config();
+    if prev.device.auto_start != config.device.auto_start {
+        // 先校验并同步系统开机自启，避免注册表失败但配置已落盘的不一致
+        autostart::sync_autostart(config.device.auto_start)?;
+    }
+    let saved = state.update_config(config).map_err(|e| e.to_string())?;
+    // auto_start 已在上方同步，这里把 prev.auto_start 设为相同值避免重复写入
+    let mut prev_synced = prev;
+    prev_synced.device.auto_start = saved.device.auto_start;
+    apply_config_side_effects(state.inner(), &prev_synced, &saved)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn export_daemon_config_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let cfg = state.get_config();
+    serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化配置失败: {e}"))
+}
+
+#[tauri::command]
+fn import_daemon_config_json(
+    state: State<'_, Arc<AppState>>,
+    json_text: String,
+) -> Result<DaemonConfig, String> {
+    let trimmed = json_text.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Err("导入的配置文件内容为空".to_string());
+    }
+    let parsed: DaemonConfig =
+        serde_json::from_str(trimmed).map_err(|e| format!("配置文件 JSON 格式无效: {e}"))?;
+    let prev = state.get_config();
+    let saved = state.update_config(parsed).map_err(|e| e.to_string())?;
+    apply_config_side_effects(state.inner(), &prev, &saved)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+fn reset_daemon_config(state: State<'_, Arc<AppState>>) -> Result<DaemonConfig, String> {
+    let prev = state.get_config();
+    let default_cfg = DaemonConfig::default();
+    let saved = state.update_config(default_cfg).map_err(|e| e.to_string())?;
+    apply_config_side_effects(state.inner(), &prev, &saved)?;
     Ok(saved)
 }
 
@@ -759,6 +811,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_daemon_config,
             save_daemon_config,
+            export_daemon_config_json,
+            import_daemon_config_json,
+            reset_daemon_config,
             get_runtime_summary,
             list_serial_ports,
             connect_serial_port,
@@ -805,7 +860,16 @@ pub fn run() {
         ])
         .setup(move |app| {
             tray::setup_tray(app.handle())?;
-            open_or_focus_settings_window(app.handle())?;
+
+            // 若用户已开启开机自启，启动时刷新一次注册表路径（兼容更新/移动安装路径）
+            if daemon_state.get_config().device.auto_start {
+                let _ = autostart::sync_autostart(true);
+            }
+
+            // 仅在非 `--silent`（非开机静默自启）模式下自动弹出设置窗
+            if !autostart::is_silent_launch() {
+                open_or_focus_settings_window(app.handle())?;
+            }
 
             bridge::spawn_local_bridge_server(Arc::clone(&daemon_state));
 

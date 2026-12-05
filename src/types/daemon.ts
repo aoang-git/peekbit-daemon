@@ -119,6 +119,7 @@ export interface AgentProfileConfig {
   mode: AgentSourceMode;
   label: string;
   dotColor: string;
+  dotFollowBarColor?: boolean;
   chipBgColor?: string;
   chipFgColor?: string;
   timerChipBgColor?: string;
@@ -131,6 +132,7 @@ export interface AgentProfileConfig {
 export interface AgentGlobalOverrideConfig {
   enabled: boolean;
   dotColor: string;
+  dotFollowBarColor?: boolean;
   chipBgColor?: string;
   chipFgColor?: string;
   timerChipBgColor?: string;

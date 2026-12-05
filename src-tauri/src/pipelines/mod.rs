@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::alerts::{AlertsEngine, BuzzerTriggerResult};
 use crate::config::{AgentProfileConfig, AgentSourceMode, DaemonConfig};
-use crate::device::{ConnectedDeviceSnapshot, DeviceManager};
+use crate::device::{ConnectedDeviceSnapshot, DeviceManager, HardwareFaceResources};
 use crate::ingress::AgentIngressManager;
 use crate::protocol::ufw1::{
     hex_to_rgb565, normalize_face_wire_id, StatusChipSpec, StatusSetV2Params,
@@ -681,12 +681,14 @@ impl AgentArbitratorPipeline {
                     return;
                 }
 
+                let hw_faces = device.get_hardware_face_resources(false);
                 let params = build_status_params(
                     &win,
                     source_epoch,
                     status_instance_id,
                     lease_ms,
                     supports_custom_agent,
+                    Some(&hw_faces),
                 );
 
                 match device.push_agent_status(&params) {
@@ -1303,6 +1305,7 @@ fn arbitrate_winner(
     if cfg.agent_runtime.global_override.enabled {
         let go = &cfg.agent_runtime.global_override;
         chosen_profile.dot_color = go.dot_color.clone();
+        chosen_profile.dot_follow_bar_color = go.dot_follow_bar_color;
         chosen_profile.chip_bg_color = go.chip_bg_color.clone();
         chosen_profile.chip_fg_color = go.chip_fg_color.clone();
         chosen_profile.states = go.states.clone();
@@ -1335,6 +1338,11 @@ fn arbitrate_winner(
         .map(|v| format!("{v:?}"))
         .unwrap_or_else(|| "auto".to_string());
 
+    let effective_dot_hex = if chosen_profile.dot_follow_bar_color {
+        bar_hex
+    } else {
+        chosen_profile.dot_color.as_str()
+    };
     let custom_title_sig = state_override
         .and_then(|o| o.custom_title.as_deref())
         .unwrap_or("");
@@ -1344,7 +1352,7 @@ fn arbitrate_winner(
         chosen_rec.session_id,
         chosen_rec.state.as_key(),
         formatted_label,
-        chosen_profile.dot_color,
+        effective_dot_hex,
         chosen_profile.chip_bg_color.as_deref().unwrap_or(""),
         chosen_profile.chip_fg_color.as_deref().unwrap_or(""),
         bar_hex,
@@ -1467,22 +1475,49 @@ fn format_elapsed_chip_text(elapsed_sec: u32) -> String {
     }
 }
 
+fn is_face_available_on_device(wire_id: u32, hw_faces: Option<&HardwareFaceResources>) -> bool {
+    // AUTO 与 RANDOM 始终有效
+    if wire_id == 0x0000_0000 || wire_id == 0xFFFF_FFFF {
+        return true;
+    }
+    let Some(res) = hw_faces else {
+        return true;
+    };
+    if !res.synced_from_device {
+        return true;
+    }
+    // 自定义表情槽位 0x03000001..=0x03000020：仅当该槽位已上传（存在且 frame_count > 0）时有效
+    if (0x0300_0001..=0x0300_0020).contains(&wire_id) {
+        return res
+            .media_slots
+            .iter()
+            .any(|s| s.wire_id == wire_id && s.frame_count > 0);
+    }
+    // 内置表情/图标（0x01xxxxxx / 0x02xxxxxx）：若设备已返回目录则校验存在性
+    if ((wire_id >> 24) == 0x01 || (wire_id >> 24) == 0x02) && !res.builtin_faces.is_empty() {
+        return res.builtin_faces.iter().any(|f| f.wire_id == wire_id);
+    }
+    true
+}
+
 fn build_status_params(
     win: &ArbitrationWinner,
     source_epoch: u32,
     status_instance_id: u32,
     lease_ms: u16,
     supports_custom_agent: bool,
+    hw_faces: Option<&HardwareFaceResources>,
 ) -> StatusSetV2Params {
     let state_rule = win.profile.states.get(win.state.as_key());
 
     // 支持完整 wire_id（自定义图片/GIF 槽位 0x03000001..=0x03000020、内置表情 0x01xxxxxx、内置图标 0x02xxxxxx、AUTO 0、RANDOM 0xFFFFFFFF）
-    // 同时兼容旧配置短槽位号 1..=32；为空则回退 AUTO (0x0000_0000)
+    // 同时兼容旧配置短槽位号 1..=32；若目标表情不存在或为空，始终回退 AUTO (0x0000_0000) 保底
     let action_ids: Vec<u32> = match state_rule.and_then(|r| r.face_ids.as_ref()) {
         Some(items) if !items.is_empty() => {
             let mapped: Vec<u32> = items
                 .iter()
                 .filter_map(|&raw| normalize_face_wire_id(raw))
+                .filter(|&wid| is_face_available_on_device(wid, hw_faces))
                 .take(16)
                 .collect();
             if mapped.is_empty() {
@@ -1494,7 +1529,15 @@ fn build_status_params(
         _ => vec![0x0000_0000],
     };
 
-    let dot_rgb565 = Some(hex_to_rgb565(&win.profile.dot_color));
+    let bar_hex = state_rule
+        .and_then(|r| r.bar_color.as_deref())
+        .unwrap_or_else(|| win.state.default_bar_hex());
+    let effective_dot_hex = if win.profile.dot_follow_bar_color {
+        bar_hex
+    } else {
+        win.profile.dot_color.as_str()
+    };
+    let dot_rgb565 = Some(hex_to_rgb565(effective_dot_hex));
     let chip_style = match (
         win.profile.chip_bg_color.as_deref().map(hex_to_rgb565),
         win.profile.chip_fg_color.as_deref().map(hex_to_rgb565),
@@ -1503,9 +1546,6 @@ fn build_status_params(
         _ => None,
     };
 
-    let bar_hex = state_rule
-        .and_then(|r| r.bar_color.as_deref())
-        .unwrap_or_else(|| win.state.default_bar_hex());
     let status_bar = Some((hex_to_rgb565(bar_hex), 0u8, 0u8));
 
     let status_text = match (
@@ -1625,9 +1665,10 @@ mod tests {
     fn tool_finished_does_not_end_turn_and_approval_preempts_working() {
         let pipe = AgentArbitratorPipeline::new();
         let mut cfg = DaemonConfig::default();
-        if let Some(pi) = cfg.agent_runtime.agent_profiles.get_mut("pi") {
-            pi.mode = AgentSourceMode::File;
-        }
+        let mut pi_prof = cfg.agent_runtime.agent_profiles.get("codex").unwrap().clone();
+        pi_prof.label = "Pi".to_string();
+        pi_prof.mode = AgentSourceMode::File;
+        cfg.agent_runtime.agent_profiles.insert("pi".to_string(), pi_prof);
 
         // Pi 执行工具结束不应进入 completed，仍保持 working
         pipe.ingest_fact(

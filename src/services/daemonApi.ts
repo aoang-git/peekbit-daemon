@@ -39,20 +39,21 @@ function makeDefaultProfile(
     mode,
     label,
     dotColor,
+    dotFollowBarColor: true,
     chipBgColor,
     chipFgColor,
     states: {
-      working: { faceIds: [1], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+      working: { faceIds: [0], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
       waiting_confirmation: {
-        faceIds: [2],
+        faceIds: [0],
         barColor: '#F5A524',
         maxDisplaySeconds: 0,
         staleTimeoutSeconds: 1800,
       },
-      completed: { faceIds: [3], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
-      failed: { faceIds: [4], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+      completed: { faceIds: [0], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
+      failed: { faceIds: [0], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
       interrupted: {
-        faceIds: [4],
+        faceIds: [0],
         barColor: '#A855F7',
         maxDisplaySeconds: 10,
         staleTimeoutSeconds: 0,
@@ -65,7 +66,7 @@ let mockConfig: DaemonConfig = {
   schemaVersion: 1,
   device: {
     autoConnect: true,
-    autoStart: true,
+    autoStart: false,
     autoTimeSync: true,
     playConnectBeep: true,
     firmwareProfile: 'auto',
@@ -108,16 +109,36 @@ let mockConfig: DaemonConfig = {
   },
   collectors: {
     onlineTagsEnabled: true,
-    fastRefreshMs: 2000,
+    fastRefreshMs: 1000,
     onlineTags: [
-      { id: 'tag-date', kind: 'date', enabled: true, bgColor: '#FF4D4F', fgColor: '#FFFFFF' },
-      { id: 'tag-ip', kind: 'ip', enabled: true, bgColor: '#1890FF', fgColor: '#FFFFFF' },
-      { id: 'tag-net', kind: 'net', enabled: true, bgColor: '#16B364', fgColor: '#FFFFFF' },
-      { id: 'tag-sys', kind: 'sys_load', enabled: true, bgColor: '#FF6B2B', fgColor: '#FFFFFF' },
+      {
+        id: 'tag-ip',
+        kind: 'ip',
+        enabled: true,
+        bgColor: '#2B4C59',
+        fgColor: '#E0F2FE',
+        format: { mode: 'compact' },
+      },
+      {
+        id: 'tag-net',
+        kind: 'net',
+        enabled: true,
+        bgColor: '#FF6B2B',
+        fgColor: '#FFFFFF',
+        format: { mode: 'auto', primaryPrefix: '↑ ', secondaryPrefix: '↓ ', suffix: '' },
+      },
+      {
+        id: 'tag-sys',
+        kind: 'sys_load',
+        enabled: true,
+        bgColor: '#1890FF',
+        fgColor: '#FFFFFF',
+        format: { mode: 'rotate', rotateSec: 5 },
+      },
     ],
-    selectedTags: [1, 7, 8, 6],
-    customAsciiTags: ['KEEP SHIPPING'],
-    weatherCity: '上海',
+    selectedTags: [1, 2, 3, 4],
+    customAsciiTags: [],
+    weatherCity: null,
     fansSource: null,
   },
   alerts: {
@@ -675,4 +696,27 @@ export async function onRuntimeManageProgress(
 ): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   return listen<RuntimeManageProgressEvent>('runtime-manage-progress', (event) => cb(event.payload));
+}
+
+export async function exportDaemonConfigJson(): Promise<string> {
+  if (!isTauri()) {
+    return JSON.stringify(mockConfig, null, 2);
+  }
+  return invoke<string>('export_daemon_config_json');
+}
+
+export async function importDaemonConfigJson(jsonText: string): Promise<DaemonConfig> {
+  if (!isTauri()) {
+    const parsed = JSON.parse(jsonText) as DaemonConfig;
+    mockConfig = structuredClone(parsed);
+    return structuredClone(mockConfig);
+  }
+  return invoke<DaemonConfig>('import_daemon_config_json', { jsonText });
+}
+
+export async function resetDaemonConfig(): Promise<DaemonConfig> {
+  if (!isTauri()) {
+    return structuredClone(mockConfig);
+  }
+  return invoke<DaemonConfig>('reset_daemon_config');
 }

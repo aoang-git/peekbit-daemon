@@ -6,6 +6,7 @@ import {
   Bot,
   Clock,
   ExternalLink,
+  HardDriveDownload,
   Minus,
   Monitor,
   Moon,
@@ -16,6 +17,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { ConfigBackupModal } from './components/ConfigBackupModal';
 import { DaemonUpdateModal } from './components/DaemonUpdateModal';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { WorkspaceBoardCard } from './components/WorkspaceBoardCard';
@@ -110,7 +112,8 @@ export default function App() {
   const [hwDirty, setHwDirty] = useState(false);
   const [hwFeedback, setHwFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
-  // 软件自动更新状态
+  // 软件自动更新与配置备份状态
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -477,31 +480,42 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-2 flex items-center justify-between gap-1.5 px-2.5 pt-2">
-          <span className="font-mono-num text-[11px] text-slate-500">
+        <div className="mt-2 flex items-center justify-between gap-1 px-2 pt-2">
+          <span className="truncate font-mono-num text-[11px] text-slate-500">
             v{summary.daemonVersion} {saveHint ? `· ${saveHint}` : ''}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              setUpdateModalOpen(true);
-              if (!updateInfo && !updateChecking) {
-                void runCheckDaemonUpdate(false);
-              }
-            }}
-            title={updateInfo?.hasUpdate ? `发现新版本 v${updateInfo.latestVersion}` : '检查软件更新'}
-            className={`relative flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-              updateInfo?.hasUpdate
-                ? 'bg-[#ff5b1c]/12 text-[#d94a12] hover:bg-[#ff5b1c]/20'
-                : 'text-slate-500 hover:bg-white/60 hover:text-slate-800'
-            }`}
-          >
-            <ArrowUpCircle className="h-3 w-3" />
-            <span>{updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : '更新'}</span>
-            {updateInfo?.hasUpdate && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[#ff5b1c]" />
-            )}
-          </button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => setBackupModalOpen(true)}
+              title="配置导入 / 导出备份"
+              className="flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-white/60 hover:text-slate-800"
+            >
+              <HardDriveDownload className="h-3 w-3" />
+              <span>备份</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUpdateModalOpen(true);
+                if (!updateInfo && !updateChecking) {
+                  void runCheckDaemonUpdate(false);
+                }
+              }}
+              title={updateInfo?.hasUpdate ? `发现新版本 v${updateInfo.latestVersion}` : '检查软件更新'}
+              className={`relative flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                updateInfo?.hasUpdate
+                  ? 'bg-[#ff5b1c]/12 text-[#d94a12] hover:bg-[#ff5b1c]/20'
+                  : 'text-slate-500 hover:bg-white/60 hover:text-slate-800'
+              }`}
+            >
+              <ArrowUpCircle className="h-3 w-3" />
+              <span>{updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : '更新'}</span>
+              {updateInfo?.hasUpdate && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[#ff5b1c]" />
+              )}
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1487,6 +1501,16 @@ export default function App() {
           {activeTab === 'fonts' && <FontCharsetPanel summary={summary} />}
         </main>
       </div>
+
+      <ConfigBackupModal
+        open={backupModalOpen}
+        onClose={() => setBackupModalOpen(false)}
+        onConfigReplaced={(next) => {
+          setConfig(next);
+          setSaveHint('已导入');
+          window.setTimeout(() => setSaveHint(''), 2000);
+        }}
+      />
 
       <DaemonUpdateModal
         open={updateModalOpen}
