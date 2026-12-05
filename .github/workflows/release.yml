@@ -37,6 +37,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
+          # Secret 末尾若带入换行，Tauri 解码会报 Invalid symbol 10（offset = key 长度）
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             Write-Host "::error title=Missing secret::缺少仓库 Secret TAURI_SIGNING_PRIVATE_KEY。请到 Settings -> Secrets and variables -> Actions 新建，值为本机 ~/.tauri/peekbit-daemon.key 的全部内容。"
             exit 1
@@ -103,6 +105,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # 同样先 Trim，避免粘贴 Secret 时带入首尾换行导致签名失败
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "Missing repository secret: TAURI_SIGNING_PRIVATE_KEY"
           }
