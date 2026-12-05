@@ -62,6 +62,7 @@ export interface TagPreviewResult {
 export interface OnlineTagItem {
   id: string;
   kind: OnlineTagKind;
+  name?: string;
   enabled: boolean;
   bgColor: string;
   fgColor: string;

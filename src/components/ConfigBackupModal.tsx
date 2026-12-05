@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Copy, Download, HardDriveDownload, RotateCcw, Upload, X } from 'lucide-react';
 import {
   exportDaemonConfigJson,
+  exportDaemonConfigToFile,
   importDaemonConfigJson,
   resetDaemonConfig,
 } from '../services/daemonApi';
@@ -11,12 +12,6 @@ interface ConfigBackupModalProps {
   open: boolean;
   onClose: () => void;
   onConfigReplaced: (next: DaemonConfig) => void;
-}
-
-function formatStamp(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
 export function ConfigBackupModal({
@@ -35,17 +30,10 @@ export function ConfigBackupModal({
     setBusy('export');
     setFeedback(null);
     try {
-      const json = await exportDaemonConfigJson();
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `peekbit-daemon-config-${formatStamp()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setFeedback({ text: '已导出当前配置为 JSON 文件' });
+      const savedPath = await exportDaemonConfigToFile();
+      if (savedPath) {
+        setFeedback({ text: `已导出配置到：${savedPath}` });
+      }
     } catch (e) {
       setFeedback({ text: `导出失败: ${String(e)}`, isError: true });
     } finally {

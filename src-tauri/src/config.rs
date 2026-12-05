@@ -384,6 +384,9 @@ pub struct OnlineTagFormat {
 pub struct OnlineTagItem {
     pub id: String,
     pub kind: String, // date | week | lunar | ip | net | sys_load | weather | bilibili | github | custom
+    /// 可选显示名称（供上位机列表辨识，尤其适用于多个自定义/脚本标签）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub enabled: bool,
     pub bg_color: String,
     pub fg_color: String,
@@ -428,6 +431,7 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
         OnlineTagItem {
             id: "tag-ip".into(),
             kind: "ip".into(),
+            name: None,
             enabled: true,
             bg_color: "#2B4C59".into(),
             fg_color: "#E0F2FE".into(),
@@ -442,6 +446,7 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
         OnlineTagItem {
             id: "tag-net".into(),
             kind: "net".into(),
+            name: None,
             enabled: true,
             bg_color: "#FF6B2B".into(),
             fg_color: "#FFFFFF".into(),
@@ -459,6 +464,7 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
         OnlineTagItem {
             id: "tag-sys".into(),
             kind: "sys_load".into(),
+            name: None,
             enabled: true,
             bg_color: "#1890FF".into(),
             fg_color: "#FFFFFF".into(),

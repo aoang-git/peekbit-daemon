@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Activity,
-  ArrowUpCircle,
   Bell,
   Bot,
   Clock,
   ExternalLink,
   HardDriveDownload,
+  Loader2,
   Minus,
   Monitor,
   Moon,
@@ -18,7 +19,6 @@ import {
   X,
 } from 'lucide-react';
 import { ConfigBackupModal } from './components/ConfigBackupModal';
-import { DaemonUpdateModal } from './components/DaemonUpdateModal';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { WorkspaceBoardCard } from './components/WorkspaceBoardCard';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
@@ -26,15 +26,16 @@ import { AlertsSettingsPanel } from './features/AlertsSettingsPanel';
 import { FontCharsetPanel } from './features/FontCharsetPanel';
 import { OnlineTagsPanel } from './features/OnlineTagsPanel';
 import {
+  applyDownloadedDaemonUpdate,
   applyHardwareDisplaySettings,
   checkDaemonUpdate,
   connectSerialPort,
   disconnectDevice,
+  downloadDaemonUpdate,
   getDaemonConfig,
   getHardwareDisplaySettings,
   getHardwareFontResources,
   getRuntimeSummary,
-  installDaemonUpdate,
   listSerialPorts,
   onDaemonUpdateProgress,
   onTrayCheckUpdate,
@@ -50,7 +51,6 @@ import type {
   DaemonConfig,
   DaemonRuntimeSummary,
   DaemonUpdateInfo,
-  DaemonUpdateProgressEvent,
   FirmwareProfileSelection,
   HardwareDisplaySettings,
   HardwareFontResources,
@@ -114,45 +114,48 @@ export default function App() {
 
   // 软件自动更新与配置备份状态
   const [backupModalOpen, setBackupModalOpen] = useState(false);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateStage, setUpdateStage] = useState<
+    'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing'
+  >('idle');
   const [updateInfo, setUpdateInfo] = useState<DaemonUpdateInfo | null>(null);
-  const [updateProgress, setUpdateProgress] = useState<DaemonUpdateProgressEvent | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
 
-  const runCheckDaemonUpdate = async (silent = false) => {
-    if (!silent) {
-      setUpdateChecking(true);
-      setUpdateError(null);
-    }
+  const runCheckDaemonUpdate = async () => {
+    setUpdateStage((cur) =>
+      cur === 'downloading' || cur === 'ready' || cur === 'installing' ? cur : 'checking',
+    );
     try {
       const info = await checkDaemonUpdate();
       setUpdateInfo(info);
-    } catch (e) {
-      if (!silent) {
-        setUpdateError(String(e));
-      }
-    } finally {
-      if (!silent) {
-        setUpdateChecking(false);
-      }
+      setUpdateStage((cur) => {
+        if (cur === 'downloading' || cur === 'ready' || cur === 'installing') return cur;
+        return info.hasUpdate ? 'available' : 'idle';
+      });
+    } catch {
+      setUpdateStage((cur) => (cur === 'checking' ? 'idle' : cur));
     }
   };
 
-  const handleInstallDaemonUpdate = async () => {
-    setUpdateInstalling(true);
-    setUpdateError(null);
-    setUpdateProgress({
-      stage: 'checking',
-      downloadedBytes: 0,
-      message: '正在准备下载更新…',
-    });
+  const handleDownloadDaemonUpdate = async () => {
+    setUpdateStage('downloading');
+    setUpdatePercent(null);
     try {
-      await installDaemonUpdate();
+      await downloadDaemonUpdate();
+      setUpdatePercent(100);
+      setUpdateStage('ready');
     } catch (e) {
-      setUpdateError(String(e));
-      setUpdateInstalling(false);
+      setUpdateStage('available');
+      showFeedback(`下载更新失败: ${String(e)}`, true);
+    }
+  };
+
+  const handleApplyDownloadedUpdate = async () => {
+    setUpdateStage('installing');
+    try {
+      await applyDownloadedDaemonUpdate();
+    } catch (e) {
+      setUpdateStage('ready');
+      showFeedback(`安装更新失败: ${String(e)}`, true);
     }
   };
 
@@ -160,25 +163,28 @@ export default function App() {
     let unlistenProgress: (() => void) | null = null;
     let unlistenTray: (() => void) | null = null;
     void onDaemonUpdateProgress((ev) => {
-      setUpdateProgress(ev);
-      if (ev.stage === 'error') {
-        setUpdateError(ev.message);
-        setUpdateInstalling(false);
+      if (ev.stage === 'downloading') {
+        setUpdateStage('downloading');
+        if (ev.percent != null) setUpdatePercent(ev.percent);
+      } else if (ev.stage === 'downloaded') {
+        setUpdatePercent(100);
+        setUpdateStage('ready');
+      } else if (ev.stage === 'installing' || ev.stage === 'restarting') {
+        setUpdateStage('installing');
+      } else if (ev.stage === 'error') {
+        setUpdateStage((cur) => (cur === 'downloading' ? 'available' : 'idle'));
       }
     }).then((fn) => {
       unlistenProgress = fn;
     });
     void onTrayCheckUpdate(() => {
-      setUpdateModalOpen(true);
-      void runCheckDaemonUpdate(false);
+      void runCheckDaemonUpdate();
     }).then((fn) => {
       unlistenTray = fn;
     });
-    const timer = window.setTimeout(() => {
-      void runCheckDaemonUpdate(true);
-    }, 2500);
+    // 启动时自动检查一次更新
+    void runCheckDaemonUpdate();
     return () => {
-      window.clearTimeout(timer);
       unlistenProgress?.();
       unlistenTray?.();
     };
@@ -436,8 +442,31 @@ export default function App() {
     );
   }
 
+  const handleRootMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || e.detail >= 2) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    // 跳过按钮、输入控件、可选中文本或拖拽卡片等交互区域，其余空白处均可自由拖动窗口
+    if (
+      target.closest(
+        'button, a, input, textarea, select, label, [role="button"], [contenteditable="true"], .select-text, [data-no-drag]',
+      )
+    ) {
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__)
+    ) {
+      void getCurrentWindow().startDragging();
+    }
+  };
+
   return (
-    <div className="flex h-full w-full overflow-hidden text-[13px] text-[#181a1f]">
+    <div
+      onMouseDown={handleRootMouseDown}
+      className="flex h-full w-full overflow-hidden text-[13px] text-[#181a1f]"
+    >
       {/* 左侧导航栏（对齐 Win11 Mica 视觉稿） */}
       <aside className="mica-sidebar flex w-[200px] shrink-0 flex-col px-3 pb-4 pt-3">
         <div
@@ -480,42 +509,109 @@ export default function App() {
           })}
         </nav>
 
-        <div className="mt-2 flex items-center justify-between gap-1 px-2 pt-2">
-          <span className="truncate font-mono-num text-[11px] text-slate-500">
-            v{summary.daemonVersion} {saveHint ? `· ${saveHint}` : ''}
-          </span>
-          <div className="flex shrink-0 items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setBackupModalOpen(true)}
-              title="配置导入 / 导出备份"
-              className="flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-white/60 hover:text-slate-800"
-            >
-              <HardDriveDownload className="h-3 w-3" />
-              <span>备份</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUpdateModalOpen(true);
-                if (!updateInfo && !updateChecking) {
-                  void runCheckDaemonUpdate(false);
+        <div className="mt-2 flex items-center justify-between gap-1.5 px-2 pt-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {updateStage === 'idle' || updateStage === 'checking' ? (
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (updateStage === 'idle') void runCheckDaemonUpdate();
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && updateStage === 'idle') {
+                    e.preventDefault();
+                    void runCheckDaemonUpdate();
+                  }
+                }}
+                title={updateStage === 'checking' ? '正在检查更新…' : '点击检查更新'}
+                className="inline-flex cursor-pointer select-none items-center gap-1.5 font-mono-num text-[11px] text-slate-500 transition-colors hover:text-slate-800"
+              >
+                <span className="truncate">
+                  v{summary.daemonVersion}
+                  {saveHint ? ` · ${saveHint}` : ''}
+                </span>
+                {updateStage === 'checking' && (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-slate-500" />
+                )}
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={updateStage === 'downloading' || updateStage === 'installing'}
+                onClick={() => {
+                  if (updateStage === 'available') {
+                    void handleDownloadDaemonUpdate();
+                  } else if (updateStage === 'ready') {
+                    void handleApplyDownloadedUpdate();
+                  }
+                }}
+                title={
+                  updateStage === 'available'
+                    ? `发现新版本 v${updateInfo?.latestVersion ?? ''}，点击开始下载${
+                        updateInfo?.notes ? `\n${updateInfo.notes}` : ''
+                      }`
+                    : updateStage === 'downloading'
+                      ? `正在下载 v${updateInfo?.latestVersion ?? ''}${
+                          updatePercent != null ? ` (${updatePercent}%)` : ''
+                        }`
+                      : updateStage === 'ready'
+                        ? `v${updateInfo?.latestVersion ?? ''} 已就绪，点击立即安装并重启`
+                        : '正在安装更新…'
                 }
-              }}
-              title={updateInfo?.hasUpdate ? `发现新版本 v${updateInfo.latestVersion}` : '检查软件更新'}
-              className={`relative flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                updateInfo?.hasUpdate
-                  ? 'bg-[#ff5b1c]/12 text-[#d94a12] hover:bg-[#ff5b1c]/20'
-                  : 'text-slate-500 hover:bg-white/60 hover:text-slate-800'
-              }`}
-            >
-              <ArrowUpCircle className="h-3 w-3" />
-              <span>{updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : '更新'}</span>
-              {updateInfo?.hasUpdate && (
-                <span className="h-1.5 w-1.5 rounded-full bg-[#ff5b1c]" />
-              )}
-            </button>
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#d94a12] px-2.5 py-0.5 text-[11px] font-semibold text-white shadow-xs transition-colors hover:bg-[#c2410c] disabled:cursor-default disabled:opacity-90"
+              >
+                <span>
+                  {updateStage === 'available'
+                    ? '有新版本'
+                    : updateStage === 'downloading'
+                      ? '下载中'
+                      : updateStage === 'ready'
+                        ? '立即安装'
+                        : '安装中…'}
+                </span>
+                {updateStage === 'downloading' && (
+                  <svg
+                    className={`h-3.5 w-3.5 shrink-0 ${updatePercent == null ? 'animate-spin' : '-rotate-90'}`}
+                    viewBox="0 0 16 16"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5.5"
+                      fill="none"
+                      stroke="rgba(255,255,255,0.3)"
+                      strokeWidth="2"
+                    />
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="5.5"
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeDasharray={2 * Math.PI * 5.5}
+                      strokeDashoffset={
+                        2 * Math.PI * 5.5 * (1 - (updatePercent != null ? updatePercent / 100 : 0.28))
+                      }
+                    />
+                  </svg>
+                )}
+              </button>
+            )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setBackupModalOpen(true)}
+            title="配置导入 / 导出备份"
+            className="flex shrink-0 cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium text-slate-500 transition-colors hover:bg-white/60 hover:text-slate-800"
+          >
+            <HardDriveDownload className="h-3 w-3" />
+            <span>备份</span>
+          </button>
         </div>
       </aside>
 
@@ -1510,19 +1606,6 @@ export default function App() {
           setSaveHint('已导入');
           window.setTimeout(() => setSaveHint(''), 2000);
         }}
-      />
-
-      <DaemonUpdateModal
-        open={updateModalOpen}
-        currentVersion={summary.daemonVersion}
-        checking={updateChecking}
-        installing={updateInstalling}
-        info={updateInfo}
-        progress={updateProgress}
-        error={updateError}
-        onClose={() => setUpdateModalOpen(false)}
-        onCheck={() => void runCheckDaemonUpdate(false)}
-        onInstall={() => void handleInstallDaemonUpdate()}
       />
     </div>
   );

@@ -650,6 +650,16 @@ export async function installDaemonUpdate(): Promise<void> {
   await invoke('install_daemon_update');
 }
 
+export async function downloadDaemonUpdate(): Promise<string> {
+  if (!isTauri()) return '0.1.0';
+  return invoke<string>('download_daemon_update');
+}
+
+export async function applyDownloadedDaemonUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('apply_downloaded_daemon_update');
+}
+
 export async function onDaemonUpdateProgress(
   cb: (ev: DaemonUpdateProgressEvent) => void,
 ): Promise<UnlistenFn> {
@@ -703,6 +713,23 @@ export async function exportDaemonConfigJson(): Promise<string> {
     return JSON.stringify(mockConfig, null, 2);
   }
   return invoke<string>('export_daemon_config_json');
+}
+
+export async function exportDaemonConfigToFile(): Promise<string | null> {
+  if (!isTauri()) {
+    const json = JSON.stringify(mockConfig, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'peekbit-daemon-config.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return 'peekbit-daemon-config.json';
+  }
+  return invoke<string | null>('export_daemon_config_to_file');
 }
 
 export async function importDaemonConfigJson(jsonText: string): Promise<DaemonConfig> {

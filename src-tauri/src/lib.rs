@@ -138,6 +138,32 @@ fn export_daemon_config_json(state: State<'_, Arc<AppState>>) -> Result<String, 
 }
 
 #[tauri::command]
+async fn export_daemon_config_to_file(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    let cfg = state.get_config();
+    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化配置失败: {e}"))?;
+    let default_name = format!(
+        "peekbit-daemon-config-{}.json",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    tokio::task::spawn_blocking(move || {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("导出 PeekBit Daemon 配置备份")
+            .set_file_name(&default_name)
+            .add_filter("JSON 配置文件", &["json"])
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, json.as_bytes()).map_err(|e| format!("写入备份文件失败: {e}"))?;
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| format!("导出任务异常: {e}"))?
+}
+
+#[tauri::command]
 fn import_daemon_config_json(
     state: State<'_, Arc<AppState>>,
     json_text: String,
@@ -758,6 +784,20 @@ async fn install_daemon_update(
 }
 
 #[tauri::command]
+async fn download_daemon_update(app: AppHandle) -> Result<String, String> {
+    updater::download_daemon_update(&app).await
+}
+
+#[tauri::command]
+async fn apply_downloaded_daemon_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let app_state = Arc::clone(state.inner());
+    updater::apply_downloaded_daemon_update(&app, &app_state).await
+}
+
+#[tauri::command]
 async fn check_runtime_update(
     state: State<'_, Arc<AppState>>,
 ) -> Result<updater::RuntimeUpdateInfo, String> {
@@ -812,6 +852,7 @@ pub fn run() {
             get_daemon_config,
             save_daemon_config,
             export_daemon_config_json,
+            export_daemon_config_to_file,
             import_daemon_config_json,
             reset_daemon_config,
             get_runtime_summary,
@@ -850,6 +891,8 @@ pub fn run() {
             sync_registry,
             check_daemon_update,
             install_daemon_update,
+            download_daemon_update,
+            apply_downloaded_daemon_update,
             check_runtime_update,
             install_or_update_runtime,
             uninstall_runtime,

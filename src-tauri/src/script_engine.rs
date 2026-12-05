@@ -355,13 +355,27 @@ const http = {
     return this.request({ method: "POST", url, body, headers });
   }
 };
+function httpGet(url, headers) {
+  const res = http.get(url, headers);
+  if (!res.ok) {
+    throw new Error("接口返回 HTTP " + res.status);
+  }
+  return res.text;
+}
+function httpPost(url, body, headers) {
+  const res = http.post(url, body, headers);
+  if (!res.ok) {
+    throw new Error("接口返回 HTTP " + res.status);
+  }
+  return res.text;
+}
 "#;
         ctx.eval::<(), _>(bootstrap)
             .catch(&ctx)
             .map_err(|e| format_caught_error(e))?;
 
         let wrapped = format!(
-            "(function(){{\nconst __pb_out = (function(){{\n{code}\n}})();\nif (__pb_out === undefined || __pb_out === null) return JSON.stringify({{ empty: true }});\nreturn JSON.stringify({{ value: String(__pb_out) }});\n}})()"
+            "(function(){{\nconst __pb_out = (function(){{\n{code}\n;if (typeof main === \"function\") return main();\n}})();\nif (__pb_out === undefined || __pb_out === null) return JSON.stringify({{ empty: true }});\nreturn JSON.stringify({{ value: String(__pb_out) }});\n}})()"
         );
 
         ctx.eval::<String, _>(wrapped)
@@ -694,6 +708,22 @@ mod tests {
         assert!(out.value.is_none());
         assert_eq!(out.status_tone, "error");
         assert!(out.status_text.contains("仅允许 http:// 或 https://"));
+    }
+
+    #[test]
+    fn js_supports_main_function_and_http_get_alias() {
+        let client = test_client();
+        let out = execute_js_script(
+            &client,
+            r#"
+function main() {
+  if (typeof httpGet !== "function") throw new Error("missing httpGet");
+  return "USD 7.25";
+}
+"#,
+        );
+        assert_eq!(out.value.as_deref(), Some("USD 7.25"));
+        assert_eq!(out.status_tone, "ok");
     }
 
     #[test]

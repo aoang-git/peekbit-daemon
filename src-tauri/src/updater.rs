@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
@@ -30,6 +30,17 @@ pub const DEFAULT_RUNTIME_UPDATE_URL: &str =
 
 /// 标记当前是否正在执行更新退出/重启，用于放行 RunEvent::ExitRequested
 static ALLOW_UPDATE_EXIT: AtomicBool = AtomicBool::new(false);
+
+struct PendingDaemonUpdate {
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+}
+
+static PENDING_UPDATE: OnceLock<tokio::sync::Mutex<Option<PendingDaemonUpdate>>> = OnceLock::new();
+
+fn pending_update_slot() -> &'static tokio::sync::Mutex<Option<PendingDaemonUpdate>> {
+    PENDING_UPDATE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
 
 pub fn is_update_exit_allowed() -> bool {
     ALLOW_UPDATE_EXIT.load(Ordering::SeqCst)
@@ -212,6 +223,96 @@ pub async fn install_daemon_update(
     }
 
     emit_daemon_progress(app, "restarting", 0, None, "安装完成，正在重启 PeekBit Daemon…");
+    app.restart();
+}
+
+/// 第一步：仅下载并验签更新包，缓存在内存中等待用户点击「立即安装」
+pub async fn download_daemon_update(app: &AppHandle) -> Result<String, String> {
+    emit_daemon_progress(app, "checking", 0, None, "正在校验更新包信息…");
+
+    let updater = app
+        .updater()
+        .map_err(|e| format!("初始化自动更新器失败: {e}"))?;
+
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?
+    else {
+        emit_daemon_progress(app, "done", 0, None, "当前已是最新版本");
+        return Err("当前已是最新版本".to_string());
+    };
+
+    let target_ver = update.version.clone();
+    let target_ver_for_chunk = target_ver.clone();
+    info!("开始下载 PeekBit Daemon v{}", target_ver);
+
+    let app_for_chunk = app.clone();
+    let mut downloaded: u64 = 0;
+
+    let bytes = update
+        .download(
+            move |chunk_len, content_len| {
+                downloaded = downloaded.saturating_add(chunk_len as u64);
+                emit_daemon_progress(
+                    &app_for_chunk,
+                    "downloading",
+                    downloaded,
+                    content_len,
+                    format!("正在下载 v{target_ver_for_chunk}…"),
+                );
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| {
+            let msg = format!("下载更新失败: {e}");
+            emit_daemon_progress(app, "error", 0, None, msg.clone());
+            msg
+        })?;
+
+    let total_len = bytes.len() as u64;
+    {
+        let mut guard = pending_update_slot().lock().await;
+        *guard = Some(PendingDaemonUpdate { update, bytes });
+    }
+
+    info!("PeekBit Daemon v{} 下载完成（{} B），等待安装", target_ver, total_len);
+    emit_daemon_progress(
+        app,
+        "downloaded",
+        total_len,
+        Some(total_len),
+        format!("v{target_ver} 已下载完成"),
+    );
+    Ok(target_ver)
+}
+
+/// 第二步：断开串口并安装已下载的更新包，完成后重启
+pub async fn apply_downloaded_daemon_update(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+) -> Result<(), String> {
+    let pending = {
+        let mut guard = pending_update_slot().lock().await;
+        guard.take()
+    };
+    let Some(pending) = pending else {
+        return Err("未找到已下载的更新包，请重新下载".to_string());
+    };
+
+    ALLOW_UPDATE_EXIT.store(true, Ordering::SeqCst);
+    emit_daemon_progress(app, "installing", 0, None, "正在断开设备并启动安装…");
+    state.device.manual_disconnect();
+
+    if let Err(e) = pending.update.install(pending.bytes) {
+        ALLOW_UPDATE_EXIT.store(false, Ordering::SeqCst);
+        let msg = format!("安装更新失败: {e}");
+        emit_daemon_progress(app, "error", 0, None, msg.clone());
+        return Err(msg);
+    }
+
+    emit_daemon_progress(app, "restarting", 0, None, "安装完成，正在重启…");
     app.restart();
 }
 

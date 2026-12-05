@@ -402,6 +402,7 @@ export function OnlineTagsPanel({
     const nextItem: OnlineTagItem = {
       id: newId,
       kind: 'custom',
+      name: script.name,
       enabled: true,
       bgColor: script.bgColor || '#2563EB',
       fgColor: script.fgColor || '#FFFFFF',
@@ -991,8 +992,8 @@ export function OnlineTagsPanel({
                     </span>
 
                     <div className="min-w-0">
-                      <span className="text-[13px] font-semibold text-slate-900">
-                        {meta.label}
+                      <span className="truncate text-[13px] font-semibold text-slate-900">
+                        {item.name?.trim() || meta.label}
                       </span>
                       <span className="ml-2 text-[11px] text-slate-400">
                         {isCustomScript ? 'JS 脚本' : meta.group}
@@ -1422,6 +1423,29 @@ export function OnlineTagsPanel({
 
                       return (
                         <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <label className="shrink-0 text-[12px] font-medium text-slate-700">
+                              标签名称（仅上位机辨识）
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={32}
+                              value={item.name ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateTags((prev) =>
+                                  prev.map((t) =>
+                                    t.id === item.id
+                                      ? { ...t, name: val.length > 0 ? val : undefined }
+                                      : t,
+                                  ),
+                                );
+                              }}
+                              placeholder="如：BTC 价格 / DeepSeek 余额"
+                              className="mica-btn w-64 rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-900 outline-none"
+                            />
+                          </div>
+
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[12px] font-medium text-slate-700">显示方向</span>
                             <div className="inline-flex rounded-[8px] bg-black/[0.05] p-0.5">
@@ -1658,6 +1682,29 @@ export function OnlineTagsPanel({
 
                       return (
                         <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <label className="shrink-0 text-[12px] font-medium text-slate-700">
+                              标签名称（仅上位机辨识）
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={32}
+                              value={item.name ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateTags((prev) =>
+                                  prev.map((t) =>
+                                    t.id === item.id
+                                      ? { ...t, name: val.length > 0 ? val : undefined }
+                                      : t,
+                                  ),
+                                );
+                              }}
+                              placeholder="如：BTC 价格 / DeepSeek 余额"
+                              className="mica-btn w-64 rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-900 outline-none"
+                            />
+                          </div>
+
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[12px] font-medium text-slate-700">数据来源</span>
                             <div className="inline-flex rounded-[8px] bg-black/[0.06] p-0.5">

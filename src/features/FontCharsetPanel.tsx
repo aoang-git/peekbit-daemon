@@ -82,8 +82,9 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
   const [previewScale, setPreviewScale] = useState<1 | 2>(2);
   const [swatchIdx, setSwatchIdx] = useState(1);
   const [filterQuery, setFilterQuery] = useState('');
-  const [showAsciiList, setShowAsciiList] = useState(false);
+  const [showAsciiList, setShowAsciiList] = useState(true);
   const [copiedMissing, setCopiedMissing] = useState(false);
+  const [copiedChar, setCopiedChar] = useState<string | null>(null);
 
   const loadCharset = useCallback(async (refresh = false) => {
     setLoading(true);
@@ -153,6 +154,18 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
       await navigator.clipboard.writeText(analysis.missing.join(''));
       setCopiedMissing(true);
       window.setTimeout(() => setCopiedMissing(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyChar = async (ch: string) => {
+    try {
+      await navigator.clipboard.writeText(ch);
+      setCopiedChar(ch);
+      window.setTimeout(() => {
+        setCopiedChar((cur) => (cur === ch ? null : cur));
+      }, 1500);
     } catch {
       // ignore clipboard errors
     }
@@ -520,11 +533,17 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
       <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[13px] font-semibold text-slate-900">
-              {target === 'label' ? '胶囊字库（20px）支持清单' : '状态大字（32px）支持清单'}
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+              <span>{target === 'label' ? '胶囊字库（20px）支持清单' : '状态大字（32px）支持清单'}</span>
+              {copiedChar !== null && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100/90 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                  <CheckCircle2 className="h-3 w-3" />
+                  已复制「{copiedChar === ' ' ? '空格' : copiedChar}」
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-[11.5px] text-slate-500">
-              点击任意字符可直接追加到上方输入框查看渲染效果
+              点击任意字符可直接复制到剪贴板
             </p>
           </div>
 
@@ -563,8 +582,8 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                 <button
                   key={`ascii-${idx}`}
                   type="button"
-                  onClick={() => setSampleText((prev) => prev + ch)}
-                  title={ch === ' ' ? '空格 (0x20)' : ch}
+                  onClick={() => void handleCopyChar(ch)}
+                  title={ch === ' ' ? '点击复制空格 (0x20)' : `点击复制「${ch}」`}
                   className="flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-[5px] border border-slate-200/80 bg-white px-1 font-mono-num text-[11.5px] text-slate-700 transition hover:border-[#ff5b1c] hover:text-[#ff5b1c]"
                 >
                   {ch === ' ' ? '␣' : ch}
@@ -607,8 +626,8 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                 <button
                   key={ch}
                   type="button"
-                  onClick={() => setSampleText((prev) => prev + ch)}
-                  title={`点击追加「${ch}」 (U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')})`}
+                  onClick={() => void handleCopyChar(ch)}
+                  title={`点击复制「${ch}」 (U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')})`}
                   className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] border border-slate-200/90 bg-white/85 text-[13px] text-slate-800 transition hover:border-[#ff5b1c] hover:bg-[#ff5b1c]/5 hover:text-[#ff5b1c]"
                 >
                   {ch}
