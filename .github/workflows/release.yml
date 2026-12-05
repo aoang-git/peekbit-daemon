@@ -182,13 +182,23 @@ jobs:
             (Join-Path $outDir "latest.json"),
             (Join-Path $outDir "SHA256SUMS.txt")
           )
-          $args = @('release', 'create', $env:RELEASE_TAG, '--verify-tag', '--title', "PeekBit Daemon $env:RELEASE_TAG", '--generate-notes')
-          if ($env:RELEASE_TAG.Contains('-')) {
-            $args += @('--prerelease', '--latest=false')
-          }
-          & gh @args @assets
-          if ($LASTEXITCODE -ne 0) {
-            throw "GitHub Release creation failed (exit code $LASTEXITCODE)"
+          # 已存在的 Release（例如失败后重跑）改为覆盖上传，避免 gh release create 直接报错
+          & gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $env:RELEASE_TAG already exists; uploading assets with --clobber"
+            & gh release upload $env:RELEASE_TAG @assets --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "GitHub Release asset upload failed (exit code $LASTEXITCODE)"
+            }
+          } else {
+            $args = @('release', 'create', $env:RELEASE_TAG, '--verify-tag', '--title', "PeekBit Daemon $env:RELEASE_TAG", '--generate-notes')
+            if ($env:RELEASE_TAG.Contains('-')) {
+              $args += @('--prerelease', '--latest=false')
+            }
+            & gh @args @assets
+            if ($LASTEXITCODE -ne 0) {
+              throw "GitHub Release creation failed (exit code $LASTEXITCODE)"
+            }
           }
 
       - name: Deploy update package to peekbit-server (if SSH secrets configured)
@@ -216,19 +226,23 @@ jobs:
           [System.IO.File]::WriteAllText($keyPath, ($env:DEPLOY_SSH_KEY.Trim() + "`n"), $utf8NoBom)
           icacls $keyPath /inheritance:r /grant:r "$($env:USERNAME):R" | Out-Null
 
-          ssh-keyscan -H $env:DEPLOY_HOST >> (Join-Path $sshDir "known_hosts")
+          # windows-latest 自带的 ssh-keyscan 有 KEX bug（actions/runner-images#13072）：
+          # 它会把 sntrup761x25519-sha512@openssh.com 当作可用 KEX，但该算法未编进二进制，
+          # 导致 known_hosts 拉取失败、后续 ssh 报 Host key verification failed。
+          # 改用 ssh 自身在首次连接时写入 known_hosts，后续 scp 复用同一份。
+          $sshOpts = @('-i', $keyPath, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new')
 
           $target = "$($env:DEPLOY_USER)@$($env:DEPLOY_HOST)"
-          ssh -i $keyPath -o BatchMode=yes $target "mkdir -p /srv/peekbit/dist/updates/daemon/releases/v$ver"
+          ssh @sshOpts $target "mkdir -p /srv/peekbit/dist/updates/daemon/releases/v$ver"
           if ($LASTEXITCODE -ne 0) { throw "Failed to create release dir on server" }
 
-          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir $fileName) "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName"
+          scp @sshOpts (Join-Path $outDir $fileName) "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName"
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload setup exe" }
 
-          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir "$fileName.sig") "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName.sig"
+          scp @sshOpts (Join-Path $outDir "$fileName.sig") "${target}:/srv/peekbit/dist/updates/daemon/releases/v$ver/$fileName.sig"
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload sig file" }
 
-          scp -i $keyPath -o BatchMode=yes (Join-Path $outDir "latest.json") "${target}:/srv/peekbit/dist/updates/daemon/latest.json"
+          scp @sshOpts (Join-Path $outDir "latest.json") "${target}:/srv/peekbit/dist/updates/daemon/latest.json"
           if ($LASTEXITCODE -ne 0) { throw "Failed to upload latest.json" }
 
           Write-Host "Deployed v$ver update package to $env:DEPLOY_HOST successfully!"
