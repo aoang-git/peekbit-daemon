@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   Bell,
   Bot,
   Clock,
@@ -15,6 +16,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { DaemonUpdateModal } from './components/DaemonUpdateModal';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { WorkspaceBoardCard } from './components/WorkspaceBoardCard';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
@@ -23,13 +25,17 @@ import { FontCharsetPanel } from './features/FontCharsetPanel';
 import { OnlineTagsPanel } from './features/OnlineTagsPanel';
 import {
   applyHardwareDisplaySettings,
+  checkDaemonUpdate,
   connectSerialPort,
   disconnectDevice,
   getDaemonConfig,
   getHardwareDisplaySettings,
   getHardwareFontResources,
   getRuntimeSummary,
+  installDaemonUpdate,
   listSerialPorts,
+  onDaemonUpdateProgress,
+  onTrayCheckUpdate,
   openStudioUrl,
   previewHardwareBrightness,
   saveDaemonConfig,
@@ -41,6 +47,8 @@ import {
 import type {
   DaemonConfig,
   DaemonRuntimeSummary,
+  DaemonUpdateInfo,
+  DaemonUpdateProgressEvent,
   FirmwareProfileSelection,
   HardwareDisplaySettings,
   HardwareFontResources,
@@ -101,6 +109,77 @@ export default function App() {
   );
   const [hwDirty, setHwDirty] = useState(false);
   const [hwFeedback, setHwFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
+
+  // 软件自动更新状态
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<DaemonUpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<DaemonUpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const runCheckDaemonUpdate = async (silent = false) => {
+    if (!silent) {
+      setUpdateChecking(true);
+      setUpdateError(null);
+    }
+    try {
+      const info = await checkDaemonUpdate();
+      setUpdateInfo(info);
+    } catch (e) {
+      if (!silent) {
+        setUpdateError(String(e));
+      }
+    } finally {
+      if (!silent) {
+        setUpdateChecking(false);
+      }
+    }
+  };
+
+  const handleInstallDaemonUpdate = async () => {
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({
+      stage: 'checking',
+      downloadedBytes: 0,
+      message: '正在准备下载更新…',
+    });
+    try {
+      await installDaemonUpdate();
+    } catch (e) {
+      setUpdateError(String(e));
+      setUpdateInstalling(false);
+    }
+  };
+
+  useEffect(() => {
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenTray: (() => void) | null = null;
+    void onDaemonUpdateProgress((ev) => {
+      setUpdateProgress(ev);
+      if (ev.stage === 'error') {
+        setUpdateError(ev.message);
+        setUpdateInstalling(false);
+      }
+    }).then((fn) => {
+      unlistenProgress = fn;
+    });
+    void onTrayCheckUpdate(() => {
+      setUpdateModalOpen(true);
+      void runCheckDaemonUpdate(false);
+    }).then((fn) => {
+      unlistenTray = fn;
+    });
+    const timer = window.setTimeout(() => {
+      void runCheckDaemonUpdate(true);
+    }, 2500);
+    return () => {
+      window.clearTimeout(timer);
+      unlistenProgress?.();
+      unlistenTray?.();
+    };
+  }, []);
 
   const showFeedback = (text: string, isError = false) => {
     setDeviceFeedback({ text, isError });
@@ -398,8 +477,31 @@ export default function App() {
           })}
         </nav>
 
-        <div className="px-2.5 pt-2 text-[11px] text-slate-500 font-mono-num">
-          v{summary.daemonVersion} {saveHint ? `· ${saveHint}` : ''}
+        <div className="mt-2 flex items-center justify-between gap-1.5 px-2.5 pt-2">
+          <span className="font-mono-num text-[11px] text-slate-500">
+            v{summary.daemonVersion} {saveHint ? `· ${saveHint}` : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setUpdateModalOpen(true);
+              if (!updateInfo && !updateChecking) {
+                void runCheckDaemonUpdate(false);
+              }
+            }}
+            title={updateInfo?.hasUpdate ? `发现新版本 v${updateInfo.latestVersion}` : '检查软件更新'}
+            className={`relative flex cursor-pointer items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              updateInfo?.hasUpdate
+                ? 'bg-[#ff5b1c]/12 text-[#d94a12] hover:bg-[#ff5b1c]/20'
+                : 'text-slate-500 hover:bg-white/60 hover:text-slate-800'
+            }`}
+          >
+            <ArrowUpCircle className="h-3 w-3" />
+            <span>{updateInfo?.hasUpdate ? `v${updateInfo.latestVersion}` : '更新'}</span>
+            {updateInfo?.hasUpdate && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#ff5b1c]" />
+            )}
+          </button>
         </div>
       </aside>
 
@@ -1385,6 +1487,19 @@ export default function App() {
           {activeTab === 'fonts' && <FontCharsetPanel summary={summary} />}
         </main>
       </div>
+
+      <DaemonUpdateModal
+        open={updateModalOpen}
+        currentVersion={summary.daemonVersion}
+        checking={updateChecking}
+        installing={updateInstalling}
+        info={updateInfo}
+        progress={updateProgress}
+        error={updateError}
+        onClose={() => setUpdateModalOpen(false)}
+        onCheck={() => void runCheckDaemonUpdate(false)}
+        onInstall={() => void handleInstallDaemonUpdate()}
+      />
     </div>
   );
 }

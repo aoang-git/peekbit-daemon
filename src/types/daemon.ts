@@ -497,3 +497,52 @@ export interface DaemonRuntimeSummary {
   bridgePort: number;
   pairedClientCount: number;
 }
+
+export interface DaemonUpdateInfo {
+  currentVersion: string;
+  latestVersion?: string | null;
+  hasUpdate: boolean;
+  notes?: string | null;
+  pubDate?: string | null;
+  checkedAtMs: number;
+}
+
+export interface DaemonUpdateProgressEvent {
+  stage: 'checking' | 'downloading' | 'installing' | 'restarting' | 'done' | 'error' | string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+  message: string;
+}
+
+export interface RuntimeUpdateInfo {
+  installed: boolean;
+  installedExePath?: string | null;
+  currentVersion?: string | null;
+  latestVersion?: string | null;
+  hasUpdate: boolean;
+  canInstallFromCloud: boolean;
+  downloadUrl?: string | null;
+  sha256?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  checkedAtMs: number;
+}
+
+export interface RuntimeManageProgressEvent {
+  action: 'install' | 'update' | 'uninstall' | string;
+  stage:
+    | 'checking'
+    | 'downloading'
+    | 'verifying'
+    | 'installing'
+    | 'uninstalling'
+    | 'reconnecting'
+    | 'done'
+    | 'error'
+    | string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+  message: string;
+}

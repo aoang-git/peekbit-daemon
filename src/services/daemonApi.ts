@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AgentIngressSnapshot,
   AgentProfileConfig,
@@ -6,6 +7,8 @@ import type {
   BuzzerStepConfig,
   DaemonConfig,
   DaemonRuntimeSummary,
+  DaemonUpdateInfo,
+  DaemonUpdateProgressEvent,
   DeviceFontCharsetInfo,
   HardwareDisplaySettings,
   HardwareFaceResources,
@@ -15,6 +18,8 @@ import type {
   RegistryState,
   ReminderRuleConfig,
   ReminderRuntimeStatus,
+  RuntimeManageProgressEvent,
+  RuntimeUpdateInfo,
   SerialPortInfo,
   TagPreviewResult,
 } from '../types/daemon';
@@ -603,4 +608,71 @@ export async function windowToggleMaximize(): Promise<void> {
 export async function windowCloseDestroy(): Promise<void> {
   if (!isTauri()) return;
   await invoke('window_close_destroy');
+}
+
+export async function checkDaemonUpdate(): Promise<DaemonUpdateInfo> {
+  if (!isTauri()) {
+    return {
+      currentVersion: '0.1.0',
+      latestVersion: '0.1.0',
+      hasUpdate: false,
+      notes: null,
+      pubDate: null,
+      checkedAtMs: Date.now(),
+    };
+  }
+  return invoke<DaemonUpdateInfo>('check_daemon_update');
+}
+
+export async function installDaemonUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('install_daemon_update');
+}
+
+export async function onDaemonUpdateProgress(
+  cb: (ev: DaemonUpdateProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<DaemonUpdateProgressEvent>('daemon-update-progress', (event) => cb(event.payload));
+}
+
+export async function onTrayCheckUpdate(cb: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen('tray-check-update', () => cb());
+}
+
+export async function checkRuntimeUpdate(): Promise<RuntimeUpdateInfo> {
+  if (!isTauri()) {
+    return {
+      installed: false,
+      installedExePath: null,
+      currentVersion: null,
+      latestVersion: '0.3.0',
+      hasUpdate: false,
+      canInstallFromCloud: true,
+      downloadUrl: 'https://peekbit.aoangen.top/updates/runtime/releases/v0.3.0/agent-status-setup.exe',
+      sha256: null,
+      notes: 'Agent_Status_Runtime v0.3.0',
+      pubDate: null,
+      checkedAtMs: Date.now(),
+    };
+  }
+  return invoke<RuntimeUpdateInfo>('check_runtime_update');
+}
+
+export async function installOrUpdateRuntime(): Promise<string> {
+  if (!isTauri()) return '模拟环境：已完成安装';
+  return invoke<string>('install_or_update_runtime');
+}
+
+export async function uninstallRuntime(): Promise<string> {
+  if (!isTauri()) return '模拟环境：已卸载服务';
+  return invoke<string>('uninstall_runtime');
+}
+
+export async function onRuntimeManageProgress(
+  cb: (ev: RuntimeManageProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<RuntimeManageProgressEvent>('runtime-manage-progress', (event) => cb(event.payload));
 }

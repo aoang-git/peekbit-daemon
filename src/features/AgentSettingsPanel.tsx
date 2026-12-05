@@ -47,12 +47,15 @@ import {
   renderSgpkSlotThumbnail,
 } from '../lib/sgpkPreview';
 import {
+  checkRuntimeUpdate,
   clearAgentStatusLogs,
   exportAgentStatusLogs,
   getAgentIngressStatus,
   getDeviceFontCharset,
   getHardwareFaceResources,
   getRegistryState,
+  installOrUpdateRuntime,
+  onRuntimeManageProgress,
   openAgentRuntimeDir,
   playBuzzerPreset,
   previewAgentStatus,
@@ -61,6 +64,7 @@ import {
   restartAgentRuntime,
   stopAgentRuntime,
   syncRegistry,
+  uninstallRuntime,
 } from '../services/daemonApi';
 import type {
   AgentGlobalOverrideConfig,
@@ -79,6 +83,8 @@ import type {
   HardwareMediaSlotView,
   RegistryAgentItem,
   RegistryState,
+  RuntimeManageProgressEvent,
+  RuntimeUpdateInfo,
 } from '../types/daemon';
 
 /** 与附件一致的纵向三滑块配置图标 */
@@ -294,7 +300,13 @@ export function AgentSettingsPanel({
     () => config.agentRuntime.runtimeDir ?? '',
   );
   const [reconnecting, setReconnecting] = useState(false);
-  const [serviceBusy, setServiceBusy] = useState<'stop' | 'restart' | null>(null);
+  const [serviceBusy, setServiceBusy] = useState<
+    'stop' | 'restart' | 'check_update' | 'install' | 'uninstall' | null
+  >(null);
+  const [runtimeUpdateInfo, setRuntimeUpdateInfo] = useState<RuntimeUpdateInfo | null>(null);
+  const [runtimeManageProgress, setRuntimeManageProgress] =
+    useState<RuntimeManageProgressEvent | null>(null);
+  const [runtimeUninstallConfirm, setRuntimeUninstallConfirm] = useState(false);
   const [logFilter, setLogFilter] = useState<'all' | 'ingress' | 'push' | 'system'>('all');
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [logActionHint, setLogActionHint] = useState<string | null>(null);
@@ -423,6 +435,107 @@ export function AgentSettingsPanel({
       setServiceBusy(null);
     }
   };
+
+  const handleCheckRuntimeUpdate = async (silent = false) => {
+    if (!silent) {
+      setServiceBusy('check_update');
+    }
+    try {
+      const info = await checkRuntimeUpdate();
+      setRuntimeUpdateInfo(info);
+      if (!silent) {
+        if (!info.installed) {
+          flashServiceMsg(
+            info.latestVersion
+              ? `尚未安装监控服务，云端最新 v${info.latestVersion} 可一键安装`
+              : '尚未安装监控服务',
+          );
+        } else if (info.hasUpdate) {
+          flashServiceMsg(
+            `发现监控服务新版本：v${info.currentVersion ?? '?'} → v${info.latestVersion ?? '?'}`,
+          );
+        } else {
+          flashServiceMsg(`Agent_Status_Runtime 已是最新（v${info.currentVersion ?? info.latestVersion ?? '?'}）`);
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        flashServiceMsg(`检查监控服务更新失败: ${String(e)}`, true);
+      }
+    } finally {
+      if (!silent) {
+        setServiceBusy(null);
+      }
+    }
+  };
+
+  const handleInstallOrUpdateRuntime = async () => {
+    setServiceBusy('install');
+    setRuntimeUninstallConfirm(false);
+    setRuntimeManageProgress({
+      action: runtimeUpdateInfo?.installed ? 'update' : 'install',
+      stage: 'checking',
+      downloadedBytes: 0,
+      message: '正在准备下载监控服务安装包…',
+    });
+    try {
+      const msg = await installOrUpdateRuntime();
+      flashServiceMsg(msg);
+      const [snap, info] = await Promise.all([
+        getAgentIngressStatus().catch(() => null),
+        checkRuntimeUpdate().catch(() => null),
+      ]);
+      if (snap) setIngress(snap);
+      if (info) setRuntimeUpdateInfo(info);
+    } catch (e) {
+      flashServiceMsg(String(e), true);
+    } finally {
+      setServiceBusy(null);
+    }
+  };
+
+  const handleUninstallRuntime = async () => {
+    setServiceBusy('uninstall');
+    setRuntimeUninstallConfirm(false);
+    setRuntimeManageProgress({
+      action: 'uninstall',
+      stage: 'uninstalling',
+      downloadedBytes: 0,
+      message: '正在停止服务并卸载 Agent_Status_Runtime…',
+    });
+    try {
+      const msg = await uninstallRuntime();
+      flashServiceMsg(msg);
+      const [snap, info] = await Promise.all([
+        getAgentIngressStatus().catch(() => null),
+        checkRuntimeUpdate().catch(() => null),
+      ]);
+      if (snap) setIngress(snap);
+      if (info) setRuntimeUpdateInfo(info);
+    } catch (e) {
+      flashServiceMsg(String(e), true);
+    } finally {
+      setServiceBusy(null);
+    }
+  };
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void onRuntimeManageProgress((ev) => {
+      setRuntimeManageProgress(ev);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (serviceConfigOpen && !runtimeUpdateInfo) {
+      void handleCheckRuntimeUpdate(true);
+    }
+  }, [serviceConfigOpen]);
 
   const flashLogHint = (text: string) => {
     setLogActionHint(text);
@@ -1347,6 +1460,125 @@ export function AgentSettingsPanel({
                 {serviceActionMsg.text}
               </div>
             )}
+
+            {/* 监控服务安装 / 更新 / 卸载管理栏 */}
+            <div className="flex flex-col gap-2 rounded-[10px] border border-black/[0.06] bg-white/80 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                  <span className="font-semibold text-slate-800">服务部署与更新</span>
+                  <span className="font-mono-num text-slate-500">
+                    {runtimeUpdateInfo
+                      ? runtimeUpdateInfo.installed
+                        ? `本地 v${runtimeUpdateInfo.currentVersion ?? ingress?.runtimeVersion ?? '?'}${
+                            runtimeUpdateInfo.latestVersion
+                              ? ` · 云端 v${runtimeUpdateInfo.latestVersion}`
+                              : ''
+                          }`
+                        : runtimeUpdateInfo.latestVersion
+                          ? `未安装 · 云端 v${runtimeUpdateInfo.latestVersion}`
+                          : '未安装'
+                      : ingress?.runtimeVersion
+                        ? `本地 v${ingress.runtimeVersion}`
+                        : '点击检查云端版本'}
+                  </span>
+                  {runtimeUpdateInfo?.hasUpdate && (
+                    <span className="rounded-full bg-[#ff5b1c]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#d94a12]">
+                      可更新
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={serviceBusy !== null}
+                    onClick={() => void handleCheckRuntimeUpdate(false)}
+                    className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${serviceBusy === 'check_update' ? 'animate-spin' : ''}`}
+                    />
+                    {serviceBusy === 'check_update' ? '检查中…' : '检查更新'}
+                  </button>
+
+                  {(!runtimeUpdateInfo || !runtimeUpdateInfo.installed || runtimeUpdateInfo.hasUpdate) && (
+                    <button
+                      type="button"
+                      disabled={
+                        serviceBusy !== null ||
+                        (runtimeUpdateInfo !== null && !runtimeUpdateInfo.canInstallFromCloud)
+                      }
+                      onClick={() => void handleInstallOrUpdateRuntime()}
+                      title={
+                        runtimeUpdateInfo && !runtimeUpdateInfo.canInstallFromCloud
+                          ? '云端尚未配置 Windows x64 安装包下载地址'
+                          : '无需管理员权限，自动校验 SHA-256 并静默部署'
+                      }
+                      className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14] disabled:opacity-50"
+                    >
+                      <Download className="h-3 w-3" />
+                      {serviceBusy === 'install'
+                        ? '部署中…'
+                        : runtimeUpdateInfo?.installed
+                          ? `更新至 v${runtimeUpdateInfo.latestVersion ?? ''}`
+                          : '一键安装服务'}
+                    </button>
+                  )}
+
+                  {runtimeUpdateInfo?.installed && !runtimeUninstallConfirm && (
+                    <button
+                      type="button"
+                      disabled={serviceBusy !== null}
+                      onClick={() => setRuntimeUninstallConfirm(true)}
+                      className="mica-btn-danger flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      卸载服务
+                    </button>
+                  )}
+
+                  {runtimeUpdateInfo?.installed && runtimeUninstallConfirm && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={serviceBusy !== null}
+                        onClick={() => void handleUninstallRuntime()}
+                        className="cursor-pointer rounded-[7px] bg-red-600 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        {serviceBusy === 'uninstall' ? '卸载中…' : '确认卸载'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={serviceBusy !== null}
+                        onClick={() => setRuntimeUninstallConfirm(false)}
+                        className="mica-btn cursor-pointer rounded-[7px] px-2 py-1 text-[11.5px] text-slate-600"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {(serviceBusy === 'install' || serviceBusy === 'uninstall') && runtimeManageProgress && (
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-600">
+                    <span>{runtimeManageProgress.message}</span>
+                    {runtimeManageProgress.percent != null && (
+                      <span className="font-mono-num font-semibold text-[#ff5b1c]">
+                        {runtimeManageProgress.percent}%
+                      </span>
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80">
+                    <div
+                      className="h-full rounded-full bg-[#ff5b1c] transition-all duration-150"
+                      style={{ width: `${runtimeManageProgress.percent ?? 100}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* 诊断摘要：4 列紧凑上下结构，彻底避免标签挤压折行与列间粘连 */}
             <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.06] bg-white/80 p-3">

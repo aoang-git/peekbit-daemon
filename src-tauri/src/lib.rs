@@ -10,6 +10,7 @@ pub mod registry;
 pub mod script_engine;
 pub mod state;
 pub mod tray;
+pub mod updater;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -691,6 +692,46 @@ async fn sync_registry(
 }
 
 #[tauri::command]
+async fn check_daemon_update(app: AppHandle) -> Result<updater::DaemonUpdateInfo, String> {
+    updater::check_daemon_update(&app).await
+}
+
+#[tauri::command]
+async fn install_daemon_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let app_state = Arc::clone(state.inner());
+    updater::install_daemon_update(&app, &app_state).await
+}
+
+#[tauri::command]
+async fn check_runtime_update(
+    state: State<'_, Arc<AppState>>,
+) -> Result<updater::RuntimeUpdateInfo, String> {
+    let app_state = Arc::clone(state.inner());
+    updater::check_runtime_update(&app_state).await
+}
+
+#[tauri::command]
+async fn install_or_update_runtime(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let app_state = Arc::clone(state.inner());
+    updater::install_or_update_runtime(&app, &app_state).await
+}
+
+#[tauri::command]
+async fn uninstall_runtime(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let app_state = Arc::clone(state.inner());
+    updater::uninstall_runtime(&app, &app_state).await
+}
+
+#[tauri::command]
 fn window_close_destroy(
     state: State<'_, Arc<AppState>>,
     window: tauri::WebviewWindow,
@@ -713,6 +754,7 @@ pub fn run() {
     let daemon_state = Arc::clone(&shared_state);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared_state)
         .invoke_handler(tauri::generate_handler![
             get_daemon_config,
@@ -751,6 +793,11 @@ pub fn run() {
             open_agent_runtime_dir,
             get_registry_state,
             sync_registry,
+            check_daemon_update,
+            install_daemon_update,
+            check_runtime_update,
+            install_or_update_runtime,
+            uninstall_runtime,
             open_studio_url,
             window_minimize,
             window_toggle_maximize,
@@ -901,8 +948,8 @@ pub fn run() {
 
     app.run(|_app_handle, event| {
         if let RunEvent::ExitRequested { api, code, .. } = event {
-            // 窗口全部销毁时不退出进程（code == None），仅托盘显式调用 app.exit(0) 时退出
-            if code.is_none() {
+            // 窗口全部销毁时不退出进程（code == None），仅托盘显式调用 app.exit(0) 或更新重启时放行
+            if code.is_none() && !updater::is_update_exit_allowed() {
                 api.prevent_exit();
             }
         }

@@ -280,6 +280,28 @@ impl AgentIngressManager {
     }
 
     pub fn stop_runtime_service(&self, runtime_dir: Option<&str>) -> Result<String, String> {
+        // 默认安装优先走官方维护命令 `agent-statusd.exe stop`（同步禁用计划任务补启动）
+        let is_default_dir = runtime_dir.map(|s| s.trim().is_empty()).unwrap_or(true);
+        if is_default_dir {
+            if let Some(exe) = default_installed_runtime_exe() {
+                run_runtime_maintenance_cmd(&exe, "stop")?;
+                let exe_str = exe.to_string_lossy().to_string();
+                self.update_snapshot(|s| {
+                    s.runtime_exe_path = Some(exe_str.clone());
+                });
+                self.push_log(
+                    "system",
+                    "warn",
+                    None,
+                    "service_stop",
+                    "已停止 Agent_Status_Runtime 服务并暂停计划任务补启动".to_string(),
+                    Some(exe_str),
+                );
+                self.trigger_reconnect();
+                return Ok("已停止 Agent_Status_Runtime 服务".to_string());
+            }
+        }
+
         let pid = self
             .resolve_current_pid(runtime_dir)
             .ok_or_else(|| "未检测到正在运行的 Agent_Status_Runtime 进程 PID".to_string())?;
@@ -308,6 +330,28 @@ impl AgentIngressManager {
     }
 
     pub fn restart_runtime_service(&self, runtime_dir: Option<&str>) -> Result<String, String> {
+        // 默认安装优先走官方维护命令 `agent-statusd.exe restart`（自动重新启用并拉起计划任务）
+        let is_default_dir = runtime_dir.map(|s| s.trim().is_empty()).unwrap_or(true);
+        if is_default_dir {
+            if let Some(exe) = default_installed_runtime_exe() {
+                run_runtime_maintenance_cmd(&exe, "restart")?;
+                let exe_str = exe.to_string_lossy().to_string();
+                self.update_snapshot(|s| {
+                    s.runtime_exe_path = Some(exe_str.clone());
+                });
+                self.push_log(
+                    "system",
+                    "info",
+                    None,
+                    "service_restart",
+                    "已静默重启 Agent_Status_Runtime 服务，等待重新握手…".to_string(),
+                    Some(exe_str),
+                );
+                self.trigger_reconnect();
+                return Ok("已重启 Agent_Status_Runtime 服务".to_string());
+            }
+        }
+
         let mut launch_spec: Option<RuntimeLaunchSpec> = None;
 
         if let Some(pid) = self.resolve_current_pid(runtime_dir) {
@@ -1641,7 +1685,8 @@ fn inspect_runtime_process(pid: u32) -> Option<RuntimeLaunchSpec> {
 
     // 安全校验：确认进程确实属于 Agent_Status_Runtime，防止 PID 复用误杀无关进程
     let lower_combined = format!("{} {}", exe_path.to_lowercase(), cmd_line.to_lowercase());
-    let looks_like_runtime = lower_combined.contains("agentstatusruntime")
+    let looks_like_runtime = lower_combined.contains("agent-statusd")
+        || lower_combined.contains("agentstatusruntime")
         || lower_combined.contains("agent_status_runtime")
         || lower_combined.contains("agent-status-runtime")
         || (lower_combined.contains("agent") && lower_combined.contains("runtime"));
@@ -1676,11 +1721,66 @@ fn terminate_process_by_pid(_pid: u32) -> Result<(), String> {
     Err("当前平台暂不支持进程控制".to_string())
 }
 
+/// 定位 Windows 默认安装的 Agent_Status_Runtime 核心程序：
+/// `%LOCALAPPDATA%\Programs\AgentStatusRuntime\agent-statusd.exe`
+#[cfg(target_os = "windows")]
+pub fn default_installed_runtime_exe() -> Option<PathBuf> {
+    let local_app = std::env::var("LOCALAPPDATA").ok()?;
+    let candidate = PathBuf::from(local_app)
+        .join("Programs")
+        .join("AgentStatusRuntime")
+        .join("agent-statusd.exe");
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn default_installed_runtime_exe() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn run_runtime_maintenance_cmd(exe: &Path, subcmd: &str) -> Result<(), String> {
+    let output = Command::new(exe)
+        .arg(subcmd)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("执行 agent-statusd.exe {subcmd} 失败: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("退出码 {:?}", output.status.code())
+        };
+        return Err(format!("agent-statusd.exe {subcmd} 失败: {detail}"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_runtime_maintenance_cmd(_exe: &Path, _subcmd: &str) -> Result<(), String> {
+    Err("当前平台暂不支持服务维护命令".to_string())
+}
+
 #[cfg(target_os = "windows")]
 fn discover_installed_runtime_exe() -> Option<RuntimeLaunchSpec> {
+    if let Some(exe) = default_installed_runtime_exe() {
+        return Some(RuntimeLaunchSpec {
+            exe_path: exe.to_string_lossy().to_string(),
+            args: vec!["start".to_string()],
+        });
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         let base = PathBuf::from(&local_app);
+        candidates.push(base.join("AgentStatusRuntime").join("agent-statusd.exe"));
         candidates.push(base.join("AgentStatusRuntime").join("AgentStatusRuntime.exe"));
         candidates.push(base.join("AgentStatusRuntime").join("agent-status-runtime.exe"));
         candidates.push(

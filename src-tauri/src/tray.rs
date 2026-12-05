@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Emitter, Manager,
 };
 
 use crate::open_or_focus_settings_window;
@@ -24,6 +24,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let sync_item = MenuItem::with_id(app, "sync_time", "立即校时", true, None::<&str>)?;
     let studio_item =
         MenuItem::with_id(app, "studio", "打开 PeekBit Studio ↗", true, None::<&str>)?;
+    let update_item = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出 PeekBit Daemon", true, None::<&str>)?;
 
@@ -35,6 +36,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &open_item,
             &sync_item,
             &studio_item,
+            &update_item,
             &sep2,
             &quit_item,
         ],
@@ -54,6 +56,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "studio" => {
                 let _ = open::that(STUDIO_URL);
+            }
+            "check_update" => {
+                let _ = open_or_focus_settings_window(app);
+                let _ = app.emit("tray-check-update", ());
             }
             "quit" => {
                 let state = app.state::<Arc<AppState>>();
