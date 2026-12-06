@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { BuiltinFaceCanvas } from '../components/BuiltinFaceCanvas';
+import { ColorHexInput } from '../components/ColorHexInput';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
   BUILTIN_BUZZER_PRESETS,
@@ -2090,13 +2091,28 @@ export function AgentSettingsPanel({
                 <span className="text-[12px] font-medium text-slate-700">
                   {globalOverride.enabled ? '已开启全局统一接管' : '开启全局统一接管'}
                 </span>
-                <ToggleSwitch
-                  checked={globalOverride.enabled}
-                  ariaLabel="开启全局统一接管"
-                  onChange={(val) =>
-                    updateGlobalOverride((cur) => ({ ...cur, enabled: val }))
-                  }
-                />
+                <div
+                  role="radiogroup"
+                  aria-label="开启全局统一接管"
+                  className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]"
+                >
+                  {([true, false] as const).map((val) => (
+                    <button
+                      key={String(val)}
+                      type="button"
+                      onClick={() =>
+                        updateGlobalOverride((cur) => ({ ...cur, enabled: val }))
+                      }
+                      className={`cursor-pointer rounded-[5.5px] px-[11px] py-[3px] text-[12px] font-medium transition-all ${
+                        globalOverride.enabled === val
+                          ? 'bg-white text-[#ff5b1c] shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {val ? '开启' : '关闭'}
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
               <div
@@ -2511,43 +2527,30 @@ export function AgentSettingsPanel({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">顶部颜色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={textTopColor}
-                        onChange={(e) =>
-                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                            ...r,
-                            textTopColor: e.target.value.toUpperCase(),
-                            textBottomColor: r.textBottomColor ?? textBottomColor,
-                          }))
-                        }
-                        className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="font-mono-num text-[11px] text-slate-700">
-                        {textTopColor}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={textTopColor}
+                      onChange={(hex) =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          textTopColor: hex,
+                          textBottomColor: r.textBottomColor ?? textBottomColor,
+                        }))
+                      }
+                    />
                   </div>
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">底部颜色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={textBottomColor}
-                        onChange={(e) =>
-                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                            ...r,
-                            textTopColor: r.textTopColor ?? textTopColor,
-                            textBottomColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="font-mono-num text-[11px] text-slate-700">
-                        {textBottomColor}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={textBottomColor}
+                      pickerAlign="right"
+                      onChange={(hex) =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          textTopColor: r.textTopColor ?? textTopColor,
+                          textBottomColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                 </div>
               </div>
@@ -2583,20 +2586,17 @@ export function AgentSettingsPanel({
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                    <input
-                      type="color"
+                  <div className="w-[104px] shrink-0">
+                    <ColorHexInput
                       value={barColor}
-                      onChange={(e) =>
+                      onChange={(hex) =>
                         updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
                           ...r,
-                          barColor: e.target.value.toUpperCase(),
+                          barColor: hex,
                         }))
                       }
-                      className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0"
                     />
-                    <span className="font-mono-num text-[11px] text-slate-700">{barColor}</span>
-                  </label>
+                  </div>
                   <div className="flex items-center gap-1.5">
                     {BAR_PRESETS.map((preset) => (
                       <button
@@ -2619,7 +2619,7 @@ export function AgentSettingsPanel({
             )}
 
             {activeColorPopover === 'source_chip' && (
-              <div className="absolute left-32 top-full z-30 mt-2 w-80 rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
+              <div className="absolute left-32 top-full z-30 mt-2 w-[340px] rounded-[12px] border border-black/10 bg-white/96 p-3.5 shadow-xl backdrop-blur-md">
                 <div className="mb-2.5 flex items-center justify-between">
                   <span className="text-[12px] font-semibold text-slate-900">
                     来源圆点与胶囊配色（{selectedProfile.label}）
@@ -2650,67 +2650,48 @@ export function AgentSettingsPanel({
                 <div className="grid grid-cols-3 gap-2">
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">圆点色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
-                      <input
-                        type="color"
-                        value={
-                          (selectedProfile.dotFollowBarColor ?? true)
-                            ? barColor
-                            : selectedProfile.dotColor
-                        }
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            dotFollowBarColor: false,
-                            dotColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
-                        {(selectedProfile.dotFollowBarColor ?? true)
+                    <ColorHexInput
+                      compact
+                      value={
+                        (selectedProfile.dotFollowBarColor ?? true)
                           ? barColor
-                          : selectedProfile.dotColor}
-                      </span>
-                    </label>
+                          : selectedProfile.dotColor
+                      }
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          dotFollowBarColor: false,
+                          dotColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊底色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
-                      <input
-                        type="color"
-                        value={selectedProfile.chipBgColor ?? '#2A384C'}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            chipBgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
-                        {selectedProfile.chipBgColor ?? '#2A384C'}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      compact
+                      value={selectedProfile.chipBgColor ?? '#2A384C'}
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          chipBgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊字色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-1.5 py-1">
-                      <input
-                        type="color"
-                        value={selectedProfile.chipFgColor ?? '#F8FAFC'}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            chipFgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[10.5px] text-slate-700">
-                        {selectedProfile.chipFgColor ?? '#F8FAFC'}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      compact
+                      pickerAlign="right"
+                      value={selectedProfile.chipFgColor ?? '#F8FAFC'}
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          chipFgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                 </div>
               </div>
@@ -2749,41 +2730,28 @@ export function AgentSettingsPanel({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊底色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={timerChipBg}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            timerChipBgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[11px] text-slate-700">
-                        {timerChipBg}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={timerChipBg}
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          timerChipBgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊字色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={timerChipFg}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            timerChipFgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[11px] text-slate-700">
-                        {timerChipFg}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={timerChipFg}
+                      pickerAlign="right"
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          timerChipFgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                 </div>
               </div>
@@ -2822,41 +2790,28 @@ export function AgentSettingsPanel({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊底色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={parallelChipBg}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            parallelChipBgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[11px] text-slate-700">
-                        {parallelChipBg}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={parallelChipBg}
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          parallelChipBgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                   <div className="flex flex-col gap-1">
                     <span className="text-[11px] text-slate-500">胶囊字色</span>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1">
-                      <input
-                        type="color"
-                        value={parallelChipFg}
-                        onChange={(e) =>
-                          updateProfile(effectiveSelectedId, (p) => ({
-                            ...p,
-                            parallelChipFgColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                      />
-                      <span className="truncate font-mono-num text-[11px] text-slate-700">
-                        {parallelChipFg}
-                      </span>
-                    </label>
+                    <ColorHexInput
+                      value={parallelChipFg}
+                      pickerAlign="right"
+                      onChange={(hex) =>
+                        updateProfile(effectiveSelectedId, (p) => ({
+                          ...p,
+                          parallelChipFgColor: hex,
+                        }))
+                      }
+                    />
                   </div>
                 </div>
               </div>
@@ -2937,71 +2892,75 @@ export function AgentSettingsPanel({
                     />
                   </div>
 
-                  {/* 格 2：最长显示 */}
-                  <div
-                    className="flex flex-col gap-1.5"
-                    title="从进入该状态起算，最长显示 N 秒（0 不限）"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-medium text-slate-700">最长显示</span>
-                      <span className="text-[10.5px] text-slate-400">0 不限</span>
+                  {/* 格 2：最长显示 + 超时时长（合并紧凑布局） */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className="flex flex-col gap-1.5"
+                      title="从进入该状态起算，最长显示 N 秒（0 不限）"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[12px] font-medium text-slate-700">最长显示</span>
+                        <span className="text-[10.5px] text-slate-400">0 不限</span>
+                      </div>
+                      <div className="relative flex items-center">
+                        <input
+                          type="number"
+                          min={0}
+                          max={3600}
+                          value={maxSec}
+                          onChange={(e) => {
+                            const parsed = Math.max(
+                              0,
+                              Math.min(3600, Number(e.target.value) || 0),
+                            );
+                            updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                              ...r,
+                              maxDisplaySeconds: parsed,
+                            }));
+                          }}
+                          className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-7 font-mono-num text-[12.5px] text-slate-900 outline-none"
+                        />
+                        <span className="pointer-events-none absolute right-2 text-[11px] text-slate-400">
+                          秒
+                        </span>
+                      </div>
                     </div>
-                    <div className="relative flex items-center">
-                      <input
-                        type="number"
-                        min={0}
-                        max={3600}
-                        value={maxSec}
-                        onChange={(e) => {
-                          const parsed = Math.max(
-                            0,
-                            Math.min(3600, Number(e.target.value) || 0),
-                          );
-                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                            ...r,
-                            maxDisplaySeconds: parsed,
-                          }));
-                        }}
-                        className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-8 font-mono-num text-[12.5px] text-slate-900 outline-none"
-                      />
-                      <span className="pointer-events-none absolute right-2.5 text-[11px] text-slate-400">
-                        秒
-                      </span>
+
+                    <div
+                      className="flex flex-col gap-1.5"
+                      title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[12px] font-medium text-slate-700">超时时长</span>
+                        <span className="text-[10.5px] text-slate-400">0 不限</span>
+                      </div>
+                      <div className="relative flex items-center">
+                        <input
+                          type="number"
+                          min={0}
+                          max={86400}
+                          value={staleTimeoutSec}
+                          onChange={(e) => {
+                            const parsed = Math.max(
+                              0,
+                              Math.min(86400, Number(e.target.value) || 0),
+                            );
+                            updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                              ...r,
+                              staleTimeoutSeconds: parsed,
+                            }));
+                          }}
+                          className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-7 font-mono-num text-[12.5px] text-slate-900 outline-none"
+                        />
+                        <span className="pointer-events-none absolute right-2 text-[11px] text-slate-400">
+                          秒
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  {/* 列 2：超时时长 */}
-                  <div
-                    className="flex flex-col gap-1.5"
-                    title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-medium text-slate-700">超时时长</span>
-                      <span className="text-[10.5px] text-slate-400">0 不限</span>
-                    </div>
-                    <div className="relative flex items-center">
-                      <input
-                        type="number"
-                        min={0}
-                        max={86400}
-                        value={staleTimeoutSec}
-                        onChange={(e) => {
-                          const parsed = Math.max(
-                            0,
-                            Math.min(86400, Number(e.target.value) || 0),
-                          );
-                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                            ...r,
-                            staleTimeoutSeconds: parsed,
-                          }));
-                        }}
-                        className="mica-btn w-full rounded-[8px] py-1.5 pl-2.5 pr-8 font-mono-num text-[12.5px] text-slate-900 outline-none"
-                      />
-                      <span className="pointer-events-none absolute right-2.5 text-[11px] text-slate-400">
-                        秒
-                      </span>
-                    </div>
-                  </div>
+                  {/* 格 3：原超时时长位置（暂空预留） */}
+                  <div className="hidden sm:block" aria-hidden="true" />
 
                   {/* 列 3：状态提示音 */}
                   <div className="flex flex-col gap-1.5">
@@ -3480,7 +3439,7 @@ export function AgentSettingsPanel({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-slate-700">来源追加步数</span>
+                  <span className="text-[12px] font-medium text-slate-700">显示任务步数</span>
                   <ToggleSwitch
                     checked={showActionSteps}
                     onChange={(checked) =>
@@ -3495,10 +3454,17 @@ export function AgentSettingsPanel({
                     ariaLabel="开关来源追加执行步数"
                   />
                 </div>
-                {showActionSteps && (
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <span className="inline-flex max-w-full items-center truncate rounded-full bg-[#ff5b1c] px-2.5 py-0.5 font-mono-num text-[11.5px] font-semibold text-white shadow-xs">
+                      Agent
+                      {showActionSteps ? `${stepsPrefixDraft}3${stepsSuffixDraft}` : ''}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <input
                       type="text"
+                      disabled={!showActionSteps}
                       value={stepsPrefixDraft}
                       onCompositionStart={() => {
                         stepsPrefixComposingRef.current = true;
@@ -3538,13 +3504,11 @@ export function AgentSettingsPanel({
                         }));
                       }}
                       placeholder="前缀"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                      className="mica-btn select-text w-14 rounded-[7px] px-2 py-1 text-center text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
-                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
-                      3
-                    </span>
                     <input
                       type="text"
+                      disabled={!showActionSteps}
                       value={stepsSuffixDraft}
                       onCompositionStart={() => {
                         stepsSuffixComposingRef.current = true;
@@ -3584,16 +3548,16 @@ export function AgentSettingsPanel({
                         }));
                       }}
                       placeholder="后缀"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none"
+                      className="mica-btn select-text w-14 rounded-[7px] px-2 py-1 text-center text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
-                )}
+                </div>
               </div>
 
               <div className="flex flex-col gap-1.5 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-[12px] font-medium text-slate-700">并行数量胶囊</span>
+                    <span className="text-[12px] font-medium text-slate-700">显示任务并行数量</span>
                     {showParallelCount && (
                       <button
                         type="button"
@@ -3632,11 +3596,18 @@ export function AgentSettingsPanel({
                     ariaLabel="开关并行活跃数量胶囊"
                   />
                 </div>
-                {showParallelCount && (
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    {showParallelCount && (
+                      <span className="inline-flex max-w-full items-center truncate rounded-full bg-[#ff5b1c] px-2.5 py-0.5 font-mono-num text-[11.5px] font-semibold text-white shadow-xs">
+                        {`${parallelPrefixDraft}3${parallelSuffixDraft}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <input
                       type="text"
-                      disabled={!supportsUtf8Charset}
+                      disabled={!supportsUtf8Charset || !showParallelCount}
                       value={parallelPrefixDraft}
                       onCompositionStart={() => {
                         parallelPrefixComposingRef.current = true;
@@ -3676,14 +3647,11 @@ export function AgentSettingsPanel({
                         }));
                       }}
                       placeholder="前缀"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                      className="mica-btn select-text w-14 rounded-[7px] px-2 py-1 text-center text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
-                    <span className="shrink-0 font-mono-num text-[11.5px] font-semibold text-slate-500">
-                      3
-                    </span>
                     <input
                       type="text"
-                      disabled={!supportsUtf8Charset}
+                      disabled={!supportsUtf8Charset || !showParallelCount}
                       value={parallelSuffixDraft}
                       onCompositionStart={() => {
                         parallelSuffixComposingRef.current = true;
@@ -3723,10 +3691,10 @@ export function AgentSettingsPanel({
                         }));
                       }}
                       placeholder="后缀"
-                      className="mica-btn select-text min-w-0 flex-1 rounded-[7px] px-2 py-1 text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                      className="mica-btn select-text w-14 rounded-[7px] px-2 py-1 text-center text-[12px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
-                )}
+                </div>
               </div>
             </div>
           </div>
