@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Copy, Download, HardDriveDownload, RotateCcw, Upload, X } from 'lucide-react';
+import { AlertTriangle, Copy, Download, HardDriveDownload, RotateCcw, Upload, X } from 'lucide-react';
 import {
   exportDaemonConfigJson,
   exportDaemonConfigToFile,
@@ -126,31 +126,37 @@ export function ConfigBackupModal({
 
         <div className="mt-4 space-y-2.5">
           {/* 导出区 */}
-          <div className="flex items-center justify-between gap-3 rounded-[12px] border border-black/[0.06] bg-slate-50/80 px-3.5 py-3">
-            <div>
-              <div className="text-[12.5px] font-semibold text-slate-800">导出当前配置</div>
-              <div className="text-[11.5px] text-slate-500">保存为 JSON 备份文件，可用于迁移或还原</div>
+          <div className="space-y-2.5 rounded-[12px] border border-black/[0.06] bg-slate-50/80 px-3.5 py-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[12.5px] font-semibold text-slate-800">导出当前配置</div>
+                <div className="text-[11.5px] text-slate-500">保存为 JSON 备份文件，可用于迁移或还原</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleCopy()}
+                  title="复制 JSON 到剪贴板"
+                  className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleExport()}
+                  className="flex cursor-pointer items-center gap-1 rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14] disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {busy === 'export' ? '导出中…' : '导出 JSON'}
+                </button>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void handleCopy()}
-                title="复制 JSON 到剪贴板"
-                className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                复制
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() => void handleExport()}
-                className="flex cursor-pointer items-center gap-1 rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14] disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {busy === 'export' ? '导出中…' : '导出 JSON'}
-              </button>
+            <div className="flex items-start gap-2 rounded-[9px] border border-amber-300/80 bg-amber-50/95 px-2.5 py-2 text-[11.5px] leading-snug font-medium text-amber-800">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+              <span>如已配置标签脚本，请注意API Key安全避免将备份公开</span>
             </div>
           </div>
 
