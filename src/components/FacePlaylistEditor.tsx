@@ -48,7 +48,7 @@ interface FacePlaylistEditorProps {
  */
 export function FacePlaylistEditor({
   title = '触发播放的表情 / 图片',
-  contextSubtitle = '上位机保存 · 不写设备 Flash',
+  contextSubtitle = '仅保存在本机，连接设备时自动生效',
   emptyHint = '留空时仅保留当前画面，点击「+ 添加」可从设备已保存图片/GIF 或内置表情选取。',
   faceIds,
   onChange,
@@ -143,7 +143,7 @@ export function FacePlaylistEditor({
               type="button"
               disabled={hwFacesLoading}
               onClick={onRefreshHwFaces}
-              title="重新回读设备中保存的图片/GIF 与内置表情目录"
+              title="重新读取设备中的图片与表情"
               className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px] font-medium text-slate-700 disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${hwFacesLoading ? 'animate-spin' : ''}`} />
@@ -237,7 +237,7 @@ export function FacePlaylistEditor({
               {isAuto ? (
                 <>
                   <Sparkles className="h-3.5 w-3.5 text-[#ff5b1c]" />
-                  <span className="mt-0.5 text-[10.5px] font-bold text-slate-800">AUTO</span>
+                  <span className="mt-0.5 text-[10.5px] font-bold text-slate-800">默认</span>
                 </>
               ) : isRandom ? (
                 <>
@@ -281,7 +281,7 @@ export function FacePlaylistEditor({
                   <span className="mt-0.5 max-w-[54px] truncate text-[10.5px] font-semibold text-slate-800">
                     {builtinItem
                       ? formatBuiltinFaceLabel(builtinItem.key)
-                      : `0x${u.toString(16).toUpperCase()}`}
+                      : `表情 #${u}`}
                   </span>
                 </>
               )}
@@ -325,7 +325,7 @@ export function FacePlaylistEditor({
                   <ListVideo className="h-4.5 w-4.5 text-[#ff5b1c]" />
                   <div>
                     <div className="text-[14px] font-semibold text-slate-900">
-                      选择要追加的播放内容
+                      添加播放内容
                     </div>
                     <div className="text-[11px] text-slate-500">{contextSubtitle}</div>
                   </div>
@@ -352,7 +352,7 @@ export function FacePlaylistEditor({
                       <span>设备已保存的图片 / GIF</span>
                       <span className="font-mono-num text-[11px] font-normal text-slate-500">
                         {deviceConnected
-                          ? `${mediaSlotList.length} / ${hwFaces?.mediaMaxSlots ?? 32} 槽`
+                          ? `已存 ${mediaSlotList.length}/${hwFaces?.mediaMaxSlots ?? 32}`
                           : '未连接'}
                       </span>
                     </div>
@@ -366,18 +366,18 @@ export function FacePlaylistEditor({
                         <RefreshCw
                           className={`h-3 w-3 ${hwFacesLoading ? 'animate-spin' : ''}`}
                         />
-                        重新回读
+                        刷新
                       </button>
                     )}
                   </div>
 
                   {!deviceConnected ? (
                     <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
-                      连接 PeekBit 设备后将自动回读硬件中已保存的图片与 GIF 槽位。
+                      连接设备后将自动加载已保存的图片与 GIF。
                     </div>
                   ) : mediaSlotList.length === 0 ? (
                     <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
-                      设备当前未写入自定义图片 / GIF（可前往 PeekBit Studio 上传后点击「重新回读」）。
+                      设备中暂无自定义图片或 GIF，可前往 PeekBit Studio 上传后点击「刷新」。
                     </div>
                   ) : (
                     <div className="grid grid-cols-5 gap-2.5">
@@ -409,7 +409,7 @@ export function FacePlaylistEditor({
                             </span>
                             <button
                               type="button"
-                              title="在实机上预览 8 秒"
+                              title="在设备上预览 8 秒"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void handlePreviewFace(slot.wireId);
@@ -436,7 +436,7 @@ export function FacePlaylistEditor({
                             </div>
                             <div className="flex items-center justify-between bg-black/60 px-2 py-1 text-[10px] text-slate-300">
                               <span className="font-mono-num">
-                                {slot.isGif ? `${slot.frameCount}帧` : '静图'}
+                                {slot.isGif ? `${slot.frameCount}帧` : '静态图'}
                               </span>
                               {slot.isGif && (
                                 <span className="rounded bg-[#ff5b1c] px-1 text-[8.5px] font-bold text-white">
@@ -461,7 +461,7 @@ export function FacePlaylistEditor({
                       </span>
                     </div>
                     <span className="text-[11px] text-slate-400">
-                      点击卡片追加 · 右上角 ▶ 实机预览
+                      {deviceConnected ? '点击卡片添加 · 右上角 ▶ 设备预览' : '点击卡片添加'}
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-2">
@@ -492,7 +492,7 @@ export function FacePlaylistEditor({
                           {deviceConnected && (
                             <button
                               type="button"
-                              title={`在实机上预览「${zh}」`}
+                              title={`在设备上预览「${zh}」`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 void handlePreviewFace(face.wireId);
@@ -537,7 +537,7 @@ export function FacePlaylistEditor({
                     >
                       <Sparkles className="h-4.5 w-4.5 shrink-0 text-[#ff5b1c]" />
                       <div>
-                        <div className="text-[12.5px] font-semibold text-slate-800">AUTO</div>
+                        <div className="text-[12.5px] font-semibold text-slate-800">默认</div>
                         <div className="text-[11px] text-slate-500">设备默认动画</div>
                       </div>
                     </button>

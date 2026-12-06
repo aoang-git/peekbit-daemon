@@ -453,8 +453,8 @@ pub fn default_online_tags() -> Vec<OnlineTagItem> {
             param: None,
             format: Some(OnlineTagFormat {
                 mode: Some("auto".into()),
-                primary_prefix: Some("↑ ".into()),
-                secondary_prefix: Some("↓ ".into()),
+                primary_prefix: Some("↓ ".into()),
+                secondary_prefix: Some("↑ ".into()),
                 suffix: Some(String::new()),
                 ..Default::default()
             }),
@@ -695,7 +695,7 @@ pub fn default_agent_profiles() -> BTreeMap<String, AgentProfileConfig> {
     );
     map.insert(
         "deepseek".into(),
-        default_agent_profile(AgentSourceMode::File, "Deepseek", "#0EA5E9", "#132433", "#BAE6FD"),
+        default_agent_profile(AgentSourceMode::File, "DeepSeek", "#0EA5E9", "#132433", "#BAE6FD"),
     );
     map
 }
@@ -846,7 +846,7 @@ impl DaemonConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.schema_version != 1 {
             return Err(ConfigError::Validation(format!(
-                "不支持的 schemaVersion: {}",
+                "不支持的配置文件版本: {}",
                 self.schema_version
             )));
         }
@@ -870,7 +870,7 @@ impl DaemonConfig {
         }
         if !(1..=300).contains(&self.agent_runtime.parallel_switch_seconds) {
             return Err(ConfigError::Validation(
-                "多 Agent 并行切换/保护时间必须在 1..=300 秒之间".into(),
+                "多 Agent 并行切换/保护时间必须在 1 至 300 秒之间".into(),
             ));
         }
         let go = &self.agent_runtime.global_override;
@@ -895,7 +895,7 @@ impl DaemonConfig {
                         .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
                 {
                     return Err(ConfigError::Validation(format!(
-                        "全局配置.{state_key} 的表情/图片播放列表包含无效 wire_id 或超过 16 项"
+                        "全局配置.{state_key} 的表情/图片播放列表包含无效项或超过 16 项"
                     )));
                 }
             }
@@ -908,7 +908,7 @@ impl DaemonConfig {
             }
             if !is_valid_utf8_label(&profile.label, 16) {
                 return Err(ConfigError::Validation(format!(
-                    "Agent [{agent_id}] 的显示名称必须为 1..16 B 合法 UTF-8 字符"
+                    "Agent [{agent_id}] 的显示名称不能为空且不能超过 16 字节"
                 )));
             }
             if !is_hex_color(&profile.dot_color) {
@@ -938,7 +938,7 @@ impl DaemonConfig {
                             .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
                     {
                         return Err(ConfigError::Validation(format!(
-                            "Agent [{agent_id}].{state_key} 的表情/图片播放列表包含无效 wire_id 或超过 16 项"
+                            "Agent [{agent_id}].{state_key} 的表情/图片播放列表包含无效项或超过 16 项"
                         )));
                     }
                 }
@@ -976,12 +976,12 @@ impl DaemonConfig {
         }
         if !(500..=60000).contains(&self.hardware_metrics.poll_interval_ms) {
             return Err(ConfigError::Validation(
-                "pollIntervalMs 必须在 500..=60000 毫秒之间".into(),
+                "硬件监控刷新间隔必须在 500 至 60000 毫秒之间".into(),
             ));
         }
         if !(100..=10000).contains(&self.collectors.fast_refresh_ms) {
             return Err(ConfigError::Validation(
-                "网速与硬件性能刷新率必须在 100..=10000 ms 之间".into(),
+                "网速与硬件性能刷新率必须在 100 至 10000 毫秒之间".into(),
             ));
         }
         if self.collectors.online_tags.len() > 5 {
@@ -1015,7 +1015,7 @@ impl DaemonConfig {
                 )));
             }
             if let Some(ref fmt) = item.format {
-                for (field, val) in [
+                for (_field, val) in [
                     ("primaryPrefix", fmt.primary_prefix.as_deref()),
                     ("secondaryPrefix", fmt.secondary_prefix.as_deref()),
                     ("suffix", fmt.suffix.as_deref()),
@@ -1026,7 +1026,7 @@ impl DaemonConfig {
                     if let Some(s) = val {
                         if !is_valid_ascii_affix(s) {
                             return Err(ConfigError::Validation(format!(
-                                "在线标签 [{}] 的 {field} 必须为不超过 12 字符的可打印 ASCII",
+                                "在线标签 [{}] 的前后缀或单位格式无效，或长度超过 18 字节",
                                 item.id
                             )));
                         }
@@ -1036,7 +1036,7 @@ impl DaemonConfig {
             if let Some(ref code) = item.script_code {
                 if code.len() > crate::script_engine::MAX_SCRIPT_BYTES {
                     return Err(ConfigError::Validation(format!(
-                        "在线标签 [{}] 的脚本体积不能超过 32 KiB",
+                        "在线标签 [{}] 的脚本大小不能超过 32 KB",
                         item.id
                     )));
                 }
@@ -1047,7 +1047,7 @@ impl DaemonConfig {
                     .contains(&sec)
                 {
                     return Err(ConfigError::Validation(format!(
-                        "在线标签 [{}] 的脚本刷新间隔必须在 10..=86400 秒之间",
+                        "在线标签 [{}] 的脚本刷新间隔必须在 10 至 86400 秒之间",
                         item.id
                     )));
                 }
@@ -1055,7 +1055,7 @@ impl DaemonConfig {
         }
         if self.alerts.quiet_start_hour > 23 || self.alerts.quiet_end_hour > 23 {
             return Err(ConfigError::Validation(
-                "静音时段小时数必须在 0..=23 之间".into(),
+                "静音时段小时数必须在 0 至 23 之间".into(),
             ));
         }
         for preset in &self.alerts.custom_presets {
@@ -1064,13 +1064,13 @@ impl DaemonConfig {
             }
             if !(1..=5).contains(&preset.repeat) {
                 return Err(ConfigError::Validation(format!(
-                    "自定义音效 [{}] 的循环次数必须在 1..=5 之间",
+                    "自定义音效 [{}] 的循环次数必须在 1 至 5 之间",
                     preset.name
                 )));
             }
             if preset.steps.is_empty() || preset.steps.len() > 16 {
                 return Err(ConfigError::Validation(format!(
-                    "自定义音效 [{}] 的步骤数必须在 1..=16 之间",
+                    "自定义音效 [{}] 的步骤数必须在 1 至 16 之间",
                     preset.name
                 )));
             }
@@ -1104,7 +1104,7 @@ impl DaemonConfig {
                     .any(|&id| crate::protocol::ufw1::normalize_face_wire_id(id).is_none())
             {
                 return Err(ConfigError::Validation(format!(
-                    "提醒 [{}] 的表情播放列表包含无效 wire_id 或超过 16 项",
+                    "提醒 [{}] 的表情播放列表包含无效项或超过 16 项",
                     rule.name
                 )));
             }
@@ -1127,7 +1127,7 @@ impl DaemonConfig {
         }
         if self.bridge.port != 17307 {
             return Err(ConfigError::Validation(
-                "Local Bridge 端口必须固定为 17307".into(),
+                "本地通信端口必须固定为 17307".into(),
             ));
         }
         Ok(())

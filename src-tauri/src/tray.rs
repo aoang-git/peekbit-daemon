@@ -15,7 +15,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let status_item = MenuItem::with_id(
         app,
         "status",
-        "PeekBit Daemon · 等待设备连接",
+        "PeekBit",
         false,
         None::<&str>,
     )?;
@@ -26,7 +26,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         MenuItem::with_id(app, "studio", "打开 PeekBit Studio ↗", true, None::<&str>)?;
     let update_item = MenuItem::with_id(app, "check_update", "检查更新", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 PeekBit Daemon", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 PeekBit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -43,7 +43,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("PeekBit Daemon")
+        .tooltip("PeekBit")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

@@ -149,7 +149,7 @@ export function WorkspaceBoardCard({
 
       {sessions.length === 0 ? (
         <div className="flex flex-1 items-center justify-center rounded-[10px] border border-dashed border-black/[0.08] bg-black/[0.015] px-4 text-center text-[11.5px] text-slate-400">
-          暂无 Agent 会话记录，触发任意 Agent 任务后将在此实时显示
+          暂无运行记录，开始使用 AI 助手后将在此实时显示
         </div>
       ) : (
         <div ref={listRef} className="flex h-0 min-h-0 flex-1 flex-col gap-2 overflow-hidden">

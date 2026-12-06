@@ -199,8 +199,8 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
             {!summary.deviceConnected
               ? '未连接设备'
               : supportsUtf8 && charset?.syncedFromDevice
-                ? '已回读本机字库'
-                : '旧版固件（仅支持基础 ASCII）'}
+                ? '已读取设备字库'
+                : '旧版固件（仅支持英文与基础符号）'}
           </span>
 
           {charset?.labelFont && (
@@ -222,7 +222,7 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
           className="mica-btn inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[12px] font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          {loading ? '正在回读...' : '重新回读'}
+          {loading ? '正在读取…' : '重新读取'}
         </button>
       </section>
 
@@ -357,11 +357,11 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>
               {target === 'label'
-                ? '模拟屏预览 · 胶囊字库（ASCII Quantico 16px + 中文 站酷快乐体 16px，行高 20px）'
-                : '模拟屏预览 · 状态大字（ASCII Quantico 22px + 中文 站酷快乐体 28×32，宽限 116px）'}
+                ? '屏幕效果预览 · 胶囊小字'
+                : '屏幕效果预览 · 状态大字'}
             </span>
             <span className="font-mono-num text-slate-500">
-              {previewScale}× · 428×142 TFT
+              {previewScale}× 预览
             </span>
           </div>
 
@@ -501,7 +501,7 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                 analysis.byteOverflow ? 'font-semibold text-rose-600' : 'text-slate-600'
               }
             >
-              UTF-8 {analysis.bytes}/{maxBytes} B
+              占用 {analysis.bytes}/{maxBytes} 字节
             </span>
             <span className="text-slate-300">|</span>
             <span
@@ -518,11 +518,11 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                   : 'Agent 左下状态标题区域宽 116px（约 4 个汉字）'
               }
             >
-              估算宽 ~{analysis.totalWidth}/{maxWidthPx} px
+              宽度约 {analysis.totalWidth}/{maxWidthPx} px
               {analysis.widthOverflow
                 ? '（将自动裁剪）'
                 : analysis.agentChipOverflow
-                  ? '（超 Agent 252px）'
+                  ? '（超出 Agent 显示区域）'
                   : ''}
             </span>
           </div>
@@ -563,7 +563,7 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
         <div className="rounded-[10px] border border-slate-200/80 bg-white/60 px-3 py-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-[12px]">
-              <span className="font-medium text-slate-800">基础 ASCII（0x20–0x7E · 95 字）</span>
+              <span className="font-medium text-slate-800">英文、数字与基础符号（95 个）</span>
               <span className="rounded-full bg-emerald-100/90 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
                 {activeEntry?.hasFullAscii || !supportsUtf8 ? '完整支持' : '部分支持'}
               </span>
@@ -583,7 +583,7 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                   key={`ascii-${idx}`}
                   type="button"
                   onClick={() => void handleCopyChar(ch)}
-                  title={ch === ' ' ? '点击复制空格 (0x20)' : `点击复制「${ch}」`}
+                  title={ch === ' ' ? '点击复制空格' : `点击复制「${ch}」`}
                   className="flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-[5px] border border-slate-200/80 bg-white px-1 font-mono-num text-[11.5px] text-slate-700 transition hover:border-[#ff5b1c] hover:text-[#ff5b1c]"
                 >
                   {ch === ' ' ? '␣' : ch}
@@ -613,8 +613,8 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
           {!activeEntry || !supportsUtf8 ? (
             <div className="rounded-[10px] border border-dashed border-slate-300/80 bg-white/50 px-4 py-5 text-center text-[12px] text-slate-500">
               {!summary.deviceConnected
-                ? '连接支持字库查询的设备后，将自动回读本机支持的扩展符号与中文字表。'
-                : '当前固件未启用 0x5E 字库查询能力（仅支持基础 ASCII）。升级至最新固件后即可查看。'}
+                ? '连接设备后将自动读取支持的扩展符号与中文字库。'
+                : '当前固件暂不支持字库查询（仅支持英文与基础符号），升级至最新固件后即可查看。'}
             </div>
           ) : extraCharList.length === 0 ? (
             <div className="rounded-[10px] border border-dashed border-slate-300/80 bg-white/50 px-4 py-4 text-center text-[12px] text-slate-500">
@@ -627,7 +627,7 @@ export function FontCharsetPanel({ summary }: FontCharsetPanelProps) {
                   key={ch}
                   type="button"
                   onClick={() => void handleCopyChar(ch)}
-                  title={`点击复制「${ch}」 (U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')})`}
+                  title={`点击复制「${ch}」`}
                   className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-[7px] border border-slate-200/90 bg-white/85 text-[13px] text-slate-800 transition hover:border-[#ff5b1c] hover:bg-[#ff5b1c]/5 hover:text-[#ff5b1c]"
                 >
                   {ch}

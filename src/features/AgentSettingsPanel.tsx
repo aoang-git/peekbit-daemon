@@ -173,7 +173,7 @@ const MODE_OPTIONS: Array<{
 }> = [
   { id: 'off', label: '关闭', badge: '关闭', shortHint: '不响应此来源' },
   { id: 'file', label: '本地监测', badge: '本地', shortHint: '仅监听本地会话日志' },
-  { id: 'plugin', label: '插件来源', badge: '插件', shortHint: '仅接收外部 Hook 上报' },
+  { id: 'plugin', label: '插件来源', badge: '插件', shortHint: '仅接收插件状态上报' },
   { id: 'hybrid', label: '混合判断', badge: '混合', shortHint: '本地日志 + 插件优先融合' },
 ];
 
@@ -415,7 +415,7 @@ export function AgentSettingsPanel({
       const snap = await reconnectAgentRuntime();
       setIngress(snap);
       if (snap.status === 'connected') {
-        flashServiceMsg('已连接到 Agent_Status_Runtime');
+        flashServiceMsg('已连接到 Agent 监控服务');
       } else {
         flashServiceMsg(`检测完成：${snap.statusLabel}`, snap.status !== 'connecting');
       }
@@ -439,7 +439,7 @@ export function AgentSettingsPanel({
     try {
       const snap = await stopAgentRuntime();
       setIngress(snap);
-      flashServiceMsg('已停止 Agent_Status_Runtime 后台服务');
+      flashServiceMsg('已停止 Agent 监控服务');
     } catch (e) {
       flashServiceMsg(`停止服务失败: ${String(e)}`, true);
     } finally {
@@ -454,8 +454,8 @@ export function AgentSettingsPanel({
       setIngress(snap);
       flashServiceMsg(
         snap.status === 'connected'
-          ? '已重启并重新连接到 Agent_Status_Runtime'
-          : '已触发服务重启，正在等待重新握手…',
+          ? '已重启并重新连接到 Agent 监控服务'
+          : '正在重启服务，等待重新连接…',
       );
     } catch (e) {
       flashServiceMsg(`重启服务失败: ${String(e)}`, true);
@@ -483,7 +483,7 @@ export function AgentSettingsPanel({
             `发现监控服务新版本：v${info.currentVersion ?? '?'} → v${info.latestVersion ?? '?'}`,
           );
         } else {
-          flashServiceMsg(`Agent_Status_Runtime 已是最新（v${info.currentVersion ?? info.latestVersion ?? '?'}）`);
+          flashServiceMsg(`Agent 监控服务已是最新（v${info.currentVersion ?? info.latestVersion ?? '?'}）`);
         }
       }
     } catch (e) {
@@ -529,7 +529,7 @@ export function AgentSettingsPanel({
       action: 'uninstall',
       stage: 'uninstalling',
       downloadedBytes: 0,
-      message: '正在停止服务并卸载 Agent_Status_Runtime…',
+      message: '正在停止并卸载 Agent 监控服务…',
     });
     try {
       const msg = await uninstallRuntime();
@@ -1166,36 +1166,34 @@ export function AgentSettingsPanel({
     switch (status) {
       case 'not_installed':
         return {
-          title: '未检测到 Agent_Status_Runtime 服务',
+          title: '未检测到 Agent 监控服务',
           steps: [
-            '确认本机已安装并启动 Agent_Status_Runtime v0.3（服务启动后会自动生成 connection.json）。',
-            '检查默认发现路径 %APPDATA%\\AgentStatusRuntime\\private\\connection.json 是否存在。',
-            '若你将 Runtime 安装在自定义目录，请在下方填写自定义路径并点击「保存路径」，然后点击「重新检测」。',
+            '点击上方「一键安装服务」自动安装并启动监控服务。',
+            '如果你已手动安装到自定义目录，请在下方填写服务数据目录并点击「保存路径」，然后点击「重新检测」。',
           ],
         };
       case 'service_offline':
         return {
-          title: '发现连接文件但服务未运行',
+          title: '监控服务未运行',
           steps: [
-            'connection.json 存在，但本地端口无响应（可能是旧进程已退出留下的残留文件）。',
-            '请重新启动 Agent_Status_Runtime 后台服务，确保进程正常运行。',
-            '服务启动完成后，点击上方「重新检测 / 重连」即可恢复连接。',
+            '请点击上方「启动服务」或「重启服务」启动后台监控服务。',
+            '启动完成后，点击上方「重新检测」即可恢复连接。',
           ],
         };
       case 'auth_error':
         return {
-          title: '服务鉴权失败（Token 已失效）',
+          title: '服务连接凭证已失效',
           steps: [
-            'Agent_Status_Runtime 重启后会轮换访问令牌并覆写 connection.json。',
-            '请先点击「重新检测 / 重连」重新加载最新令牌；如仍失败，请重启 Agent_Status_Runtime。',
+            '监控服务重启后会刷新本地连接凭证。',
+            '请先点击上方「重新检测」刷新连接；如仍失败，请点击「重启服务」。',
           ],
         };
       case 'schema_mismatch':
         return {
-          title: '协议版本不兼容',
+          title: '监控服务版本不兼容',
           steps: [
-            'PeekBit Daemon 仅支持 Agent_Status_Runtime v0.3（schema == 3）。',
-            '请将 Agent_Status_Runtime 升级或切换至 v0.3 版本后重新连接。',
+            '当前安装的监控服务版本与 PeekBit 不匹配。',
+            '请点击上方「检查更新」并升级监控服务至最新版本后重新连接。',
           ],
         };
       case 'config_error':
@@ -1203,8 +1201,8 @@ export function AgentSettingsPanel({
         return {
           title: '服务连接异常',
           steps: [
-            '请检查 connection.json 是否为有效 JSON 且仅指向本机回环地址（127.0.0.1 或 [::1]）。',
-            '可点击「打开配置目录」核对文件内容，或重启 Agent_Status_Runtime 重新生成发现文件。',
+            '监控服务连接配置异常，请尝试点击上方「重启服务」重新生成配置。',
+            '也可点击上方「打开目录」检查本地配置文件，或重新安装监控服务。',
           ],
         };
       default:
@@ -1247,7 +1245,7 @@ export function AgentSettingsPanel({
 
     const sessionSuffix = live.activeSessions > 0 ? ` · ${live.activeSessions} 会话` : '';
     const tooltip = [
-      live.healthDetail ? `健康说明: ${live.healthDetail}` : null,
+      live.healthDetail ? `状态说明: ${live.healthDetail}` : null,
       live.lastFactKind ? `最近事件: ${live.lastFactKind}` : null,
     ]
       .filter(Boolean)
@@ -1392,21 +1390,21 @@ export function AgentSettingsPanel({
             <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${headerDotClass}`} />
               <span className="truncate">
-                Agent_Status_Runtime {effectiveStatusLabel}
+                Agent 监控服务 {effectiveStatusLabel}
               </span>
             </div>
             <p className="mt-0.5 truncate font-mono-num text-[11px] text-slate-500">
-              {isConnected && ingress?.endpointUrl
-                ? `${ingress.endpointUrl}${ingress.epoch ? ` · Epoch ${ingress.epoch}` : ''}${ingress.runtimeVersion ? ` · v${ingress.runtimeVersion}` : ''} · 已收 ${ingress.factCount} 条事件`
-                : ingress?.connectionFilePath ?? '%APPDATA%\\AgentStatusRuntime\\private\\connection.json'}
+              {isConnected
+                ? `${ingress?.runtimeVersion ? `v${ingress.runtimeVersion} · ` : ''}已接收 ${ingress?.factCount ?? 0} 条状态事件`
+                : '点击右侧按钮安装、启动或诊断监控服务'}
             </p>
           </div>
 
           <div className="flex shrink-0 items-center gap-2.5">
             <button
               type="button"
-              title="Agent_Status_Runtime 服务配置与修复指引"
-              aria-label="打开 Agent_Status_Runtime 配置与修复指引"
+              title="Agent 监控服务配置与修复指引"
+              aria-label="打开 Agent 监控服务配置与修复指引"
               aria-expanded={serviceConfigOpen}
               onClick={() => setServiceConfigOpen((v) => !v)}
               className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-[9px] border transition ${
@@ -1552,8 +1550,8 @@ export function AgentSettingsPanel({
                       onClick={() => void handleInstallOrUpdateRuntime()}
                       title={
                         runtimeUpdateInfo && !runtimeUpdateInfo.canInstallFromCloud
-                          ? '云端尚未配置 Windows x64 安装包下载地址'
-                          : '无需管理员权限，自动校验 SHA-256 并静默部署'
+                          ? '暂未提供云端安装包'
+                          : '无需管理员权限，自动下载校验并安装'
                       }
                       className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14] disabled:opacity-50"
                     >
@@ -1632,13 +1630,13 @@ export function AgentSettingsPanel({
                   </span>
                 </div>
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[10.5px] text-slate-400">发现文件</span>
+                  <span className="text-[10.5px] text-slate-400">连接配置</span>
                   <span className="truncate text-[12px] font-medium text-slate-800">
                     {ingress?.connectionFileExists ? '已找到' : '未找到'}
                   </span>
                 </div>
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[10.5px] text-slate-400">本地端点</span>
+                  <span className="text-[10.5px] text-slate-400">服务地址</span>
                   <span
                     className="truncate font-mono-num text-[12px] text-slate-700"
                     title={ingress?.endpointUrl ?? undefined}
@@ -1647,20 +1645,12 @@ export function AgentSettingsPanel({
                   </span>
                 </div>
                 <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[10.5px] text-slate-400">运行元数据</span>
+                  <span className="text-[10.5px] text-slate-400">进程信息</span>
                   <span
                     className="truncate font-mono-num text-[12px] text-slate-700"
-                    title={
-                      [
-                        ingress?.runtimePid ? `PID ${ingress.runtimePid}` : null,
-                        ingress?.epoch ? `Epoch ${ingress.epoch}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ') || undefined
-                    }
+                    title={ingress?.runtimePid ? `PID ${ingress.runtimePid}` : undefined}
                   >
                     {ingress?.runtimePid ? `PID ${ingress.runtimePid}` : 'PID —'}
-                    {ingress?.epoch ? ` · ${ingress.epoch.slice(0, 8)}` : ''}
                   </span>
                 </div>
               </div>
@@ -1702,10 +1692,10 @@ export function AgentSettingsPanel({
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11.5px] font-medium text-slate-600">
-                  自定义 Runtime 发现目录
+                  自定义服务数据目录
                 </label>
                 <span className="text-[10.5px] text-slate-400">
-                  留空默认 %APPDATA%\AgentStatusRuntime
+                  留空使用默认目录
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -2157,7 +2147,7 @@ export function AgentSettingsPanel({
 
           {isGlobalSelected && (
             <div className="rounded-[10px] border border-black/[0.06] bg-white/60 px-3.5 py-2 text-[11.5px] text-slate-600">
-              开启后将忽略各 Agent 单独设置的自定义颜色样式、各状态播放列表、状态提示音及最长显示/超时时长，优先应用本页配置；各 Agent 的「来源显示名」与「监测模式」仍保持独立生效。
+              开启后，所有 Agent 将统一使用本页的样式、时长、提示音与播放列表（各 Agent 的显示名和监测模式仍独立生效）。
             </div>
           )}
 
@@ -2182,7 +2172,7 @@ export function AgentSettingsPanel({
               <div className="flex min-w-0 items-center gap-2">
                 <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
                 <span className="text-[10.5px] text-slate-400">
-                  {supportsUtf8Charset ? '胶囊字库 · 1–16 B' : '1–16 位 ASCII'}
+                  {supportsUtf8Charset ? '最多 16 字节（支持中英文）' : '最多 16 个英文/数字字符'}
                 </span>
               </div>
               <input
@@ -2441,7 +2431,7 @@ export function AgentSettingsPanel({
                   disabled={!summary.deviceConnected || statusPreviewBusy}
                   title={
                     summary.deviceConnected
-                      ? '临时推送当前状态到实机预览（10 秒租约）'
+                      ? '在设备上预览当前状态（持续 10 秒）'
                       : '请先连接设备后再试播预览'
                   }
                   onClick={async () => {
@@ -2980,7 +2970,7 @@ export function AgentSettingsPanel({
                       )}
                       {config.alerts.enabled && inQuietNow && currentSoundId && (
                         <span
-                          title={`当前处于夜间静音时段 (${pad2(qStart)}:00–${pad2(qEnd)}:00)，可在「提醒」页调整`}
+                          title={`当前处于夜间静音时段 (${pad2(qStart)}:00–${pad2(qEnd)}:00)，可在「硬件设置 → 夜间控制」调整`}
                           className="rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800"
                         >
                           夜间静音中
@@ -3093,7 +3083,7 @@ export function AgentSettingsPanel({
                     {faceIds.length}/{AGENT_PLAYLIST_MAX}
                   </span>
                   <span
-                    title="上位机保存、不写设备 Flash；按列表顺序循环播放，支持拖拽卡片调整顺序；静态图片约 1 秒切换，GIF 播放一轮，可重复添加。"
+                    title="保存在电脑端，按顺序循环播放，支持拖拽排序（静图约 1 秒切换，GIF 播完一轮）。"
                     className="inline-flex cursor-help items-center text-slate-400 hover:text-slate-600"
                   >
                     <HelpCircle className="h-3.5 w-3.5" />
@@ -3797,7 +3787,7 @@ export function AgentSettingsPanel({
             <div className="max-h-56 overflow-y-auto rounded-[10px] border border-black/[0.06] bg-white/60 p-2">
               {visibleLogs.length === 0 ? (
                 <div className="py-6 text-center text-[11.5px] text-slate-400">
-                  暂无状态日志 · 监控服务传入事件与后续实际设备推送记录将实时显示在此
+                  暂无状态日志，收到监控事件或向设备推送状态后将实时显示在此
                 </div>
               ) : (
                 <div className="flex flex-col divide-y divide-black/[0.04]">
@@ -3878,10 +3868,10 @@ export function AgentSettingsPanel({
                   <ListVideo className="h-4.5 w-4.5 text-[#ff5b1c]" />
                   <div>
                     <div className="text-[14px] font-semibold text-slate-900">
-                      选择要追加的播放内容
+                      选择要添加的播放内容
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {selectedProfile.label} · {stateTabMeta.label}（上位机播放列表，不写设备 Flash）
+                      {selectedProfile.label} · {stateTabMeta.label}
                     </div>
                   </div>
                 </div>
@@ -3925,7 +3915,7 @@ export function AgentSettingsPanel({
                   ))}
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  点击卡片追加 · 右上角 ▶ 实机预览
+                  {summary.deviceConnected ? '点击卡片添加 · 右上角 ▶ 设备预览' : '点击卡片添加'}
                 </span>
               </div>
 
@@ -3940,7 +3930,7 @@ export function AgentSettingsPanel({
                       <span>设备已保存的图片 / GIF</span>
                       <span className="font-mono-num text-[11px] font-normal text-slate-500">
                         {summary.deviceConnected
-                          ? `${mediaSlotList.length} / ${hwFaces?.mediaMaxSlots ?? 32} 槽`
+                          ? `已存 ${mediaSlotList.length}/${hwFaces?.mediaMaxSlots ?? 32}`
                           : '未连接'}
                       </span>
                     </div>
@@ -3954,22 +3944,22 @@ export function AgentSettingsPanel({
                         <RefreshCw
                           className={`h-3 w-3 ${hwFacesLoading ? 'animate-spin' : ''}`}
                         />
-                        重新回读
+                        重新读取
                       </button>
                     )}
                   </div>
 
                   {!summary.deviceConnected ? (
                     <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
-                      连接 PeekBit 设备后将自动回读硬件中已保存的图片与 GIF 槽位。
+                      连接设备后将自动读取已保存的图片与 GIF。
                     </div>
                   ) : hwFacesLoading && mediaSlotList.length === 0 ? (
                     <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
-                      正在从设备回读媒体资源…
+                      正在读取设备图片与 GIF…
                     </div>
                   ) : mediaSlotList.length === 0 ? (
                     <div className="rounded-[10px] border border-dashed border-black/10 bg-white/60 px-4 py-4 text-center text-[12px] text-slate-500">
-                      设备当前未写入自定义图片 / GIF（可前往 PeekBit Studio 上传后点击「重新回读」）。
+                      设备暂未上传自定义图片 / GIF（可前往 PeekBit Studio 上传后点击「重新读取」）。
                     </div>
                   ) : (
                     <div className="grid grid-cols-5 gap-2.5">

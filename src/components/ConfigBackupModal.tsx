@@ -11,7 +11,7 @@ import type { DaemonConfig } from '../types/daemon';
 interface ConfigBackupModalProps {
   open: boolean;
   onClose: () => void;
-  onConfigReplaced: (next: DaemonConfig) => void;
+  onConfigReplaced: (next: DaemonConfig, reason?: 'import' | 'reset') => void;
 }
 
 export function ConfigBackupModal({
@@ -47,7 +47,7 @@ export function ConfigBackupModal({
     try {
       const json = await exportDaemonConfigJson();
       await navigator.clipboard.writeText(json);
-      setFeedback({ text: '已复制当前配置 JSON 到剪贴板' });
+      setFeedback({ text: '已复制当前配置到剪贴板' });
     } catch (e) {
       setFeedback({ text: `复制失败: ${String(e)}`, isError: true });
     } finally {
@@ -63,7 +63,7 @@ export function ConfigBackupModal({
     try {
       const text = await file.text();
       const saved = await importDaemonConfigJson(text);
-      onConfigReplaced(saved);
+      onConfigReplaced(saved, 'import');
       setFeedback({ text: `已导入并应用配置：${file.name}` });
     } catch (e) {
       setFeedback({ text: `导入失败: ${String(e)}`, isError: true });
@@ -81,7 +81,7 @@ export function ConfigBackupModal({
     setFeedback(null);
     try {
       const saved = await resetDaemonConfig();
-      onConfigReplaced(saved);
+      onConfigReplaced(saved, 'reset');
       setFeedback({ text: '已恢复为默认配置' });
     } catch (e) {
       setFeedback({ text: `恢复默认失败: ${String(e)}`, isError: true });
@@ -101,7 +101,7 @@ export function ConfigBackupModal({
             <div>
               <h2 className="text-[14.5px] font-semibold text-slate-900">配置备份与恢复</h2>
               <p className="text-[11.5px] text-slate-500">
-                导出/导入完整的上位机配置（含 Agent、标签、提醒与守护开关）
+                备份或恢复全部软件设置（含 AI 助手、标签、提醒与常规选项）
               </p>
             </div>
           </div>
@@ -130,14 +130,14 @@ export function ConfigBackupModal({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="text-[12.5px] font-semibold text-slate-800">导出当前配置</div>
-                <div className="text-[11.5px] text-slate-500">保存为 JSON 备份文件，可用于迁移或还原</div>
+                <div className="text-[11.5px] text-slate-500">保存为备份文件，方便迁移或恢复</div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void handleCopy()}
-                  title="复制 JSON 到剪贴板"
+                  title="复制配置到剪贴板"
                   className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[11.5px] font-medium text-slate-700 disabled:opacity-50"
                 >
                   <Copy className="h-3.5 w-3.5" />
@@ -150,13 +150,13 @@ export function ConfigBackupModal({
                   className="flex cursor-pointer items-center gap-1 rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14] disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  {busy === 'export' ? '导出中…' : '导出 JSON'}
+                  {busy === 'export' ? '导出中…' : '导出文件'}
                 </button>
               </div>
             </div>
             <div className="flex items-start gap-2 rounded-[9px] border border-amber-300/80 bg-amber-50/95 px-2.5 py-2 text-[11.5px] leading-snug font-medium text-amber-800">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-              <span>如已配置标签脚本，请注意API Key安全避免将备份公开</span>
+              <span>若配置了包含 API Key 的标签脚本，请妥善保管备份文件，切勿公开分享。</span>
             </div>
           </div>
 
@@ -164,7 +164,7 @@ export function ConfigBackupModal({
           <div className="flex items-center justify-between gap-3 rounded-[12px] border border-black/[0.06] bg-slate-50/80 px-3.5 py-3">
             <div>
               <div className="text-[12.5px] font-semibold text-slate-800">导入配置备份</div>
-              <div className="text-[11.5px] text-slate-500">自动校验格式与字段范围，通过后立即生效</div>
+              <div className="text-[11.5px] text-slate-500">选择备份文件，导入后立即生效</div>
             </div>
             <button
               type="button"
@@ -181,7 +181,7 @@ export function ConfigBackupModal({
           <div className="flex items-center justify-between gap-3 rounded-[12px] border border-black/[0.06] bg-slate-50/80 px-3.5 py-3">
             <div>
               <div className="text-[12.5px] font-semibold text-slate-800">恢复默认配置</div>
-              <div className="text-[11.5px] text-slate-500">重置全部本地偏好，不影响已连接硬件 Flash</div>
+              <div className="text-[11.5px] text-slate-500">恢复全部软件默认设置，不会清除设备内已保存的配置</div>
             </div>
             {!confirmReset ? (
               <button

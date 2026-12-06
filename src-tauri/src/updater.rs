@@ -155,7 +155,7 @@ pub async fn check_daemon_update(app: &AppHandle) -> Result<DaemonUpdateInfo, St
             pub_date: None,
             checked_at_ms: now_ms(),
         }),
-        Err(e) => Err(format!("检查 Daemon 更新失败: {e}")),
+        Err(e) => Err(format!("检查更新失败: {e}")),
     }
 }
 
@@ -222,7 +222,7 @@ pub async fn install_daemon_update(
         return Err(msg);
     }
 
-    emit_daemon_progress(app, "restarting", 0, None, "安装完成，正在重启 PeekBit Daemon…");
+    emit_daemon_progress(app, "restarting", 0, None, "安装完成，正在重启…");
     app.restart();
 }
 
@@ -435,25 +435,25 @@ async fn fetch_runtime_manifest(url: &str) -> Result<RuntimeUpdateManifest, Stri
         .timeout(Duration::from_secs(12))
         .user_agent(format!("PeekBit-Daemon/{}", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+        .map_err(|e| format!("网络请求初始化失败: {e}"))?;
 
     let resp = client
         .get(url)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("请求 Runtime 更新清单失败: {e}"))?;
+        .map_err(|e| format!("检查监控服务更新失败: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(format!(
-            "Runtime 更新清单返回 HTTP {}",
+            "获取监控服务更新信息失败（HTTP {}）",
             resp.status().as_u16()
         ));
     }
 
     resp.json::<RuntimeUpdateManifest>()
         .await
-        .map_err(|e| format!("解析 Runtime 更新清单失败: {e}"))
+        .map_err(|e| format!("解析监控服务更新信息失败: {e}"))
 }
 
 pub async fn check_runtime_update(state: &Arc<AppState>) -> Result<RuntimeUpdateInfo, String> {
@@ -526,7 +526,7 @@ pub async fn install_or_update_runtime(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, state);
-        return Err("当前平台暂不支持自动安装 Agent_Status_Runtime".to_string());
+        return Err("当前系统暂不支持自动安装监控服务".to_string());
     }
 
     #[cfg(target_os = "windows")]
@@ -541,7 +541,7 @@ pub async fn install_or_update_runtime(
         })?;
 
         let Some(download_url) = info.download_url.clone() else {
-            let msg = "云端清单暂未配置 Windows x64 安装包下载地址（platforms.windows-x86_64.url）"
+            let msg = "暂未获取到监控服务安装包，请稍后重试"
                 .to_string();
             emit_runtime_progress(app, action, "error", 0, None, msg.clone());
             return Err(msg);
@@ -590,14 +590,14 @@ pub async fn install_or_update_runtime(
 
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
-            let msg = format!("读取安装包数据流失败: {e}");
+            let msg = format!("下载安装包失败: {e}");
             emit_runtime_progress(app, action, "error", downloaded, total_bytes, msg.clone());
             msg
         })? {
             if !header_checked && chunk.len() >= 2 {
                 if &chunk[..2] != b"MZ" {
                     let _ = fs::remove_file(&tmp_path);
-                    let msg = "下载文件不是有效的 Windows 可执行安装程序".to_string();
+                    let msg = "下载的安装包无效或已损坏".to_string();
                     emit_runtime_progress(app, action, "error", downloaded, total_bytes, msg.clone());
                     return Err(msg);
                 }
@@ -617,7 +617,7 @@ pub async fn install_or_update_runtime(
                 "downloading",
                 downloaded,
                 total_bytes,
-                format!("正在下载 Agent_Status_Runtime v{target_ver}…"),
+                format!("正在下载监控服务 v{target_ver}…"),
             );
         }
         drop(file);
@@ -630,15 +630,11 @@ pub async fn install_or_update_runtime(
         }
 
         if let Some(expected_sha) = info.sha256.as_deref() {
-            emit_runtime_progress(app, action, "verifying", downloaded, total_bytes, "正在校验 SHA-256…");
+            emit_runtime_progress(app, action, "verifying", downloaded, total_bytes, "正在校验安装包完整性…");
             let actual_sha = format!("{:x}", hasher.finalize());
             if actual_sha != expected_sha {
                 let _ = fs::remove_file(&tmp_path);
-                let msg = format!(
-                    "安装包 SHA-256 校验失败（期望 {}…，实际 {}…）",
-                    &expected_sha[..12],
-                    &actual_sha[..12]
-                );
+                let msg = "安装包完整性校验失败，请重新下载".to_string();
                 emit_runtime_progress(app, action, "error", downloaded, total_bytes, msg.clone());
                 return Err(msg);
             }
@@ -651,9 +647,9 @@ pub async fn install_or_update_runtime(
             downloaded,
             total_bytes,
             if was_installed {
-                format!("正在静默原位升级至 v{target_ver} 并等待服务健康就绪…")
+                format!("正在更新至 v{target_ver} 并启动服务…")
             } else {
-                format!("正在静默安装 v{target_ver} 并启动后台监控服务…")
+                format!("正在安装 v{target_ver} 并启动服务…")
             },
         );
 
@@ -668,7 +664,7 @@ pub async fn install_or_update_runtime(
         .map_err(|e| format!("执行安装任务异常: {e}"))?
         .map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
-            let msg = format!("启动 agent-status-setup.exe 失败: {e}");
+            let msg = format!("启动安装程序失败: {e}");
             emit_runtime_progress(app, action, "error", downloaded, total_bytes, msg.clone());
             msg
         })?;
@@ -685,7 +681,7 @@ pub async fn install_or_update_runtime(
             } else {
                 format!("退出码 {:?}", output.status.code())
             };
-            let msg = format!("静默安装失败: {detail}");
+            let msg = format!("安装失败: {detail}");
             warn!("Agent_Status_Runtime 静默安装失败: {}", detail);
             emit_runtime_progress(app, action, "error", downloaded, total_bytes, msg.clone());
             return Err(msg);
@@ -697,14 +693,14 @@ pub async fn install_or_update_runtime(
             "reconnecting",
             downloaded,
             total_bytes,
-            "服务已启动，正在重新连接实时事件流…",
+            "服务已启动，正在重新连接…",
         );
         state.ingress.trigger_reconnect();
 
         let done_msg = if was_installed {
-            format!("Agent_Status_Runtime 已更新至 v{target_ver} 并恢复运行")
+            format!("监控服务已更新至 v{target_ver} 并启动")
         } else {
-            format!("Agent_Status_Runtime v{target_ver} 已安装并在后台运行")
+            format!("监控服务 v{target_ver} 已安装并启动")
         };
         info!("{}", done_msg);
         emit_runtime_progress(app, action, "done", downloaded, total_bytes, done_msg.clone());
@@ -719,16 +715,13 @@ pub async fn uninstall_runtime(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (app, state);
-        return Err("当前平台暂不支持自动卸载 Agent_Status_Runtime".to_string());
+        return Err("当前系统暂不支持自动卸载监控服务".to_string());
     }
 
     #[cfg(target_os = "windows")]
     {
         let Some(exe) = default_installed_runtime_exe() else {
-            return Err(
-                "未检测到默认安装的 Agent_Status_Runtime（%LOCALAPPDATA%\\Programs\\AgentStatusRuntime\\agent-statusd.exe）"
-                    .to_string(),
-            );
+            return Err("未检测到已安装的监控服务".to_string());
         };
 
         emit_runtime_progress(
@@ -737,7 +730,7 @@ pub async fn uninstall_runtime(
             "uninstalling",
             0,
             None,
-            "正在停止服务、移除计划任务并清理程序文件…",
+            "正在停止并卸载监控服务…",
         );
 
         let exe_clone = exe.clone();
@@ -750,7 +743,7 @@ pub async fn uninstall_runtime(
         .await
         .map_err(|e| format!("执行卸载任务异常: {e}"))?
         .map_err(|e| {
-            let msg = format!("调用 agent-statusd.exe uninstall 失败: {e}");
+            let msg = format!("执行卸载失败: {e}");
             emit_runtime_progress(app, "uninstall", "error", 0, None, msg.clone());
             msg
         })?;
@@ -765,7 +758,7 @@ pub async fn uninstall_runtime(
             } else {
                 format!("退出码 {:?}", output.status.code())
             };
-            let msg = format!("卸载 Agent_Status_Runtime 失败: {detail}");
+            let msg = format!("卸载监控服务失败: {detail}");
             emit_runtime_progress(app, "uninstall", "error", 0, None, msg.clone());
             return Err(msg);
         }
@@ -774,7 +767,7 @@ pub async fn uninstall_runtime(
         tokio::time::sleep(Duration::from_millis(700)).await;
         state.ingress.trigger_reconnect();
 
-        let done_msg = "已卸载 Agent_Status_Runtime 服务（保留本地运行日志，未修改各 Agent 数据）"
+        let done_msg = "已卸载监控服务（不会影响你的各 AI 工具数据）"
             .to_string();
         info!("{}", done_msg);
         emit_runtime_progress(app, "uninstall", "done", 0, None, done_msg.clone());

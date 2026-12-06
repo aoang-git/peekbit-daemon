@@ -125,7 +125,7 @@ let mockConfig: DaemonConfig = {
         enabled: true,
         bgColor: '#FF6B2B',
         fgColor: '#FFFFFF',
-        format: { mode: 'auto', primaryPrefix: '↑ ', secondaryPrefix: '↓ ', suffix: '' },
+        format: { mode: 'auto', primaryPrefix: '↓ ', secondaryPrefix: '↑ ', suffix: '' },
       },
       {
         id: 'tag-sys',
@@ -384,7 +384,7 @@ export async function testCustomTagScript(params: {
     const suffix = params.format?.suffix ?? '';
     return {
       text: `${prefix}12.34${suffix}`,
-      statusText: '浏览器预览模式（请在 Tauri 客户端中真实执行脚本）',
+      statusText: '浏览器预览模式（请在桌面客户端中运行脚本）',
       statusTone: 'warn',
     };
   }
@@ -429,7 +429,7 @@ export async function saveOfflineTagsSettings(
 const mockIngressSnapshot: AgentIngressSnapshot = {
   status: 'not_installed',
   statusLabel: '未检测到服务',
-  detail: '未找到 Agent_Status_Runtime 的 connection.json，请确认服务已安装并启动',
+  detail: '未检测到 Agent 监控服务，请确认服务已安装并启动',
   connectionFilePath: '%APPDATA%\\AgentStatusRuntime\\private\\connection.json',
   connectionFileExists: false,
   factCount: 0,
@@ -524,7 +524,7 @@ const MOCK_REGISTRY_STATE: RegistryState = {
         chipBgColor: '#112928',
         chipFgColor: '#99F6E4',
         supportsFileMonitor: false,
-        description: 'Windsurf Cascade Hook 上报来源',
+        description: 'Windsurf Cascade 插件上报来源',
       },
     ],
     tagScripts: [

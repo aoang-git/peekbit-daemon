@@ -339,13 +339,13 @@ export function AlertsSettingsPanel({
     setLabMsg(
       ok
         ? `电脑试听中（${labSteps.length} 步 × ${labRepeat} 次，总计 ${totalDurationMs} ms）`
-        : '当前环境不支持 Web Audio 试听',
+        : '当前环境不支持电脑试听',
     );
   };
 
   const handleLabDevicePlay = async () => {
     if (overLimit) {
-      setLabMsg('累计时长超过固件 15,000 ms 上限，请缩短时长或减少循环次数');
+      setLabMsg('总时长不能超过 15 秒，请缩短单步时长或减少循环次数');
       return;
     }
     setLabBusy(true);
@@ -383,7 +383,7 @@ export function AlertsSettingsPanel({
       return;
     }
     if (overLimit) {
-      setLabMsg('总时长超过 15,000 ms 上限，请调整后再保存');
+      setLabMsg('总时长不能超过 15 秒，请调整后再保存');
       return;
     }
 
@@ -428,7 +428,7 @@ export function AlertsSettingsPanel({
   const renderSoundOptions = () => (
     <>
       <option value="">无音效（仅视觉显示）</option>
-      <optgroup label="预置音效（Studio 同款）">
+      <optgroup label="预置音效">
         {BUILTIN_BUZZER_PRESETS.map((p) => (
           <option key={p.id} value={p.id}>
             {p.name}
@@ -461,7 +461,7 @@ export function AlertsSettingsPanel({
                 提醒与蜂鸣器总开关
               </div>
               <p className="text-[11.5px] text-slate-500">
-                统一控制下方多功能闹钟提醒与 Agent 页面各状态单独配置的提示音（夜间静音已移至「硬件设置 → 夜间控制」）
+                统一控制闹钟提醒与 Agent 状态提示音；夜间静音请在「硬件设置 → 夜间控制」中设置。
               </p>
             </div>
           </div>
@@ -973,8 +973,8 @@ export function AlertsSettingsPanel({
                               value={rule.tagText ?? ''}
                               placeholder={
                                 fontCharset?.supportsUtf8AndCustomAgent
-                                  ? '1–40 B（支持本机中英文/符号）'
-                                  : '1-40 位 ASCII'
+                                  ? '输入提醒文字（支持中英文与常用符号）'
+                                  : '输入提醒文字（仅支持英文、数字和符号）'
                               }
                               onChange={(e) =>
                                 updateReminder(rule.id, (r) => ({
@@ -1041,7 +1041,7 @@ export function AlertsSettingsPanel({
                         <FacePlaylistEditor
                           compact
                           title="触发时播放的表情 / 图片列表"
-                          contextSubtitle={`提醒「${rule.name}」· 触发时临时播放，不写设备 Flash`}
+                          contextSubtitle={`提醒「${rule.name}」· 触发时在设备屏幕上临时播放`}
                           emptyHint="未指定（触发时不切换表情）。点击「+ 添加」可选取设备已保存图片/GIF 或内置表情，也支持无音效纯视觉提醒。"
                           faceIds={rule.faceIds ?? []}
                           onChange={(nextIds) =>
@@ -1069,7 +1069,7 @@ export function AlertsSettingsPanel({
             <Volume2 className="h-4 w-4 text-[#ff5b1c]" />
             <span className="text-[13.5px] font-semibold text-slate-900">蜂鸣器调音台</span>
             <span className="font-mono-num text-[11px] text-slate-400">
-              0x57 BUZZER_PLAY · 保存后可供提醒与 Agent 状态选用
+              自定义音效保存后，可供闹钟提醒与 Agent 状态选用
             </span>
           </div>
           <span
@@ -1189,10 +1189,10 @@ export function AlertsSettingsPanel({
         <div className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-1">
           <div className="grid grid-cols-[28px_1fr_1fr_1fr_1fr_28px] gap-2 px-1 text-[11px] text-slate-500">
             <span className="text-center">#</span>
-            <span>起始 Hz (0 静音)</span>
-            <span>结束 Hz (扫频)</span>
-            <span>占空比 (0–500‰)</span>
-            <span>时长 (ms)</span>
+            <span>起始频率 (Hz, 0 静音)</span>
+            <span>结束频率 (Hz)</span>
+            <span>音量/占空比 (0–500)</span>
+            <span>时长 (毫秒)</span>
             <span />
           </div>
           {labSteps.map((step, idx) => (
@@ -1281,7 +1281,7 @@ export function AlertsSettingsPanel({
               className="inline-flex cursor-pointer items-center gap-1 rounded-[8px] bg-[#ff5b1c] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Volume2 className="h-3.5 w-3.5" />
-              {labBusy ? '发送中…' : '实机试播 (0x57)'}
+              {labBusy ? '发送中…' : '设备试播'}
             </button>
             <button
               type="button"

@@ -46,7 +46,7 @@ export function DaemonUpdateModal({
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-[14.5px] font-semibold text-slate-900">PeekBit Daemon 软件更新</h2>
+              <h2 className="text-[14.5px] font-semibold text-slate-900">PeekBit 软件更新</h2>
               <p className="font-mono-num text-[11.5px] text-slate-500">当前版本 v{currentVersion}</p>
             </div>
           </div>
@@ -66,7 +66,7 @@ export function DaemonUpdateModal({
           {checking && (
             <div className="flex items-center gap-2 rounded-[10px] bg-slate-50 px-3.5 py-3 text-[12.5px] text-slate-600">
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#ff5b1c]" />
-              正在连接更新服务器检查新版本…
+              正在检查新版本…
             </div>
           )}
 

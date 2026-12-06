@@ -119,18 +119,18 @@ const TAG_KIND_META: Record<
     hint: string;
   }
 > = {
-  date: { label: '日期', group: '固件原生', hint: '设备本地渲染（如 12/02）' },
-  week: { label: '星期', group: '固件原生', hint: '设备本地渲染（如 周二）' },
-  lunar: { label: '农历', group: '固件原生', hint: '设备本地渲染中文农历' },
-  ip: { label: '局域网 IP', group: '本机零依赖', hint: '自动读取真实局域网 IPv4（跳过代理 TUN）' },
+  date: { label: '日期', group: '设备内置', hint: '由设备直接显示（如 12/02）' },
+  week: { label: '星期', group: '设备内置', hint: '由设备直接显示（如 周二）' },
+  lunar: { label: '农历', group: '设备内置', hint: '由设备直接显示中文农历' },
+  ip: { label: '局域网 IP', group: '电脑信息', hint: '自动读取电脑局域网 IP（自动忽略代理虚拟网卡）' },
   net: {
     label: '实时网速',
-    group: '本机零依赖',
+    group: '电脑信息',
     hint: '支持下载/上传单独显示或自动切换最快项，并自定义前后缀',
   },
   sys_load: {
     label: '硬件性能',
-    group: '本机零依赖',
+    group: '电脑信息',
     hint: '支持 CPU / RAM 单独或组合显示，并自定义 % 与前后缀',
   },
   weather: {
@@ -139,7 +139,7 @@ const TAG_KIND_META: Record<
     paramLabel: '城市名称',
     paramPlaceholder: '如：Shanghai / Beijing / 杭州',
     defaultParam: 'Shanghai',
-    hint: 'Open-Meteo 免费免 Key 实时气象（15 分钟缓存）',
+    hint: '免费实时天气数据（每 15 分钟自动更新）',
   },
   bilibili: {
     label: 'B 站粉丝数',
@@ -147,7 +147,7 @@ const TAG_KIND_META: Record<
     paramLabel: 'UP 主 UID',
     paramPlaceholder: '输入纯数字 UID（如 946974）',
     defaultParam: '',
-    hint: 'B 站公开接口实时获取粉丝数（5 分钟缓存）',
+    hint: '实时获取 B 站 UP 主粉丝数（每 5 分钟自动更新）',
   },
   github: {
     label: 'GitHub',
@@ -160,10 +160,10 @@ const TAG_KIND_META: Record<
   custom: {
     label: '自定义文本',
     group: '自定义',
-    paramLabel: '自定义文本（1–40 B，支持本机字库）',
+    paramLabel: '自定义文本（最多 40 字节）',
     paramPlaceholder: '如：晴 26℃ 或 KEEP SHIPPING',
     defaultParam: 'PEEKBIT',
-    hint: '支持静态文本或 QuickJS 沙箱脚本定时拉取在线数据（如 DeepSeek 余额）',
+    hint: '支持固定文本，或编写脚本定时获取在线数据（如 DeepSeek 余额）',
   },
 };
 
@@ -536,7 +536,7 @@ export function OnlineTagsPanel({
       setOfflineData(fresh);
       setOfflineDirty(false);
       setOfflineFeedback({
-        text: fresh.syncedFromDevice ? '已从设备 Flash 回读离线标签配置' : '当前未连接设备',
+        text: fresh.syncedFromDevice ? '已从设备读取离线标签' : '当前未连接设备',
         isError: !fresh.syncedFromDevice,
       });
     } finally {
@@ -550,9 +550,9 @@ export function OnlineTagsPanel({
       const saved = await saveOfflineTagsSettings(offlineData);
       setOfflineData(saved);
       setOfflineDirty(false);
-      setOfflineFeedback({ text: '离线标签已写入设备 Flash 并刷新显示' });
+      setOfflineFeedback({ text: '离线标签已保存到设备并刷新显示' });
     } catch (e) {
-      setOfflineFeedback({ text: `写入失败: ${String(e)}`, isError: true });
+      setOfflineFeedback({ text: `保存失败: ${String(e)}`, isError: true });
     } finally {
       setOfflineBusy(false);
     }
@@ -573,10 +573,10 @@ export function OnlineTagsPanel({
             />
             <span className="font-medium text-slate-800">
               {!summary.deviceConnected
-                ? '未连接设备（连接后自动回读 Flash 离线标签）'
+                ? '未连接设备（连接后自动读取离线标签）'
                 : offlineDirty
-                  ? '已切至离线标签预览 · 有未写入修改'
-                  : '已与设备 Flash 离线标签同步'}
+                  ? '已切至离线标签预览 · 有未保存修改'
+                  : '已与设备离线标签同步'}
             </span>
           </div>
 
@@ -588,7 +588,7 @@ export function OnlineTagsPanel({
               className="mica-btn flex cursor-pointer items-center gap-1 rounded-[8px] px-3 py-1.5 text-[12px] font-medium text-slate-700 disabled:opacity-45"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              重新回读
+              重新读取
             </button>
             <button
               type="button"
@@ -596,7 +596,7 @@ export function OnlineTagsPanel({
               onClick={() => void handleSaveOffline()}
               className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
             >
-              {offlineBusy ? '写入中...' : '保存至设备 Flash'}
+              {offlineBusy ? '保存中...' : '保存到设备'}
             </button>
           </div>
         </section>
@@ -620,7 +620,7 @@ export function OnlineTagsPanel({
               设备原生离线标签（独立运行时显示）
             </h3>
             <p className="text-[11.5px] text-slate-500">
-              对齐 PeekBit Studio 离线逻辑，脱机或未开启在线接管时直接由固件本地渲染。
+              未连接电脑或未开启在线接管时，设备将直接显示以下默认标签。
             </p>
           </div>
 
@@ -740,10 +740,10 @@ export function OnlineTagsPanel({
         <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
           <div>
             <h3 className="text-[14px] font-semibold text-slate-900">
-              离线持久化自定义字符槽（× 2）
+              离线自定义标签（最多 2 个）
             </h3>
             <p className="text-[11.5px] text-slate-500">
-              保存在设备 Flash（Domain 1），支持本机胶囊字库字符（1–40 B UTF-8），脱机断电不丢失。
+              保存在设备本地，断电或断开电脑后仍可继续显示（支持中英文与常用符号）。
             </p>
           </div>
 
@@ -756,13 +756,13 @@ export function OnlineTagsPanel({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-mono-num text-[12px] font-semibold text-slate-700">
-                      离线槽 {slot.slotIndex + 1}
+                      自定义标签 {slot.slotIndex + 1}
                     </span>
                     <span
                       className="inline-flex max-w-[180px] truncate rounded-full px-2.5 py-0.5 font-mono-num text-[11px] font-semibold"
                       style={{ backgroundColor: slot.bgColor, color: slot.fgColor }}
                     >
-                      {slot.text || 'EMPTY'}
+                      {slot.text || '未设置'}
                     </span>
                   </div>
                   <ToggleSwitch
@@ -800,7 +800,7 @@ export function OnlineTagsPanel({
                       setOfflineDirty(true);
                     }}
                     placeholder={
-                      supportsUtf8 ? '输入 1–40 B 文本（支持中英文/符号）' : '输入 1–40 位 ASCII 字符'
+                      supportsUtf8 ? '输入标签文字（支持中英文/符号）' : '输入标签文字（仅支持英文/数字/符号）'
                     }
                     className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                   />
@@ -871,7 +871,7 @@ export function OnlineTagsPanel({
               </span>
             </div>
             <p className="mt-0.5 text-[11.5px] text-slate-500">
-              开启后连接成功直接覆盖并持续续租；关闭后连接时不接管，设备保持离线标签显示。
+              开启后，连接设备时将自动显示下方在线标签；关闭则保持设备自身的离线标签。
             </p>
           </div>
 
@@ -1204,7 +1204,7 @@ export function OnlineTagsPanel({
                           </div>
                         </div>
                         <p className="text-[10.5px] text-slate-400">
-                          支持本机胶囊字库内的符号与汉字（如 ℃、℉、晴、阴）；旧固件自动回退 ASCII。
+                          支持设备字库内的符号与汉字（如 ℃、℉、晴、阴）；旧版固件仅支持英文与基础符号。
                         </p>
                       </div>
                     )}
@@ -1399,7 +1399,7 @@ export function OnlineTagsPanel({
                               type="text"
                               value={fmt.suffix ?? ''}
                               onChange={(e) => handleAffixChange(item.id, 'suffix', e.target.value)}
-                              placeholder="如空"
+                              placeholder="留空"
                               className="mica-btn rounded-[7px] px-2 py-1 font-mono-num text-[11.5px] outline-none"
                             />
                             {affixError[`${item.id}:suffix`] && (
@@ -1425,7 +1425,7 @@ export function OnlineTagsPanel({
                         <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
                           <div className="flex items-center justify-between gap-3">
                             <label className="shrink-0 text-[12px] font-medium text-slate-700">
-                              标签名称（仅上位机辨识）
+                              备注名称（仅用于列表区分）
                             </label>
                             <input
                               type="text"
@@ -1441,7 +1441,7 @@ export function OnlineTagsPanel({
                                   ),
                                 );
                               }}
-                              placeholder="如：BTC 价格 / DeepSeek 余额"
+                              placeholder="如：当前网速 / 宽带速率"
                               className="mica-btn w-64 rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-900 outline-none"
                             />
                           </div>
@@ -1684,7 +1684,7 @@ export function OnlineTagsPanel({
                         <div className="flex flex-col gap-2.5 rounded-[10px] border border-black/[0.05] bg-white/60 p-3">
                           <div className="flex items-center justify-between gap-3">
                             <label className="shrink-0 text-[12px] font-medium text-slate-700">
-                              标签名称（仅上位机辨识）
+                              备注名称（仅用于列表区分）
                             </label>
                             <input
                               type="text"
@@ -1711,7 +1711,7 @@ export function OnlineTagsPanel({
                               {(
                                 [
                                   ['static', '静态文本'],
-                                  ['script', '脚本动态 (JS)'],
+                                  ['script', '动态脚本'],
                                 ] as const
                               ).map(([m, label]) => (
                                 <button
@@ -1854,7 +1854,7 @@ export function OnlineTagsPanel({
                               <div className="flex flex-col gap-1.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-[11.5px] font-medium text-slate-600">
-                                    JavaScript 脚本（QuickJS 沙箱）
+                                    JavaScript 脚本
                                   </span>
                                   <div className="flex items-center gap-1.5">
                                     <button
@@ -2052,7 +2052,7 @@ export function OnlineTagsPanel({
           className="flex cursor-pointer items-center gap-1.5 rounded-[8px] bg-[#ff5b1c] px-3.5 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#e54f15] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Plus className="h-3.5 w-3.5" />
-          {tags.length >= MAX_ONLINE_TAGS ? '已达 5 个上限' : '添加并自动配色'}
+          {tags.length >= MAX_ONLINE_TAGS ? '已达 5 个上限' : '添加标签'}
         </button>
       </section>
 

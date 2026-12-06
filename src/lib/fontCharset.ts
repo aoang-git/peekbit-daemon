@@ -67,7 +67,7 @@ export function validateTextByFontCharset(
   if (missing.length > 0) {
     return supportsUtf8 && entry
       ? `本机字库不支持：${missing.join(' ')}`
-      : '仅支持英文/数字/常用符号（ASCII）';
+      : '仅支持英文、数字和常用符号';
   }
   return null;
 }

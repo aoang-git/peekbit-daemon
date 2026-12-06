@@ -50,7 +50,7 @@ pub fn open_or_focus_settings_window(app: &AppHandle) -> tauri::Result<()> {
         SETTINGS_WINDOW_LABEL,
         WebviewUrl::App("index.html".into()),
     )
-    .title("PeekBit Daemon")
+    .title("PeekBit")
     .inner_size(900.0, 580.0)
     .min_inner_size(780.0, 520.0)
     .center()
@@ -134,7 +134,7 @@ fn save_daemon_config(
 #[tauri::command]
 fn export_daemon_config_json(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let cfg = state.get_config();
-    serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化配置失败: {e}"))
+    serde_json::to_string_pretty(&cfg).map_err(|e| format!("导出配置失败: {e}"))
 }
 
 #[tauri::command]
@@ -142,14 +142,14 @@ async fn export_daemon_config_to_file(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
     let cfg = state.get_config();
-    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("序列化配置失败: {e}"))?;
+    let json = serde_json::to_string_pretty(&cfg).map_err(|e| format!("导出配置失败: {e}"))?;
     let default_name = format!(
         "peekbit-daemon-config-{}.json",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
     tokio::task::spawn_blocking(move || {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("导出 PeekBit Daemon 配置备份")
+            .set_title("导出 PeekBit 配置备份")
             .set_file_name(&default_name)
             .add_filter("JSON 配置文件", &["json"])
             .save_file()
@@ -173,7 +173,7 @@ fn import_daemon_config_json(
         return Err("导入的配置文件内容为空".to_string());
     }
     let parsed: DaemonConfig =
-        serde_json::from_str(trimmed).map_err(|e| format!("配置文件 JSON 格式无效: {e}"))?;
+        serde_json::from_str(trimmed).map_err(|e| format!("配置文件格式无效，请检查文件内容: {e}"))?;
     let prev = state.get_config();
     let saved = state.update_config(parsed).map_err(|e| e.to_string())?;
     apply_config_side_effects(state.inner(), &prev, &saved)?;
@@ -948,11 +948,11 @@ pub fn run() {
                     if changed {
                         if let Some(tray) = handle.tray_by_id("main-tray") {
                             let tip = if let Some(ref port) = sum.port_name {
-                                format!("PeekBit Daemon · 已连接 ({port})")
+                                format!("PeekBit · 已连接 ({port})")
                             } else if sum.manual_disconnect_latched {
-                                "PeekBit Daemon · 已手动断开".to_string()
+                                "PeekBit · 已断开连接".to_string()
                             } else {
-                                "PeekBit Daemon · 等待设备连接".to_string()
+                                "PeekBit · 等待设备连接".to_string()
                             };
                             let _ = tray.set_tooltip(Some(tip));
                         }

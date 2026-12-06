@@ -206,10 +206,10 @@ export default function App() {
         return list[0]?.portName ?? '';
       });
       if (!silent) {
-        showFeedback(list.length > 0 ? `已扫描到 ${list.length} 个串口` : '未发现可用串口');
+        showFeedback(list.length > 0 ? `发现 ${list.length} 个可用端口` : '未发现可用设备');
       }
     } catch (e) {
-      if (!silent) showFeedback(`扫描串口失败: ${String(e)}`, true);
+      if (!silent) showFeedback(`扫描端口失败: ${String(e)}`, true);
     }
   };
 
@@ -303,11 +303,11 @@ export default function App() {
       if (fonts) setHwFonts(fonts);
       setHwDirty(false);
       setHwFeedback({
-        text: hw.syncedFromDevice ? '已从设备回读最新配置与字库' : '当前未连接设备或设备未返回配置',
+        text: hw.syncedFromDevice ? '已同步设备最新设置' : '未连接设备或同步失败',
         isError: !hw.syncedFromDevice,
       });
     } catch (e) {
-      setHwFeedback({ text: `回读失败: ${String(e)}`, isError: true });
+      setHwFeedback({ text: `同步失败: ${String(e)}`, isError: true });
     } finally {
       setBusyAction(null);
     }
@@ -321,9 +321,9 @@ export default function App() {
       setDeviceHwDisplay(saved);
       setHwDisplay(saved);
       setHwDirty(false);
-      setHwFeedback({ text: '已写入设备 Flash（重启后保持生效）' });
+      setHwFeedback({ text: '已保存到设备（断电后也会保留）' });
     } catch (e) {
-      setHwFeedback({ text: `写入失败: ${String(e)}`, isError: true });
+      setHwFeedback({ text: `保存失败: ${String(e)}`, isError: true });
     } finally {
       setBusyAction(null);
     }
@@ -356,7 +356,7 @@ export default function App() {
         ...c,
         device: { ...c.device, autoConnect: false, preferredUid: null },
       }));
-      showFeedback('已手动断开并忘记自动连接设备');
+      showFeedback('已断开连接，并取消自动连接');
     } catch (e) {
       showFeedback(`断开失败: ${String(e)}`, true);
     } finally {
@@ -371,7 +371,7 @@ export default function App() {
       showFeedback('设备时间已校准');
       setHwFeedback({ text: '设备时间已校准' });
     } catch (e) {
-      showFeedback(`校时失败: ${String(e)}`, true);
+      showFeedback(`时间校准失败: ${String(e)}`, true);
       setHwFeedback({ text: `时间校准失败: ${String(e)}`, isError: true });
     } finally {
       setBusyAction(null);
@@ -418,26 +418,26 @@ export default function App() {
     const isHwMonitor = summary?.capabilities.supportsHwMonitorStream;
     switch (activeTab) {
       case 'device':
-        return { title: '设备', desc: '管理硬件连接、固件模式识别及基础守护设置。' };
+        return { title: '设备', desc: '' };
       case 'agent':
-        return { title: 'Agent', desc: '接入 Agent_Status_Runtime，控制多会话裁决与来源开关。' };
+        return { title: 'Agent', desc: '管理 AI 助手的状态来源与多会话显示规则。' };
       case 'monitor':
         return isHwMonitor
-          ? { title: '性能监控', desc: '配置外部 PC 硬件监控数据源（仅性能监视器固件启用）。' }
-          : { title: '标签', desc: '管理连接后在线接管的底部轮播标签、排序与配色（最多 5 个）。' };
+          ? { title: '性能监控', desc: '配置电脑硬件监控数据源。' }
+          : { title: '标签', desc: '自定义屏幕底部的轮播标签内容、顺序与配色。' };
       case 'display':
-        return { title: '硬件设置', desc: '调整屏幕亮度、夜间控制（分时调暗与静音）、时钟字体与显示方向。' };
+        return { title: '硬件设置', desc: '调整屏幕亮度、夜间模式、时钟字体与显示方向。' };
       case 'alerts':
-        return { title: '提醒', desc: '配置多功能闹钟、蜂鸣器状态跳变联动音效与自定义调音台。' };
+        return { title: '提醒', desc: '设置闹钟、状态提示音与自定义音效。' };
       case 'fonts':
-        return { title: '字库查询', desc: '回读本机固件支持的字符范围，检测输入文本是否缺字并预览真实字号与字体效果。' };
+        return { title: '字库查询', desc: '检测输入文本是否缺字，并预览设备屏幕上的实际显示效果。' };
     }
   }, [activeTab, summary?.capabilities.supportsHwMonitorStream]);
 
   if (!config || !summary) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-slate-500">
-        正在加载 PeekBit Daemon...
+        正在加载 PeekBit...
       </div>
     );
   }
@@ -480,7 +480,7 @@ export default function App() {
             className="h-7 w-7 shrink-0 object-contain"
           />
           <span className="text-[14px] font-semibold tracking-tight text-slate-900">
-            PeekBit Daemon
+            PeekBit
           </span>
         </div>
 
@@ -668,7 +668,7 @@ export default function App() {
 
             {activeTab === 'device' && (
               <div className="flex shrink-0 items-center gap-2">
-                <span className="text-[11.5px] text-slate-500">固件支持</span>
+                <span className="text-[11.5px] text-slate-500">工作模式</span>
                 <select
                   value={config.device.firmwareProfile}
                   onChange={(e) =>
@@ -686,8 +686,8 @@ export default function App() {
                   <option value="auto">
                     自动识别（{summary.capabilities.profileLabel}）
                   </option>
-                  <option value="clock-agent">Clock + Agent 固件</option>
-                  <option value="hw-monitor">性能监视器固件（预留）</option>
+                  <option value="clock-agent">桌面时钟与 AI 助手</option>
+                  <option value="hw-monitor">性能监视器（敬请期待）</option>
                 </select>
               </div>
             )}
@@ -741,7 +741,7 @@ export default function App() {
                         summary.agentRuntimeConnected ? 'bg-[#2fbf71]' : 'bg-[#f5a524]'
                       }`}
                     />
-                    {summary.agentRuntimeConnected ? '监测服务运行中' : '监测服务未连接'}
+                    {summary.agentRuntimeConnected ? 'Agent 监控服务运行中' : 'Agent 监控服务未连接'}
                   </span>
 
                   <span
@@ -852,7 +852,7 @@ export default function App() {
                         {summary.deviceConnected
                           ? `已连接 · ${summary.portName ?? 'USB'}`
                           : summary.yieldedToStudio
-                            ? '已让出给 Studio'
+                            ? '正由 Studio 使用'
                             : summary.manualDisconnectLatched
                               ? '已手动断开'
                               : '等待设备插入'}
@@ -868,7 +868,7 @@ export default function App() {
                           .replace(/(\d+)\s*[xX]\s*(\d+)/g, '$1×$2')}
                       </span>
                       <span className="text-slate-300">·</span>
-                      <span>UID: {summary.uid ? summary.uid.slice(0, 12) : '未识别'}</span>
+                      <span>设备 ID: {summary.uid ? summary.uid.slice(0, 12) : '未识别'}</span>
                       <span className="text-slate-300">·</span>
                       <span>
                         {summary.deviceConnected ? (summary.firmwareLabel ?? '—') : '—'}
@@ -886,7 +886,7 @@ export default function App() {
                   <div className="grid grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 border-t border-black/[0.06] pt-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-[11.5px] font-medium text-slate-600">
-                        手动选择串口
+                        选择设备端口
                       </label>
                       <label
                         className={`inline-flex items-center gap-1.5 text-[11px] font-medium select-none ${
@@ -896,7 +896,7 @@ export default function App() {
                         }`}
                         title={
                           summary.deviceConnected
-                            ? '勾选后记住当前设备并自动连接；手动断开后自动取消并忘记'
+                            ? '勾选后记住当前设备并自动连接；手动断开后将取消自动连接'
                             : '请先连接设备后再操作自动连接'
                         }
                       >
@@ -956,15 +956,15 @@ export default function App() {
                       className="mica-btn min-w-0 w-full rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-800 outline-none"
                     >
                       {ports.length === 0 ? (
-                        <option value="">未检测到串口</option>
+                        <option value="">未检测到设备</option>
                       ) : (
                         ports.map((p) => (
                           <option key={p.portName} value={p.portName}>
                             {p.portName}
                             {p.modeHint === 'app'
-                              ? ' · PeekBit (应用)'
+                              ? ' · PeekBit'
                               : p.modeHint === 'boot'
-                                ? ' · PeekBit (Boot)'
+                                ? ' · PeekBit (升级模式)'
                                 : p.product
                                   ? ` · ${p.product}`
                                   : ''}
@@ -991,7 +991,7 @@ export default function App() {
                         {busyAction === 'connect'
                           ? '连接中...'
                           : summary.yieldedToStudio
-                            ? '收回'
+                            ? '重新连接'
                             : '连接'}
                       </button>
                     )}
@@ -1112,7 +1112,7 @@ export default function App() {
                         ['none', '关闭'],
                         ['librehardwaremonitor-http', 'LibreHardwareMonitor'],
                         ['aida64-shm', 'AIDA64 共享内存'],
-                        ['custom-json-http', '自定义 JSON'],
+                        ['custom-json-http', '自定义数据源'],
                       ] as const
                     ).map(([val, label]) => (
                       <button
@@ -1156,10 +1156,10 @@ export default function App() {
 
                 <section className="mica-card flex flex-col gap-1.5 rounded-[14px] p-4">
                   <h3 className="text-[14px] font-semibold text-slate-900">
-                    高频性能监视器推送（预留）
+                    性能监控推送（即将推出）
                   </h3>
                   <p className="text-[12.5px] text-slate-500">
-                    当前处于「性能监视器固件」模式：外部 PC 监控源仅在此固件下启用，后续将通过 0x80 HWMON_PUSH 高频下发硬件遥测。
+                    此模式将实时把电脑硬件监控数据推送至设备屏幕，相关功能正在开发中。
                   </p>
                 </section>
               </div>
@@ -1193,12 +1193,12 @@ export default function App() {
                     }`}
                   >
                     {!summary.deviceConnected
-                      ? '未连接设备（连接后自动回读硬件配置）'
+                      ? '未连接设备，连接后将自动同步设置'
                       : hwDirty
-                        ? '配置已修改，请点击右侧「写入设备 Flash」保存生效'
+                        ? '设置已修改，请点击右侧「保存到设备」生效'
                         : hwDisplay.syncedFromDevice
-                          ? '已与设备硬件配置同步'
-                          : '已连接设备（点击同步设置获取当前硬件配置）'}
+                          ? '已与设备设置同步'
+                          : '已连接设备，点击「同步设置」读取当前配置'}
                   </span>
                 </div>
 
@@ -1231,7 +1231,7 @@ export default function App() {
                         : ''
                     }`}
                   >
-                    {busyAction === 'hw-save' ? '写入中...' : '写入设备 Flash'}
+                    {busyAction === 'hw-save' ? '保存中...' : '保存到设备'}
                   </button>
                 </div>
               </section>
@@ -1284,7 +1284,7 @@ export default function App() {
                       <span className="text-[12.5px] font-semibold text-slate-800">夜间控制</span>
                     </div>
                     <span className="text-[11px] text-slate-400">
-                      共用同一夜间时段，调暗写入 Flash，静音由上位机控制
+                      夜间调暗与静音共用下方时段
                     </span>
                   </div>
 
@@ -1293,7 +1293,7 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <span className="text-[12.5px] font-medium text-slate-800">夜间静音</span>
                       <span className="rounded-full bg-black/[0.05] px-2 py-0.2 text-[10px] text-slate-500">
-                        上位机控制 · 闹钟与 Agent 提示音
+                        夜间静音闹钟与各类提示音
                       </span>
                     </div>
                     <ToggleSwitch
@@ -1332,7 +1332,7 @@ export default function App() {
                     <div className="flex items-center gap-2">
                       <span className="text-[12.5px] font-medium text-slate-800">夜间亮度</span>
                       <span className="rounded-full bg-black/[0.05] px-2 py-0.2 text-[10px] text-slate-500">
-                        分时调暗 · 需写入 Flash
+                        夜间自动降低屏幕亮度
                       </span>
                     </div>
                     <div className="flex items-center gap-3">
@@ -1440,19 +1440,19 @@ export default function App() {
                     <span className="text-[13px] font-semibold text-slate-800">数字时钟字体</span>
                     <span className="text-[11px] text-slate-400">
                       {hwFonts?.syncedFromDevice
-                        ? '已回读设备自定义字库'
+                        ? '已同步自定义字体'
                         : summary.deviceConnected
-                          ? '正在回读字库…'
-                          : '连接设备后自动预览自定义字库'}
+                          ? '正在读取字体…'
+                          : '连接设备后可预览自定义字体'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {(
                       [
-                        { skin: 0, label: 'Chakra Petch', sub: '内置字体 0', slotIdx: null },
-                        { skin: 1, label: 'Rajdhani', sub: '内置字体 1', slotIdx: null },
-                        { skin: 2, label: '自定义字库 1', sub: '槽位 A', slotIdx: 0 },
-                        { skin: 3, label: '自定义字库 2', sub: '槽位 B', slotIdx: 1 },
+                        { skin: 0, label: 'Chakra Petch', sub: '内置 1', slotIdx: null },
+                        { skin: 1, label: 'Rajdhani', sub: '内置 2', slotIdx: null },
+                        { skin: 2, label: '自定义字体 1', sub: '未安装', slotIdx: 0 },
+                        { skin: 3, label: '自定义字体 2', sub: '未安装', slotIdx: 1 },
                       ] as const
                     ).map((item) => {
                       const active = hwDisplay.skin === item.skin;
@@ -1496,7 +1496,13 @@ export default function App() {
                               />
                             ) : item.slotIdx !== null ? (
                               <span className="text-[10.5px] text-slate-500">
-                                {isUnavailableCustom ? '未写入字库' : '等待回读'}
+                                {!summary.deviceConnected
+                                  ? '未连接'
+                                  : slot?.incompatible
+                                    ? '字库不兼容'
+                                    : isUnavailableCustom
+                                      ? '未安装字体'
+                                      : '读取中…'}
                               </span>
                             ) : (
                               <span
@@ -1515,7 +1521,7 @@ export default function App() {
                               {item.label}
                             </span>
                             <span className="shrink-0 text-[10px] text-slate-400">
-                              {item.slotIdx !== null && slot?.available ? '已写入' : item.sub}
+                              {item.slotIdx !== null && slot?.available ? '已安装' : item.sub}
                             </span>
                           </div>
                         </button>
@@ -1545,7 +1551,7 @@ export default function App() {
                   <div>
                     <span className="font-medium text-slate-800">显示方向</span>
                     <span className="ml-2 text-[11px] text-slate-400">
-                      本项写入后需要重启才会生效
+                      保存后需重启设备生效
                     </span>
                   </div>
                   <div className="flex gap-1 rounded-[8px] bg-black/5 p-1">
@@ -1567,7 +1573,7 @@ export default function App() {
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-800">每分钟触发随机表情</span>
+                  <span className="font-medium text-slate-800">每分钟显示随机表情</span>
                   <ToggleSwitch
                     checked={hwDisplay.minuteFaceEnabled}
                     onChange={(val) => updateHwDraft((d) => ({ ...d, minuteFaceEnabled: val }))}
@@ -1575,7 +1581,7 @@ export default function App() {
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-800">上电开机提示音</span>
+                  <span className="font-medium text-slate-800">开机提示音</span>
                   <ToggleSwitch
                     checked={hwDisplay.startupBeep}
                     onChange={(val) => updateHwDraft((d) => ({ ...d, startupBeep: val }))}
@@ -1601,9 +1607,9 @@ export default function App() {
       <ConfigBackupModal
         open={backupModalOpen}
         onClose={() => setBackupModalOpen(false)}
-        onConfigReplaced={(next) => {
+        onConfigReplaced={(next, reason) => {
           setConfig(next);
-          setSaveHint('已导入');
+          setSaveHint(reason === 'reset' ? '已重置' : '已导入');
           window.setTimeout(() => setSaveHint(''), 2000);
         }}
       />
