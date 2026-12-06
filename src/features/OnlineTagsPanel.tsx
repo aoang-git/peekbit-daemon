@@ -265,6 +265,9 @@ export function OnlineTagsPanel({
       });
       if (summary.deviceConnected) {
         void previewOfflineTagsNow().catch(() => {});
+        return () => {
+          void pushOnlineTagsNow().catch(() => {});
+        };
       }
     } else if (summary.deviceConnected) {
       void pushOnlineTagsNow()

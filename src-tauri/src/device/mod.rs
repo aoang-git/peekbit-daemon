@@ -528,6 +528,61 @@ impl Default for DeviceInner {
     }
 }
 
+impl DeviceInner {
+    fn effective_home_skin(&self) -> u8 {
+        let raw_skin = self
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.device_settings.as_ref())
+            .map(|d| d.skin)
+            .unwrap_or(0);
+        resolve_effective_home_skin(raw_skin, self.font_resources.as_ref())
+    }
+}
+
+/// 校验用于 0x32 SET_HOME 的时钟字体槽位：若指向未安装或不兼容的自定义字体槽 (2/3)，回退内置字体 0
+fn resolve_effective_home_skin(raw_skin: u8, fonts: Option<&HardwareFontResources>) -> u8 {
+    match raw_skin {
+        0 | 1 => raw_skin,
+        2 | 3 => {
+            let slot_idx = raw_skin - 2;
+            if let Some(res) = fonts {
+                if res.synced_from_device {
+                    let ok = res
+                        .slots
+                        .iter()
+                        .any(|s| s.slot == slot_idx && s.available && !s.incompatible);
+                    if !ok {
+                        return 0;
+                    }
+                }
+            }
+            raw_skin
+        }
+        _ => 0,
+    }
+}
+
+/// 发送 0x32 SET_HOME；若自定义字体槽被旧/异常状态拒绝，自动回退 skin=0 重试，避免标签推送被字库状态锁死
+fn send_set_home_with_fallback(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    skin: u8,
+    tag_ids: &[u8],
+) -> Result<Ufw1Response, DeviceError> {
+    let home_payload = build_set_home_payload(skin, tag_ids);
+    let resp = exchange_on_port(port, seq, cmd::SET_HOME, &home_payload, 1000)?;
+    if resp.status != 0 && skin >= 2 {
+        warn!(
+            "SET_HOME(skin={skin}) 被设备拒绝 (status={})，自动回退内置字体 skin=0 重试",
+            resp.status
+        );
+        let fallback_payload = build_set_home_payload(0, tag_ids);
+        return exchange_on_port(port, seq, cmd::SET_HOME, &fallback_payload, 1000);
+    }
+    Ok(resp)
+}
+
 pub struct DeviceManager {
     inner: Mutex<DeviceInner>,
 }
@@ -692,12 +747,7 @@ impl DeviceManager {
         if is_boot {
             return Ok(());
         }
-        let skin = guard
-            .hw_cache
-            .as_ref()
-            .and_then(|c| c.device_settings.as_ref())
-            .map(|d| d.skin)
-            .unwrap_or(0);
+        let skin = guard.effective_home_skin();
         let offline_ids = guard
             .hw_cache
             .as_ref()
@@ -710,8 +760,7 @@ impl DeviceManager {
                 let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
                 let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
             }
-            let home_payload = build_set_home_payload(skin, &offline_ids);
-            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+            let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &offline_ids);
         }
         guard.seq = seq;
         guard.last_pushed_dynamic_ids.clear();
@@ -743,12 +792,7 @@ impl DeviceManager {
             return Err(DeviceError::NotConnected);
         }
         let mut seq = guard.seq;
-        let skin = guard
-            .hw_cache
-            .as_ref()
-            .and_then(|c| c.device_settings.as_ref())
-            .map(|d| d.skin)
-            .unwrap_or(0);
+        let skin = guard.effective_home_skin();
         let mut color_entries = guard
             .hw_cache
             .as_ref()
@@ -883,8 +927,7 @@ impl DeviceManager {
                 let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
                 let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
             }
-            let home_payload = build_set_home_payload(skin, &offline_ids);
-            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+            let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &offline_ids);
         }
         guard.seq = seq;
         guard.last_pushed_dynamic_ids.clear();
@@ -917,12 +960,7 @@ impl DeviceManager {
             return Ok(());
         }
 
-        let skin = guard
-            .hw_cache
-            .as_ref()
-            .and_then(|c| c.device_settings.as_ref())
-            .map(|d| d.skin)
-            .unwrap_or(0);
+        let skin = guard.effective_home_skin();
         let offline_ids = guard
             .hw_cache
             .as_ref()
@@ -944,9 +982,7 @@ impl DeviceManager {
                     let _ =
                         exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
                 }
-                let home_payload = build_set_home_payload(skin, &offline_ids);
-                let _ =
-                    exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+                let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &offline_ids);
             }
             guard.seq = seq;
             guard.last_pushed_dynamic_ids.clear();
@@ -969,14 +1005,23 @@ impl DeviceManager {
         let mut updated_colors: Option<[(u8, u16, u16); 8]> = None;
         if has_native_color && prev_colors != Some(color_entries) {
             let color_payload = build_set_tag_color_profile_payload(&color_entries);
-            let _ = exchange_on_port(
+            match exchange_on_port(
                 port.as_mut(),
                 &mut seq,
                 cmd::SET_TAG_COLOR_PROFILE,
                 &color_payload,
                 1200,
-            );
-            updated_colors = Some(color_entries);
+            ) {
+                Ok(resp) if resp.status == 0 => {
+                    updated_colors = Some(color_entries);
+                }
+                Ok(resp) => {
+                    warn!("SET_TAG_COLOR_PROFILE 被设备拒绝: status={}", resp.status);
+                }
+                Err(err) => {
+                    warn!("SET_TAG_COLOR_PROFILE 通信失败: {err}");
+                }
+            }
         }
 
         // 2. 先通过 0x33 SET_TAG (type=0x11 ASCII_STYLED) 填充动态槽 9..=13 的文本与配色（纯 RAM，零 Flash 擦写）
@@ -990,7 +1035,18 @@ impl DeviceManager {
                     hex_to_rgb565(fg_hex),
                     text,
                 );
-                let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &payload, 1000);
+                match exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &payload, 1000) {
+                    Ok(resp) if resp.status == 0 => {}
+                    Ok(resp) => {
+                        warn!(
+                            "SET_TAG(id={tag_id}) 被设备拒绝: status={} text={text:?}",
+                            resp.status
+                        );
+                    }
+                    Err(err) => {
+                        warn!("SET_TAG(id={tag_id}) 通信失败: {err}");
+                    }
+                }
                 next_dynamic.push(*tag_id);
             }
         }
@@ -1001,18 +1057,29 @@ impl DeviceManager {
             }
         }
 
-        // 3. 下发 0x32 SET_HOME 指定在线标签列表与轮播顺序
+        // 3. 下发 0x32 SET_HOME 指定在线标签列表与轮播顺序（自定义槽不可用时自动回退 skin=0）
         let tag_ids: Vec<u8> = assignments.iter().map(|(id, _, _, _)| *id).collect();
-        let home_payload = build_set_home_payload(skin, &tag_ids);
-        let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+        let home_res = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &tag_ids);
 
         guard.seq = seq;
         if let Some(colors) = updated_colors {
             guard.last_tag_color_entries = Some(colors);
         }
         guard.last_pushed_dynamic_ids = next_dynamic;
-        guard.online_takeover_active = true;
-        Ok(())
+        match home_res {
+            Ok(resp) if resp.status == 0 => {
+                guard.online_takeover_active = true;
+                Ok(())
+            }
+            Ok(resp) => {
+                warn!("SET_HOME 被设备拒绝: status={}", resp.status);
+                Err(DeviceError::DeviceStatus(resp.status))
+            }
+            Err(err) => {
+                warn!("SET_HOME 通信失败: {err}");
+                Err(err)
+            }
+        }
     }
 
     /// 获取当前已回读的硬件显示设置（未连接时返回 syncedFromDevice=false 的默认值）
@@ -1444,12 +1511,7 @@ impl DeviceManager {
         if clean.trim().is_empty() {
             return Ok(());
         }
-        let skin = guard
-            .hw_cache
-            .as_ref()
-            .and_then(|c| c.device_settings.as_ref())
-            .map(|d| d.skin)
-            .unwrap_or(0);
+        let skin = guard.effective_home_skin();
         let mut seq = guard.seq;
         let tag_payload = build_set_styled_tag_payload(
             13,
@@ -1458,11 +1520,10 @@ impl DeviceManager {
             hex_to_rgb565(fg_hex),
             &clean,
         );
-        let home_payload = build_set_home_payload(skin, &[13]);
         {
             let port = guard.port.as_mut().unwrap();
             let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &tag_payload, 1000)?;
-            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000)?;
+            let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &[13])?;
         }
         guard.seq = seq;
         Ok(())
@@ -1474,12 +1535,7 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Ok(());
         }
-        let skin = guard
-            .hw_cache
-            .as_ref()
-            .and_then(|c| c.device_settings.as_ref())
-            .map(|d| d.skin)
-            .unwrap_or(0);
+        let skin = guard.effective_home_skin();
         let offline_ids = guard
             .hw_cache
             .as_ref()
@@ -1490,8 +1546,7 @@ impl DeviceManager {
             let port = guard.port.as_mut().unwrap();
             let clear_payload = build_set_tag_payload(13, 0x10, 0, "");
             let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
-            let home_payload = build_set_home_payload(skin, &offline_ids);
-            let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_HOME, &home_payload, 1000);
+            let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &offline_ids);
         }
         guard.seq = seq;
         Ok(())
@@ -1739,9 +1794,13 @@ impl DeviceManager {
         guard.font_charset = font_charset;
         guard.seq = seq;
         guard.last_ping = Instant::now();
-        // 无论是手动连接还是自动连接成功，锁存态与让出态此时必清空
+        // 无论是手动连接还是自动连接成功，锁存态、让出态与旧会话标签缓存此时必清空
         guard.manual_disconnect_latched = false;
         guard.bridge_yield_leases.clear();
+        guard.offline_preview_hold = false;
+        guard.online_takeover_active = false;
+        guard.last_pushed_dynamic_ids.clear();
+        guard.last_tag_color_entries = None;
 
         Ok(snapshot)
     }
@@ -2405,5 +2464,34 @@ mod tests {
         let manual_override = resolve_firmware_capabilities(Some("clock-agent"), "hw-monitor");
         assert_eq!(manual_override.profile_id, "hw-monitor");
         assert!(!manual_override.supports_agent_status);
+    }
+
+    #[test]
+    fn effective_home_skin_falls_back_when_custom_slot_missing() {
+        let fonts = HardwareFontResources {
+            connected: true,
+            synced_from_device: true,
+            slots: vec![
+                HardwareFontSlotView {
+                    slot: 0,
+                    available: true,
+                    incompatible: false,
+                    crc32c: 0x1234_5678,
+                    sfnt_bytes: None,
+                },
+                HardwareFontSlotView {
+                    slot: 1,
+                    available: false,
+                    incompatible: false,
+                    crc32c: 0,
+                    sfnt_bytes: None,
+                },
+            ],
+        };
+        assert_eq!(resolve_effective_home_skin(0, Some(&fonts)), 0);
+        assert_eq!(resolve_effective_home_skin(1, Some(&fonts)), 1);
+        assert_eq!(resolve_effective_home_skin(2, Some(&fonts)), 2);
+        assert_eq!(resolve_effective_home_skin(3, Some(&fonts)), 0);
+        assert_eq!(resolve_effective_home_skin(9, Some(&fonts)), 0);
     }
 }
