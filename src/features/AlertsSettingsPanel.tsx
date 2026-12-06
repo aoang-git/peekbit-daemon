@@ -16,6 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { ColorHexInput } from '../components/ColorHexInput';
 import { FacePlaylistEditor } from '../components/FacePlaylistEditor';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
@@ -990,48 +991,40 @@ export function AlertsSettingsPanel({
                               }
                               className="mica-btn min-w-0 flex-1 rounded-[8px] px-2.5 py-1.5 font-mono-num text-[12px] text-slate-900 outline-none"
                             />
-                            <label
+                            <div
                               title="胶囊底色"
-                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-[11px] text-slate-600"
+                              className="flex shrink-0 items-center gap-1.5 text-[11px] text-slate-600"
                             >
                               <span>底</span>
-                              <span
-                                className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                                style={{ backgroundColor: rule.tagBgColor ?? '#FF5B1C' }}
-                              />
-                              <input
-                                type="color"
+                              <ColorHexInput
+                                compact
+                                pickerAlign="right"
                                 value={rule.tagBgColor ?? '#FF5B1C'}
-                                onChange={(e) =>
+                                onChange={(hex) =>
                                   updateReminder(rule.id, (r) => ({
                                     ...r,
-                                    tagBgColor: e.target.value.toUpperCase(),
+                                    tagBgColor: hex,
                                   }))
                                 }
-                                className="sr-only"
                               />
-                            </label>
-                            <label
+                            </div>
+                            <div
                               title="胶囊字色"
-                              className="mica-btn flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 py-1.5 text-[11px] text-slate-600"
+                              className="flex shrink-0 items-center gap-1.5 text-[11px] text-slate-600"
                             >
                               <span>字</span>
-                              <span
-                                className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                                style={{ backgroundColor: rule.tagFgColor ?? '#FFFFFF' }}
-                              />
-                              <input
-                                type="color"
+                              <ColorHexInput
+                                compact
+                                pickerAlign="right"
                                 value={rule.tagFgColor ?? '#FFFFFF'}
-                                onChange={(e) =>
+                                onChange={(hex) =>
                                   updateReminder(rule.id, (r) => ({
                                     ...r,
-                                    tagFgColor: e.target.value.toUpperCase(),
+                                    tagFgColor: hex,
                                   }))
                                 }
-                                className="sr-only"
                               />
-                            </label>
+                            </div>
                           </div>
                         </div>
                       </div>

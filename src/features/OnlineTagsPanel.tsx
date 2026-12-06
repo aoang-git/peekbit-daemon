@@ -12,6 +12,7 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
+import { ColorHexInput } from '../components/ColorHexInput';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { filterTextByFontCharset, validateTextByFontCharset } from '../lib/fontCharset';
 import {
@@ -643,54 +644,44 @@ export function OnlineTagsPanel({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
                       <span>底</span>
-                      <span
-                        className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                        style={{ backgroundColor: local.bgColor }}
-                      />
-                      <input
-                        type="color"
+                      <ColorHexInput
+                        compact
+                        pickerAlign="right"
                         value={local.bgColor}
-                        onChange={(e) => {
-                          const val = e.target.value.toUpperCase();
+                        onChange={(hex) => {
                           setOfflineData((prev) => ({
                             ...prev,
                             localTags: prev.localTags.map((t) =>
                               t.tagId === local.tagId
-                                ? { ...t, customColor: true, bgColor: val }
+                                ? { ...t, customColor: true, bgColor: hex }
                                 : t,
                             ),
                           }));
                           setOfflineDirty(true);
                         }}
-                        className="sr-only"
                       />
-                    </label>
-                    <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
                       <span>字</span>
-                      <span
-                        className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                        style={{ backgroundColor: local.fgColor }}
-                      />
-                      <input
-                        type="color"
+                      <ColorHexInput
+                        compact
+                        pickerAlign="right"
                         value={local.fgColor}
-                        onChange={(e) => {
-                          const val = e.target.value.toUpperCase();
+                        onChange={(hex) => {
                           setOfflineData((prev) => ({
                             ...prev,
                             localTags: prev.localTags.map((t) =>
                               t.tagId === local.tagId
-                                ? { ...t, customColor: true, fgColor: val }
+                                ? { ...t, customColor: true, fgColor: hex }
                                 : t,
                             ),
                           }));
                           setOfflineDirty(true);
                         }}
-                        className="sr-only"
                       />
-                    </label>
+                    </div>
                     {local.customColor && (
                       <button
                         type="button"
@@ -804,50 +795,40 @@ export function OnlineTagsPanel({
                     }
                     className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                   />
-                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
                     <span>底</span>
-                    <span
-                      className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                      style={{ backgroundColor: slot.bgColor }}
-                    />
-                    <input
-                      type="color"
+                    <ColorHexInput
+                      compact
+                      pickerAlign="right"
                       value={slot.bgColor}
-                      onChange={(e) => {
-                        const val = e.target.value.toUpperCase();
+                      onChange={(hex) => {
                         setOfflineData((prev) => ({
                           ...prev,
                           persistSlots: prev.persistSlots.map((s) =>
-                            s.slotIndex === slot.slotIndex ? { ...s, bgColor: val } : s,
+                            s.slotIndex === slot.slotIndex ? { ...s, bgColor: hex } : s,
                           ),
                         }));
                         setOfflineDirty(true);
                       }}
-                      className="sr-only"
                     />
-                  </label>
-                  <label className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11px] text-slate-600">
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
                     <span>字</span>
-                    <span
-                      className="h-3.5 w-3.5 rounded-full border border-black/15 shadow-2xs"
-                      style={{ backgroundColor: slot.fgColor }}
-                    />
-                    <input
-                      type="color"
+                    <ColorHexInput
+                      compact
+                      pickerAlign="right"
                       value={slot.fgColor}
-                      onChange={(e) => {
-                        const val = e.target.value.toUpperCase();
+                      onChange={(hex) => {
                         setOfflineData((prev) => ({
                           ...prev,
                           persistSlots: prev.persistSlots.map((s) =>
-                            s.slotIndex === slot.slotIndex ? { ...s, fgColor: val } : s,
+                            s.slotIndex === slot.slotIndex ? { ...s, fgColor: hex } : s,
                           ),
                         }));
                         setOfflineDirty(true);
                       }}
-                      className="sr-only"
                     />
-                  </label>
+                  </div>
                 </div>
               </div>
             ))}
@@ -1948,51 +1929,37 @@ export function OnlineTagsPanel({
                     {/* 背景色 & 字体色设置 + 推荐配色方案一键切换 */}
                     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.05] pt-2.5">
                       <div className="flex items-center gap-3">
-                        <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-slate-700">
+                        <div className="flex items-center gap-1.5 text-[12px] text-slate-700">
                           <span>背景色</span>
-                          <span className="mica-btn inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1">
-                            <input
-                              type="color"
-                              value={item.bgColor}
-                              onChange={(e) =>
-                                updateTags((prev) =>
-                                  prev.map((t) =>
-                                    t.id === item.id
-                                      ? { ...t, bgColor: e.target.value.toUpperCase() }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                            />
-                            <span className="font-mono-num text-[11px] text-slate-600">
-                              {item.bgColor}
-                            </span>
-                          </span>
-                        </label>
+                          <ColorHexInput
+                            compact
+                            pickerAlign="left"
+                            value={item.bgColor}
+                            onChange={(hex) =>
+                              updateTags((prev) =>
+                                prev.map((t) =>
+                                  t.id === item.id ? { ...t, bgColor: hex } : t,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
 
-                        <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-slate-700">
+                        <div className="flex items-center gap-1.5 text-[12px] text-slate-700">
                           <span>字体色</span>
-                          <span className="mica-btn inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1">
-                            <input
-                              type="color"
-                              value={item.fgColor}
-                              onChange={(e) =>
-                                updateTags((prev) =>
-                                  prev.map((t) =>
-                                    t.id === item.id
-                                      ? { ...t, fgColor: e.target.value.toUpperCase() }
-                                      : t,
-                                  ),
-                                )
-                              }
-                              className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
-                            />
-                            <span className="font-mono-num text-[11px] text-slate-600">
-                              {item.fgColor}
-                            </span>
-                          </span>
-                        </label>
+                          <ColorHexInput
+                            compact
+                            pickerAlign="left"
+                            value={item.fgColor}
+                            onChange={(hex) =>
+                              updateTags((prev) =>
+                                prev.map((t) =>
+                                  t.id === item.id ? { ...t, fgColor: hex } : t,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5">
