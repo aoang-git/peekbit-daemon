@@ -1,6 +1,6 @@
 [package]
 name = "peekbit-daemon"
-version = "0.1.6"
+version = "0.1.7"
 description = "PeekBit 轻量化常驻后台与系统托盘伴侣"
 authors = ["PeekBit"]
 edition = "2021"

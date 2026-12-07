@@ -61,6 +61,9 @@ import { renderSfntClockDataUrl } from './lib/sfntPreview';
 
 type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'fonts';
 
+// 暂时仅提供单一固件，隐藏设备页右上角工作模式/固件选择框；后续有可切换固件时改为 true
+const SHOW_FIRMWARE_PROFILE_SELECTOR = false;
+
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'device', label: '设备', icon: Monitor },
   { id: 'agent', label: 'Agent', icon: Bot },
@@ -678,7 +681,7 @@ export default function App() {
               )}
             </div>
 
-            {activeTab === 'device' && (
+            {SHOW_FIRMWARE_PROFILE_SELECTOR && activeTab === 'device' && (
               <div className="flex shrink-0 items-center gap-2">
                 <span className="text-[11.5px] text-slate-500">工作模式</span>
                 <select
