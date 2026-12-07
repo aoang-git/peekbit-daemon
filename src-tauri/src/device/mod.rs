@@ -188,6 +188,10 @@ pub fn scan_serial_ports() -> Vec<SerialPortInfo> {
     list
 }
 
+fn default_offline_dim_delay() -> u16 {
+    crate::protocol::ufw1::OFFLINE_DIM_DELAY_DEFAULT_SEC
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareDisplaySettings {
@@ -197,6 +201,10 @@ pub struct HardwareDisplaySettings {
     pub night_start_hour: u8,
     pub night_end_hour: u8,
     pub night_dim_enabled: bool,
+    pub offline_dim_supported: bool,
+    pub offline_dim_enabled: bool,
+    pub offline_dim_brightness: u8,
+    pub offline_dim_delay_sec: u16,
     pub skin: u8,
     pub animation: u8,
     pub orientation: u8, // 0 = 0°, 1 = 180°
@@ -212,6 +220,12 @@ pub struct HardwareDisplayPatch {
     pub night_start_hour: u8,
     pub night_end_hour: u8,
     pub night_dim_enabled: bool,
+    #[serde(default)]
+    pub offline_dim_enabled: bool,
+    #[serde(default)]
+    pub offline_dim_brightness: u8,
+    #[serde(default = "default_offline_dim_delay")]
+    pub offline_dim_delay_sec: u16,
     pub skin: u8,
     pub animation: u8,
     pub orientation: u8,
@@ -228,6 +242,10 @@ impl Default for HardwareDisplaySettings {
             night_start_hour: 22,
             night_end_hour: 7,
             night_dim_enabled: true,
+            offline_dim_supported: true,
+            offline_dim_enabled: false,
+            offline_dim_brightness: 0,
+            offline_dim_delay_sec: default_offline_dim_delay(),
             skin: 0,
             animation: 0,
             orientation: 0,
@@ -389,6 +407,10 @@ impl HardwareSettingsCache {
             view.night_start_hour = b.night_start_hour;
             view.night_end_hour = b.night_end_hour;
             view.night_dim_enabled = b.night_start_hour != b.night_end_hour;
+            view.offline_dim_supported = b.offline_dim_supported;
+            view.offline_dim_enabled = b.offline_dim_enabled;
+            view.offline_dim_brightness = b.offline_dim_brightness;
+            view.offline_dim_delay_sec = b.offline_dim_delay_sec;
         }
         if let Some(ref d) = self.device_settings {
             any = true;
@@ -1177,6 +1199,11 @@ impl DeviceManager {
         let port = guard.port.as_mut().unwrap();
 
         // 1. 写入亮度 (0x55 SET_BRIGHTNESS) 并关闭预览
+        let offline_dim_supported = cache
+            .brightness
+            .as_ref()
+            .map(|b| b.offline_dim_supported)
+            .unwrap_or(false);
         let next_brightness = BrightnessData {
             default_brightness: patch.default_brightness.clamp(1, 100),
             night_brightness: patch.night_brightness.min(100),
@@ -1191,6 +1218,17 @@ impl DeviceManager {
                 0
             },
             active_brightness: patch.default_brightness.clamp(1, 100),
+            offline_dim_supported,
+            offline_dim_enabled: if offline_dim_supported {
+                patch.offline_dim_enabled
+            } else {
+                false
+            },
+            offline_dim_brightness: patch.offline_dim_brightness.min(100),
+            offline_dim_delay_sec: patch.offline_dim_delay_sec.clamp(
+                crate::protocol::ufw1::OFFLINE_DIM_DELAY_MIN_SEC,
+                crate::protocol::ufw1::OFFLINE_DIM_DELAY_MAX_SEC,
+            ),
         };
         let b_payload = build_set_brightness_payload(&next_brightness);
         let b_resp = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_BRIGHTNESS, &b_payload, 1500)?;

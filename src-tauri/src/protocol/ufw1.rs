@@ -161,6 +161,10 @@ pub struct BrightnessData {
     pub night_start_hour: u8,
     pub night_end_hour: u8,
     pub active_brightness: u8,
+    pub offline_dim_supported: bool,
+    pub offline_dim_enabled: bool,
+    pub offline_dim_brightness: u8,
+    pub offline_dim_delay_sec: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -528,6 +532,10 @@ pub fn build_set_device_settings_payload(s: &DeviceSettingsData, font_crc: u32) 
     buf
 }
 
+pub const OFFLINE_DIM_DELAY_MIN_SEC: u16 = 10;
+pub const OFFLINE_DIM_DELAY_MAX_SEC: u16 = 3600;
+pub const OFFLINE_DIM_DELAY_DEFAULT_SEC: u16 = 30;
+
 pub fn parse_brightness_response(data: &[u8]) -> Result<BrightnessData, ProtocolError> {
     if data.len() < 12 {
         return Err(ProtocolError::InvalidResponse(format!(
@@ -535,23 +543,51 @@ pub fn parse_brightness_response(data: &[u8]) -> Result<BrightnessData, Protocol
             data.len()
         )));
     }
+    let has_v2 = data[0] >= 2 && data.len() >= 16;
     Ok(BrightnessData {
         default_brightness: data[2],
         night_brightness: data[3],
         night_start_hour: data[4],
         night_end_hour: data[5],
         active_brightness: data[6],
+        offline_dim_supported: has_v2,
+        offline_dim_enabled: has_v2 && data[12] != 0,
+        offline_dim_brightness: if has_v2 { data[13].min(100) } else { 0 },
+        offline_dim_delay_sec: if has_v2 {
+            u16::from_le_bytes([data[14], data[15]])
+                .clamp(OFFLINE_DIM_DELAY_MIN_SEC, OFFLINE_DIM_DELAY_MAX_SEC)
+        } else {
+            OFFLINE_DIM_DELAY_DEFAULT_SEC
+        },
     })
 }
 
-pub fn build_set_brightness_payload(b: &BrightnessData) -> [u8; 5] {
-    [
-        1, // schema 1
-        b.default_brightness.clamp(1, 100),
-        b.night_brightness.min(100),
-        b.night_start_hour.min(23),
-        b.night_end_hour.min(23),
-    ]
+pub fn build_set_brightness_payload(b: &BrightnessData) -> Vec<u8> {
+    if b.offline_dim_supported {
+        let delay = b
+            .offline_dim_delay_sec
+            .clamp(OFFLINE_DIM_DELAY_MIN_SEC, OFFLINE_DIM_DELAY_MAX_SEC)
+            .to_le_bytes();
+        vec![
+            2, // schema 2
+            b.default_brightness.clamp(1, 100),
+            b.night_brightness.min(100),
+            b.night_start_hour.min(23),
+            b.night_end_hour.min(23),
+            if b.offline_dim_enabled { 1 } else { 0 },
+            b.offline_dim_brightness.min(100),
+            delay[0],
+            delay[1],
+        ]
+    } else {
+        vec![
+            1, // schema 1 (legacy firmware)
+            b.default_brightness.clamp(1, 100),
+            b.night_brightness.min(100),
+            b.night_start_hour.min(23),
+            b.night_end_hour.min(23),
+        ]
+    }
 }
 
 pub fn build_set_brightness_preview_payload(percent: u8, enabled: bool) -> [u8; 2] {

@@ -325,6 +325,10 @@ export interface HardwareDisplaySettings {
   nightStartHour: number;
   nightEndHour: number;
   nightDimEnabled: boolean;
+  offlineDimSupported: boolean;
+  offlineDimEnabled: boolean;
+  offlineDimBrightness: number;
+  offlineDimDelaySec: number;
   skin: number;
   animation: number;
   orientation: number; // 0 = 0°, 1 = 180°

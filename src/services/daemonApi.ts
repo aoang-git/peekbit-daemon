@@ -243,6 +243,10 @@ const defaultHwDisplay: HardwareDisplaySettings = {
   nightStartHour: 22,
   nightEndHour: 7,
   nightDimEnabled: true,
+  offlineDimSupported: true,
+  offlineDimEnabled: false,
+  offlineDimBrightness: 0,
+  offlineDimDelaySec: 30,
   skin: 0,
   animation: 0,
   orientation: 0,
@@ -350,9 +354,9 @@ export async function previewHardwareBrightness(
 }
 
 export async function applyHardwareDisplaySettings(
-  patch: Omit<HardwareDisplaySettings, 'syncedFromDevice'>,
+  patch: Omit<HardwareDisplaySettings, 'syncedFromDevice' | 'offlineDimSupported'>,
 ): Promise<HardwareDisplaySettings> {
-  if (!isTauri()) return { ...patch, syncedFromDevice: true };
+  if (!isTauri()) return { ...patch, syncedFromDevice: true, offlineDimSupported: true };
   return invoke<HardwareDisplaySettings>('apply_hardware_display_settings', { patch });
 }
 

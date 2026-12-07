@@ -11,6 +11,7 @@ import {
   Minus,
   Monitor,
   Moon,
+  Power,
   RefreshCw,
   SlidersHorizontal,
   Square,
@@ -81,6 +82,10 @@ const DEFAULT_HW_DISPLAY: HardwareDisplaySettings = {
   nightStartHour: 22,
   nightEndHour: 7,
   nightDimEnabled: true,
+  offlineDimSupported: true,
+  offlineDimEnabled: false,
+  offlineDimBrightness: 0,
+  offlineDimDelaySec: 30,
   skin: 0,
   animation: 0,
   orientation: 0,
@@ -316,8 +321,15 @@ export default function App() {
   const handleApplyHwDisplay = async () => {
     setBusyAction('hw-save');
     try {
-      const { syncedFromDevice: _ignored, ...patch } = hwDisplay;
-      const saved = await applyHardwareDisplaySettings(patch);
+      const {
+        syncedFromDevice: _ignored,
+        offlineDimSupported: _ignoredSupported,
+        ...patch
+      } = hwDisplay;
+      const saved = await applyHardwareDisplaySettings({
+        ...patch,
+        offlineDimDelaySec: Math.max(10, Math.min(3600, Math.round(patch.offlineDimDelaySec || 30))),
+      });
       setDeviceHwDisplay(saved);
       setHwDisplay(saved);
       setHwDirty(false);
@@ -1429,6 +1441,127 @@ export default function App() {
                       <span className="text-[11px] text-slate-400">:00</span>
                     </div>
                   </div>
+                </div>
+
+                {/* 断联自动降亮分区（写入设备 Flash，解决机箱副屏关机后 USB 不断电常亮问题） */}
+                <div className="flex flex-col gap-3 rounded-[11px] bg-black/[0.025] p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Power className="h-3.5 w-3.5 text-[#ff5b1c]" />
+                      <span className="text-[12.5px] font-semibold text-slate-800">断联自动降亮</span>
+                      <span className="rounded-full bg-black/[0.05] px-2 py-0.2 text-[10px] text-slate-500">
+                        机箱副屏关机息屏
+                      </span>
+                    </div>
+                    <ToggleSwitch
+                      checked={hwDisplay.offlineDimEnabled}
+                      disabled={hwDisplay.syncedFromDevice && !hwDisplay.offlineDimSupported}
+                      onChange={(val) =>
+                        updateHwDraft((d) => ({
+                          ...d,
+                          offlineDimEnabled: val,
+                          offlineDimDelaySec:
+                            d.offlineDimDelaySec >= 10 && d.offlineDimDelaySec <= 3600
+                              ? d.offlineDimDelaySec
+                              : 30,
+                        }))
+                      }
+                      ariaLabel="启用断联自动降亮"
+                    />
+                  </div>
+
+                  {hwDisplay.syncedFromDevice && !hwDisplay.offlineDimSupported ? (
+                    <p className="text-[11px] text-amber-600">
+                      当前设备固件暂不支持断联自动降亮，请升级至新版固件后启用。
+                    </p>
+                  ) : (
+                    <>
+                      <p className="text-[11px] text-slate-500">
+                        断开上位机连接并超过设定秒数后，固件自动切换至目标亮度（可设 0% 息屏）；可与夜间亮度同时开启，断联时优先生效。
+                      </p>
+
+                      {hwDisplay.offlineDimEnabled && (
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.05] pt-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12.5px] font-medium text-slate-800">断联目标亮度</span>
+                              <span className="text-[11px] text-slate-400">0% 为关闭背光</span>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={hwDisplay.offlineDimBrightness}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  updateHwDraft((d) => ({ ...d, offlineDimBrightness: val }));
+                                  if (summary.deviceConnected) {
+                                    void previewHardwareBrightness(val, true).catch(() => {});
+                                  }
+                                }}
+                                className="w-36 accent-[#ff5b1c] sm:w-44"
+                              />
+                              <span className="w-16 text-right font-mono-num text-[12px] font-medium text-slate-700">
+                                {hwDisplay.offlineDimBrightness === 0
+                                  ? '0% 息屏'
+                                  : `${hwDisplay.offlineDimBrightness}%`}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-black/[0.05] pt-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12.5px] font-medium text-slate-800">断联等待时长</span>
+                              <span className="text-[11px] text-slate-400">10 ~ 3600 秒</span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-[12px] text-slate-700">
+                              {[15, 30, 60, 300].map((sec) => (
+                                <button
+                                  key={sec}
+                                  type="button"
+                                  onClick={() =>
+                                    updateHwDraft((d) => ({ ...d, offlineDimDelaySec: sec }))
+                                  }
+                                  className={`rounded-[7px] px-2 py-1 text-[11px] transition ${
+                                    hwDisplay.offlineDimDelaySec === sec
+                                      ? 'bg-[#ff5b1c] text-white'
+                                      : 'mica-btn text-slate-600'
+                                  }`}
+                                >
+                                  {sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                                </button>
+                              ))}
+                              <input
+                                type="number"
+                                min={10}
+                                max={3600}
+                                value={hwDisplay.offlineDimDelaySec}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value);
+                                  updateHwDraft((d) => ({
+                                    ...d,
+                                    offlineDimDelaySec: Number.isFinite(raw) ? raw : 10,
+                                  }));
+                                }}
+                                onBlur={() =>
+                                  updateHwDraft((d) => ({
+                                    ...d,
+                                    offlineDimDelaySec: Math.max(
+                                      10,
+                                      Math.min(3600, Math.round(d.offlineDimDelaySec || 30)),
+                                    ),
+                                  }))
+                                }
+                                className="mica-btn w-16 rounded-[7px] px-2 py-1 text-center outline-none"
+                              />
+                              <span className="text-[11px] text-slate-400">秒</span>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
                 </div>
               </section>
 
