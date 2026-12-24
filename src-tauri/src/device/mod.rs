@@ -5,17 +5,23 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, Timelike};
+use chrono::{Datelike, Local, Timelike};
 use serde::{Deserialize, Serialize};
 use serialport::{SerialPort, SerialPortType};
 use thiserror::Error;
 use tracing::{info, warn};
 
 use crate::config::DaemonConfig;
+use crate::protocol::bottom_canvas::{
+    encode_rgba_to_bottom_canvas, EncodedBottomCanvas, BOTTOM_CANVAS_H, BOTTOM_CANVAS_W,
+    BOTTOM_CANVAS_WRITE_CHUNK_MAX, FLAG_COMPOSITE_LOCAL, FLAG_PERSIST_FLASH, TARGET_AGENT,
+    TARGET_FLASH, TARGET_HOME, WRITE_FLAG_FINAL,
+};
 use crate::protocol::crc32c::crc32c;
 use crate::protocol::sgpk::{decode_sgpk_v3, encode_base64};
 use crate::protocol::ufw1::{
-    self, build_buzzer_play_payload, build_get_face_catalog_payload,
+    self, build_buzzer_play_payload, build_canvas_begin_payload_with_flags,
+    build_canvas_clear_payload, build_canvas_write_payload, build_get_face_catalog_payload,
     build_get_font_charset_payload, build_hello_payload, build_media_info_payload,
     build_media_read_payload, build_set_brightness_payload, build_set_brightness_preview_payload,
     build_set_device_settings_payload, build_set_face_ext_payload, build_set_home_payload,
@@ -23,13 +29,19 @@ use crate::protocol::ufw1::{
     build_set_tag_color_profile_payload, build_set_tag_payload, build_set_time_payload,
     build_status_clear_payload, build_status_set_v2_payload, cmd, connect_success_beep_payload,
     decode_response_frame, encode_wire_frame, hex_to_rgb565, parse_brightness_response,
-    parse_caps_response, parse_device_settings_response, parse_face_ext_response,
-    parse_font_charset_response, parse_get_face_catalog_response, parse_hello_response,
-    parse_media_info_response, parse_media_read_response, parse_persist_tags_response,
-    parse_tag_color_profile_response, rgb565_to_hex, BrightnessData, BuzzerStep, DeviceCaps,
-    DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot, PersistTagsData, ProtocolError,
-    StatusSetV2Params, Ufw1Response, FACE_WIRE_CUSTOM_BASE,
+    parse_caps_response, parse_clock_style_card_enabled, parse_device_settings_response,
+    parse_face_ext_response, parse_font_charset_response, parse_get_face_catalog_response,
+    parse_hello_response, parse_media_info_response, parse_media_read_response,
+    parse_persist_tags_response, parse_tag_color_profile_response, rgb565_to_hex, BrightnessData,
+    BuzzerStep, DeviceCaps, DeviceSettingsData, FaceExtData, HelloInfo, PersistTagSlot,
+    PersistTagsData, ProtocolError, StatusSetV2Params, Ufw1Response, FACE_WIRE_CUSTOM_BASE,
+    FEATURE_BOTTOM_CANVAS, FEATURE_BOTTOM_CANVAS_FLASH_PERSIST,
     FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM, RESOURCE_MAX_CHUNK_BYTES,
+};
+use crate::renderer::{
+    format_today_lunar_label, hex_to_rgb8, render_agent_bottom_rgba, render_alert_takeover_rgba,
+    render_home_footer_rgba, render_offline_custom_strip_rgba, rgb565_to_rgb8,
+    AgentBottomRenderSpec, AgentChipRenderSpec, FooterChipRenderSpec,
 };
 
 pub const PEEKBIT_VID: u16 = 0x36B7;
@@ -97,7 +109,10 @@ pub struct ConnectedDeviceSnapshot {
     pub port_name: String,
     pub uid_hex: String,
     pub mode: String, // "app" | "boot"
+    pub board_id: String,
     pub detected_profile: String,
+    pub detected_app_id: Option<String>,
+    pub installed_build_ver: u32,
     pub board_name: String,
     pub board_resolution: String,
     pub firmware_label: String,
@@ -340,6 +355,7 @@ struct HardwareSettingsCache {
     face_ext: Option<FaceExtData>,
     persist_tags: Option<PersistTagsData>,
     tag_colors: Option<[(u8, u16, u16); 8]>,
+    clock_card_enabled: Option<bool>,
 }
 
 impl HardwareSettingsCache {
@@ -527,6 +543,10 @@ struct DeviceInner {
     online_takeover_active: bool,
     /// 用户正在查看「离线标签」子页时暂停 5s 自动在线覆盖，切回在线标签或关窗后自动恢复
     offline_preview_hold: bool,
+    /// 底栏像素画布去重与节流缓存：(crc32c, 上次发送时间)
+    last_home_canvas: Option<(u32, Instant)>,
+    /// Agent 底栏像素画布去重缓存：(bind_id, crc32c, 上次发送时间)
+    last_agent_canvas: Option<(u32, u32, Instant)>,
 }
 
 impl Default for DeviceInner {
@@ -546,11 +566,34 @@ impl Default for DeviceInner {
             last_tag_color_entries: None,
             online_takeover_active: false,
             offline_preview_hold: false,
+            last_home_canvas: None,
+            last_agent_canvas: None,
         }
     }
 }
 
 impl DeviceInner {
+    fn bottom_canvas_budget(&self) -> Option<usize> {
+        let caps = self.snapshot.as_ref()?.caps.as_ref()?;
+        if (caps.features & FEATURE_BOTTOM_CANVAS) != 0 && caps.bottom_canvas_max_bytes >= 512 {
+            Some(caps.bottom_canvas_max_bytes as usize)
+        } else {
+            None
+        }
+    }
+
+    fn bottom_canvas_flash_persist_budget(&self) -> Option<usize> {
+        let caps = self.snapshot.as_ref()?.caps.as_ref()?;
+        if (caps.features & FEATURE_BOTTOM_CANVAS) != 0
+            && (caps.features & FEATURE_BOTTOM_CANVAS_FLASH_PERSIST) != 0
+            && caps.bottom_canvas_max_bytes >= 512
+        {
+            Some(caps.bottom_canvas_max_bytes as usize)
+        } else {
+            None
+        }
+    }
+
     fn effective_home_skin(&self) -> u8 {
         let raw_skin = self
             .hw_cache
@@ -668,6 +711,8 @@ impl DeviceManager {
             guard.font_resources = None;
             guard.last_pushed_dynamic_ids.clear();
             guard.online_takeover_active = false;
+            guard.last_home_canvas = None;
+            guard.last_agent_canvas = None;
             info!(
                 "已响应 PeekBit Studio 让出请求（client={}，释放端口={:?}，TTL={}ms）",
                 client_id, released_port, clamped_ms
@@ -725,6 +770,8 @@ impl DeviceManager {
         guard.last_pushed_dynamic_ids.clear();
         guard.last_tag_color_entries = None;
         guard.online_takeover_active = false;
+        guard.last_home_canvas = None;
+        guard.last_agent_canvas = None;
         guard.manual_disconnect_latched = true;
         info!("已手动断开设备连接（自动连接已锁存）");
     }
@@ -775,9 +822,13 @@ impl DeviceManager {
             .as_ref()
             .map(HardwareSettingsCache::offline_home_tag_ids)
             .unwrap_or_else(|| vec![1, 2, 3]);
+        let canvas_supported = guard.bottom_canvas_budget().is_some();
         let mut seq = guard.seq;
         {
             let port = guard.port.as_mut().unwrap();
+            if canvas_supported {
+                let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME);
+            }
             for id in 9u8..=13u8 {
                 let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
                 let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
@@ -787,6 +838,7 @@ impl DeviceManager {
         guard.seq = seq;
         guard.last_pushed_dynamic_ids.clear();
         guard.online_takeover_active = false;
+        guard.last_home_canvas = None;
         guard.offline_preview_hold = true;
         Ok(())
     }
@@ -802,6 +854,21 @@ impl DeviceManager {
             .lock()
             .map(|g| g.offline_preview_hold)
             .unwrap_or(false)
+    }
+
+    pub fn cached_clock_card_enabled(&self) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.hw_cache.as_ref().and_then(|c| c.clock_card_enabled))
+            .unwrap_or(false)
+    }
+
+    pub fn invalidate_canvas_cache(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.last_home_canvas = None;
+            g.last_agent_canvas = None;
+        }
     }
 
     /// 将离线标签配置写入设备 Flash（0x5D SET_PERSIST_TAGS + 0x53 SET_TAG_COLOR_PROFILE）并立即刷新副屏
@@ -943,8 +1010,50 @@ impl DeviceManager {
             .as_ref()
             .map(HardwareSettingsCache::offline_home_tag_ids)
             .unwrap_or_else(|| vec![1, 2, 3]);
+        let canvas_supported = guard.bottom_canvas_budget().is_some();
+        let flash_persist_budget = guard.bottom_canvas_flash_persist_budget();
+        // 构建离线自定义槽像素条（保留完整 Unicode / Emoji，用于 Flash XIP 混排落盘）
+        let custom_offline_chips: Vec<FooterChipRenderSpec> = settings
+            .persist_slots
+            .iter()
+            .take(2)
+            .filter(|s| s.enabled && !s.text.trim().is_empty())
+            .map(|s| FooterChipRenderSpec {
+                text: s.text.trim().to_string(),
+                bg_rgb: hex_to_rgb8(&s.bg_color),
+                fg_rgb: hex_to_rgb8(&s.fg_color),
+            })
+            .collect();
         {
             let port = guard.port.as_mut().unwrap();
+            if canvas_supported {
+                let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME);
+            }
+            if let Some(budget) = flash_persist_budget {
+                if custom_offline_chips.is_empty() {
+                    let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_FLASH);
+                } else {
+                    let rgba = render_offline_custom_strip_rgba(&custom_offline_chips);
+                    let encoded = encode_rgba_to_bottom_canvas(
+                        &rgba,
+                        BOTTOM_CANVAS_W,
+                        BOTTOM_CANVAS_H,
+                        budget,
+                        false,
+                    );
+                    if let Err(err) = send_bottom_canvas_with_flags_on_port(
+                        port.as_mut(),
+                        &mut seq,
+                        TARGET_HOME,
+                        FLAG_PERSIST_FLASH | FLAG_COMPOSITE_LOCAL,
+                        &encoded,
+                        0,
+                        0,
+                    ) {
+                        warn!("写入离线 Flash XIP 底栏画布失败（回退本地字库）: {err}");
+                    }
+                }
+            }
             for id in 9u8..=13u8 {
                 let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
                 let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
@@ -954,12 +1063,20 @@ impl DeviceManager {
         guard.seq = seq;
         guard.last_pushed_dynamic_ids.clear();
         guard.online_takeover_active = false;
+        guard.last_home_canvas = None;
 
-        Ok(guard
+        let mut view = guard
             .hw_cache
             .as_ref()
             .map(HardwareSettingsCache::to_offline_tags_view)
-            .unwrap_or(settings))
+            .unwrap_or_else(|| settings.clone());
+        if flash_persist_budget.is_some() {
+            // Flash XIP 模式下保留用户输入的完整 Unicode / Emoji 文本以便界面继续编辑
+            for (dst, src) in view.persist_slots.iter_mut().zip(settings.persist_slots.iter()) {
+                dst.text = src.text.clone();
+            }
+        }
+        Ok(view)
     }
 
     /// 在线接管底部标签推送（0x53 配色 + 0x33 动态文本 TTL=30s + 0x32 顺序）；
@@ -988,6 +1105,7 @@ impl DeviceManager {
             .as_ref()
             .map(HardwareSettingsCache::offline_home_tag_ids)
             .unwrap_or_else(|| vec![1, 2, 3]);
+        let canvas_budget = guard.bottom_canvas_budget();
         let mut seq = guard.seq;
         let prev_dynamic = guard.last_pushed_dynamic_ids.clone();
         let prev_colors = guard.last_tag_color_entries;
@@ -999,6 +1117,9 @@ impl DeviceManager {
             }
             {
                 let port = guard.port.as_mut().unwrap();
+                if canvas_budget.is_some() {
+                    let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME);
+                }
                 for id in prev_dynamic {
                     let clear_payload = build_set_tag_payload(id, 0x10, 0, "");
                     let _ =
@@ -1009,7 +1130,79 @@ impl DeviceManager {
             guard.seq = seq;
             guard.last_pushed_dynamic_ids.clear();
             guard.online_takeover_active = false;
+            guard.last_home_canvas = None;
             return Ok(());
+        }
+
+        // 新固件具备 bit 17 BOTTOM_CANVAS：直接走 428x42 纯 RAM 像素画布（脱离本地字库，零 Flash 擦写）
+        if let Some(budget) = canvas_budget {
+            let now = Instant::now();
+            // 高频刷新防拥塞保护：相邻两次像素推帧间隔 < 250ms 时自动降频跳过
+            if let Some((_, last_at)) = guard.last_home_canvas {
+                if now.saturating_duration_since(last_at) < Duration::from_millis(250) {
+                    return Ok(());
+                }
+            }
+            let local_now = Local::now();
+            let weekday_labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+            let mut chips = Vec::with_capacity(assignments.len());
+            for (tag_id, text_opt, bg_hex, fg_hex) in assignments {
+                let text = match text_opt {
+                    Some(t) => t.clone(),
+                    None => match *tag_id {
+                        1 => format!("{:02}/{:02}", local_now.month(), local_now.day()),
+                        2 => {
+                            let wd = local_now.weekday().number_from_monday() as usize;
+                            weekday_labels[wd.saturating_sub(1).min(6)].to_string()
+                        }
+                        3 => format_today_lunar_label(),
+                        _ => continue,
+                    },
+                };
+                if text.trim().is_empty() {
+                    continue;
+                }
+                chips.push(FooterChipRenderSpec {
+                    text,
+                    bg_rgb: hex_to_rgb8(bg_hex),
+                    fg_rgb: hex_to_rgb8(fg_hex),
+                });
+            }
+            if chips.is_empty() {
+                let port = guard.port.as_mut().unwrap();
+                let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME);
+                guard.seq = seq;
+                guard.last_home_canvas = None;
+                guard.online_takeover_active = false;
+                return Ok(());
+            }
+            let rgba = render_home_footer_rgba(&chips);
+            let encoded =
+                encode_rgba_to_bottom_canvas(&rgba, BOTTOM_CANVAS_W, BOTTOM_CANVAS_H, budget, false);
+            // CRC32C 去重：画面像素未变且距上次续期不足 20s 时零字节传输
+            if let Some((prev_crc, last_at)) = guard.last_home_canvas {
+                if prev_crc == encoded.crc32c
+                    && now.saturating_duration_since(last_at) < Duration::from_secs(20)
+                {
+                    return Ok(());
+                }
+            }
+            let send_res = {
+                let port = guard.port.as_mut().unwrap();
+                send_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME, &encoded, 35, 0)
+            };
+            guard.seq = seq;
+            return match send_res {
+                Ok(()) => {
+                    guard.last_home_canvas = Some((encoded.crc32c, now));
+                    guard.online_takeover_active = true;
+                    Ok(())
+                }
+                Err(err) => {
+                    warn!("主页底栏像素画布下发失败: {err}");
+                    Err(err)
+                }
+            };
         }
 
         let port = guard.port.as_mut().unwrap();
@@ -1177,6 +1370,7 @@ impl DeviceManager {
             face_ext: None,
             persist_tags: None,
             tag_colors: None,
+            clock_card_enabled: None,
         });
 
         // 若尚未回读过，先回读一次以保护 Studio 颜色字段
@@ -1325,13 +1519,66 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Err(DeviceError::NotConnected);
         }
-        let payload = build_status_set_v2_payload(params);
+        let canvas_budget = guard.bottom_canvas_budget();
+        let card_enabled = guard
+            .hw_cache
+            .as_ref()
+            .and_then(|c| c.clock_card_enabled)
+            .unwrap_or(false);
         let mut seq = guard.seq;
+
+        // 具备 bit 17 BOTTOM_CANVAS 且非待机/无任务态时，先发 Agent 底栏像素画布再发 0x60，避免滑入首帧闪现旧字库
+        let mut updated_agent_canvas: Option<(u32, u32, Instant)> = None;
+        if let Some(budget) = canvas_budget {
+            if params.state_id != 0 && params.state_id != 9 {
+                let spec = build_agent_render_spec(params, card_enabled);
+                let rgba = render_agent_bottom_rgba(&spec);
+                let encoded = encode_rgba_to_bottom_canvas(
+                    &rgba,
+                    BOTTOM_CANVAS_W,
+                    BOTTOM_CANVAS_H,
+                    budget,
+                    false,
+                );
+                let now = Instant::now();
+                let ttl_sec = ((params.lease_ms as u32 + 999) / 1000).clamp(5, 3600) as u16;
+                let need_upload = match guard.last_agent_canvas {
+                    Some((prev_bind, prev_crc, last_at)) => {
+                        prev_bind != params.status_instance_id
+                            || prev_crc != encoded.crc32c
+                            || now.saturating_duration_since(last_at)
+                                >= Duration::from_secs((ttl_sec / 2).max(3) as u64)
+                    }
+                    None => true,
+                };
+                if need_upload {
+                    let port = guard.port.as_mut().unwrap();
+                    if let Err(err) = send_bottom_canvas_on_port(
+                        port.as_mut(),
+                        &mut seq,
+                        TARGET_AGENT,
+                        &encoded,
+                        ttl_sec,
+                        params.status_instance_id,
+                    ) {
+                        warn!("Agent 底栏像素画布下发失败，将回退固件本地渲染: {err}");
+                    } else {
+                        updated_agent_canvas =
+                            Some((params.status_instance_id, encoded.crc32c, now));
+                    }
+                }
+            }
+        }
+
+        let payload = build_status_set_v2_payload(params);
         let res = {
             let port = guard.port.as_mut().unwrap();
             exchange_on_port(port.as_mut(), &mut seq, cmd::STATUS_SET, &payload, 1500)
         };
         guard.seq = seq;
+        if let Some(entry) = updated_agent_canvas {
+            guard.last_agent_canvas = Some(entry);
+        }
         match res {
             Ok(resp) if resp.status == 0 => Ok(()),
             Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
@@ -1350,13 +1597,20 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Err(DeviceError::NotConnected);
         }
+        let canvas_supported = guard.bottom_canvas_budget().is_some();
         let payload = build_status_clear_payload(source_epoch, status_instance_id, reason);
         let mut seq = guard.seq;
         let res = {
             let port = guard.port.as_mut().unwrap();
+            if canvas_supported {
+                let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_AGENT);
+            }
             exchange_on_port(port.as_mut(), &mut seq, cmd::STATUS_CLEAR, &payload, 1500)
         };
         guard.seq = seq;
+        guard.last_agent_canvas = None;
+        // 固件使用 12 KiB 零拷贝单活跃 RAM 槽，Agent 退场后清掉 Home 缓存促使下一周期立即补推在线底栏
+        guard.last_home_canvas = None;
         match res {
             Ok(resp) if resp.status == 0 => Ok(()),
             Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
@@ -1544,13 +1798,38 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Err(DeviceError::NotConnected);
         }
-        let clean_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(text, 40);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let mut seq = guard.seq;
+        if let Some(budget) = guard.bottom_canvas_budget() {
+            let rgba = render_alert_takeover_rgba(trimmed, bg_hex, fg_hex);
+            let encoded =
+                encode_rgba_to_bottom_canvas(&rgba, BOTTOM_CANVAS_W, BOTTOM_CANVAS_H, budget, false);
+            let res = {
+                let port = guard.port.as_mut().unwrap();
+                send_bottom_canvas_on_port(
+                    port.as_mut(),
+                    &mut seq,
+                    TARGET_HOME,
+                    &encoded,
+                    ttl_sec.clamp(3, 120),
+                    0,
+                )
+            };
+            guard.seq = seq;
+            if res.is_ok() {
+                guard.last_home_canvas = Some((encoded.crc32c, Instant::now()));
+            }
+            return res;
+        }
+        let clean_bytes = crate::protocol::ufw1::sanitize_utf8_bmp_bytes(trimmed, 40);
         let clean = String::from_utf8(clean_bytes).unwrap_or_default();
         if clean.trim().is_empty() {
             return Ok(());
         }
         let skin = guard.effective_home_skin();
-        let mut seq = guard.seq;
         let tag_payload = build_set_styled_tag_payload(
             13,
             ttl_sec.clamp(3, 120),
@@ -1573,6 +1852,7 @@ impl DeviceManager {
         if guard.port.is_none() {
             return Ok(());
         }
+        let canvas_supported = guard.bottom_canvas_budget().is_some();
         let skin = guard.effective_home_skin();
         let offline_ids = guard
             .hw_cache
@@ -1582,11 +1862,15 @@ impl DeviceManager {
         let mut seq = guard.seq;
         {
             let port = guard.port.as_mut().unwrap();
+            if canvas_supported {
+                let _ = clear_bottom_canvas_on_port(port.as_mut(), &mut seq, TARGET_HOME);
+            }
             let clear_payload = build_set_tag_payload(13, 0x10, 0, "");
             let _ = exchange_on_port(port.as_mut(), &mut seq, cmd::SET_TAG, &clear_payload, 800);
             let _ = send_set_home_with_fallback(port.as_mut(), &mut seq, skin, &offline_ids);
         }
         guard.seq = seq;
+        guard.last_home_canvas = None;
         Ok(())
     }
 
@@ -1839,6 +2123,8 @@ impl DeviceManager {
         guard.online_takeover_active = false;
         guard.last_pushed_dynamic_ids.clear();
         guard.last_tag_color_entries = None;
+        guard.last_home_canvas = None;
+        guard.last_agent_canvas = None;
 
         Ok(snapshot)
     }
@@ -2337,13 +2623,197 @@ fn read_all_hardware_settings(
         Ok(resp) if resp.status == 0 => parse_tag_color_profile_response(&resp.data).ok(),
         _ => None,
     };
+    let clock_card_enabled = match exchange_on_port(port, seq, cmd::GET_CLOCK_STYLE, &[], 1200) {
+        Ok(resp) if resp.status == 0 => parse_clock_style_card_enabled(&resp.data),
+        _ => None,
+    };
     HardwareSettingsCache {
         device_settings,
         brightness,
         face_ext,
         persist_tags,
         tag_colors,
+        clock_card_enabled,
     }
+}
+
+fn default_state_bar_rgb565(state_id: u8) -> u16 {
+    match state_id {
+        2 => 0xFC80,
+        3 => 0x5E69,
+        4 | 5 | 7 | 13 => 0xE8A4,
+        1 | 12 => 0x45BF,
+        _ => 0x9CF3,
+    }
+}
+
+fn default_state_zh_title(state_id: u8) -> &'static str {
+    match state_id {
+        1 => "工作中",
+        2 => "需要确认",
+        3 => "已完成",
+        4 => "任务中断",
+        5 => "执行失败",
+        6 => "工具关闭",
+        7 => "网络异常",
+        10 => "等待指令",
+        11 => "未激活",
+        12 => "已激活",
+        13 => "通信异常",
+        _ => "未知状态",
+    }
+}
+
+fn build_agent_render_spec(
+    params: &StatusSetV2Params,
+    card_mode_enabled: bool,
+) -> AgentBottomRenderSpec {
+    let title = params
+        .custom_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_state_zh_title(params.state_id))
+        .to_string();
+    let (top_rgb, bottom_rgb) = match params.status_text {
+        Some((top, bot)) => (rgb565_to_rgb8(top), rgb565_to_rgb8(bot)),
+        None => ([255, 255, 255], [255, 255, 255]),
+    };
+    let bar_rgb565 = params
+        .status_bar
+        .map(|(c, _, _)| c)
+        .unwrap_or_else(|| default_state_bar_rgb565(params.state_id));
+    let bar_rgb = rgb565_to_rgb8(bar_rgb565);
+
+    let chips = if let Some(ref custom) = params.custom_chips {
+        custom
+            .iter()
+            .take(3)
+            .map(|c| AgentChipRenderSpec {
+                icon_kind: c.icon_kind,
+                bg_rgb: rgb565_to_rgb8(c.bg_rgb565),
+                fg_rgb: rgb565_to_rgb8(c.fg_rgb565),
+                accent_rgb: rgb565_to_rgb8(c.accent_rgb565),
+                text: c.text.clone(),
+            })
+            .collect()
+    } else {
+        let (bg565, fg565) = params.chip_style.unwrap_or((0x2124, 0xFFFF));
+        let dot565 = params.source_dot_rgb565.unwrap_or(bar_rgb565);
+        let clk565 = if params.chip_style.is_some() { fg565 } else { 0xA514 };
+        let src_text = params
+            .source_label
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("SRC UNKNOWN")
+            .to_string();
+        let dur_text = if params.elapsed_sec < 60 {
+            format!("{} s", params.elapsed_sec)
+        } else {
+            format!("{} min", (params.elapsed_sec / 60).min(99))
+        };
+        vec![
+            AgentChipRenderSpec {
+                icon_kind: 1,
+                bg_rgb: rgb565_to_rgb8(bg565),
+                fg_rgb: rgb565_to_rgb8(fg565),
+                accent_rgb: rgb565_to_rgb8(dot565),
+                text: src_text,
+            },
+            AgentChipRenderSpec {
+                icon_kind: 2,
+                bg_rgb: rgb565_to_rgb8(bg565),
+                fg_rgb: rgb565_to_rgb8(fg565),
+                accent_rgb: rgb565_to_rgb8(clk565),
+                text: dur_text,
+            },
+        ]
+    };
+
+    AgentBottomRenderSpec {
+        title,
+        title_top_rgb: top_rgb,
+        title_bottom_rgb: bottom_rgb,
+        bar_rgb,
+        card_mode_enabled,
+        chips,
+    }
+}
+
+fn send_bottom_canvas_on_port(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    target: u8,
+    encoded: &EncodedBottomCanvas,
+    ttl_sec: u16,
+    bind_id: u32,
+) -> Result<(), DeviceError> {
+    send_bottom_canvas_with_flags_on_port(port, seq, target, 0, encoded, ttl_sec, bind_id)
+}
+
+fn send_bottom_canvas_with_flags_on_port(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    target: u8,
+    canvas_flags: u8,
+    encoded: &EncodedBottomCanvas,
+    ttl_sec: u16,
+    bind_id: u32,
+) -> Result<(), DeviceError> {
+    let begin_payload = build_canvas_begin_payload_with_flags(
+        target,
+        encoded.format,
+        canvas_flags,
+        encoded.x,
+        encoded.y,
+        encoded.w,
+        encoded.h,
+        ttl_sec,
+        encoded.body.len() as u16,
+        encoded.crc32c,
+        bind_id,
+    );
+    let b_resp = exchange_on_port(port, seq, cmd::CANVAS_BEGIN, &begin_payload, 1500)?;
+    if b_resp.status != 0 {
+        return Err(DeviceError::DeviceStatus(b_resp.status));
+    }
+
+    let mut offset = 0usize;
+    while offset < encoded.body.len() {
+        let end = (offset + BOTTOM_CANVAS_WRITE_CHUNK_MAX).min(encoded.body.len());
+        let flags = if end == encoded.body.len() {
+            WRITE_FLAG_FINAL
+        } else {
+            0
+        };
+        let w_payload =
+            build_canvas_write_payload(target, flags, offset as u16, &encoded.body[offset..end]);
+        // PERSIST_FLASH 的 FINAL 帧需要擦写最多 25 页 Flash（~40 ms），预留 2500 ms 超时余量
+        let timeout_ms = if (canvas_flags & FLAG_PERSIST_FLASH) != 0 && flags == WRITE_FLAG_FINAL {
+            2500
+        } else {
+            1200
+        };
+        let w_resp = exchange_on_port(port, seq, cmd::CANVAS_WRITE, &w_payload, timeout_ms)?;
+        if w_resp.status != 0 {
+            return Err(DeviceError::DeviceStatus(w_resp.status));
+        }
+        offset = end;
+    }
+    Ok(())
+}
+
+fn clear_bottom_canvas_on_port(
+    port: &mut dyn SerialPort,
+    seq: &mut u16,
+    target: u8,
+) -> Result<(), DeviceError> {
+    let payload = build_canvas_clear_payload(target);
+    let resp = exchange_on_port(port, seq, cmd::CANVAS_CLEAR, &payload, 800)?;
+    if resp.status != 0 {
+        return Err(DeviceError::DeviceStatus(resp.status));
+    }
+    Ok(())
 }
 
 fn build_snapshot(
@@ -2352,20 +2822,24 @@ fn build_snapshot(
     caps: Option<DeviceCaps>,
     mode: String,
 ) -> ConnectedDeviceSnapshot {
-    let (board_name, board_resolution) = match &caps {
+    let (board_id, board_name, board_resolution) = match &caps {
         Some(c) if c.width == 428 && c.height == 142 => (
+            "bar-279".to_string(),
             "PeekBit Bar 2.79\"".to_string(),
             format!("2.79 英寸 {}x{}", c.width, c.height),
         ),
         Some(c) if c.width == 240 && c.height == 280 => (
+            "mini-169".to_string(),
             "PeekBit Mini 1.69\"".to_string(),
             format!("1.69 英寸 {}x{}", c.width, c.height),
         ),
         Some(c) => (
+            "bar-279".to_string(),
             "PeekBit Device".to_string(),
             format!("{}x{}", c.width, c.height),
         ),
         None => (
+            "bar-279".to_string(),
             "PeekBit Device".to_string(),
             if mode == "boot" {
                 "Bootloader 恢复模式".to_string()
@@ -2375,28 +2849,51 @@ fn build_snapshot(
         ),
     };
 
-    // 根据 GET_CAPS.profile 自动识别固件家族：
-    // profile=1 (FRAMES) / profile=2 (PROC) 均属于 clock-agent 家族；
-    // profile=3 预留给未来专用性能监视器固件 (hw-monitor)
+    // 根据 GET_CAPS.profile 自动识别固件家族与具体形态：
+    // profile=1 -> clock-agent-frames, profile=2 -> clock-agent-proc, profile=3 -> hw-monitor
+    let detected_app_id = match &caps {
+        Some(c) if c.profile == 1 => Some("clock-agent-frames".to_string()),
+        Some(c) if c.profile == 2 => Some("clock-agent-proc".to_string()),
+        Some(c) if c.profile == 3 => Some("hw-monitor".to_string()),
+        _ => None,
+    };
     let detected_profile = match &caps {
         Some(c) if c.profile == 3 => "hw-monitor".to_string(),
         _ => "clock-agent".to_string(),
     };
 
-    let fw_major = (hello.fw_ver >> 16) & 0xFF;
-    let fw_minor = (hello.fw_ver >> 8) & 0xFF;
-    let fw_patch = hello.fw_ver & 0xFF;
+    let installed_build_ver = if mode == "boot" {
+        hello.installed_app_ver
+    } else if hello.installed_app_ver != 0 {
+        hello.installed_app_ver
+    } else {
+        hello.fw_ver
+    };
+    let display_ver = if mode == "boot" {
+        hello.boot_ver
+    } else {
+        installed_build_ver
+    };
+    let fw_major = (display_ver >> 16) & 0xFF;
+    let fw_minor = (display_ver >> 8) & 0xFF;
+    let fw_patch = display_ver & 0xFF;
     let firmware_label = if mode == "boot" {
         format!("Bootloader v{fw_major}.{fw_minor}.{fw_patch}")
     } else {
-        format!("{detected_profile} v{fw_major}.{fw_minor}.{fw_patch}")
+        format!(
+            "{} v{fw_major}.{fw_minor}.{fw_patch}",
+            detected_app_id.as_deref().unwrap_or(&detected_profile)
+        )
     };
 
     ConnectedDeviceSnapshot {
         port_name: port_name.to_string(),
         uid_hex: hello.uid_hex.clone(),
         mode,
+        board_id,
         detected_profile,
+        detected_app_id,
+        installed_build_ver,
         board_name,
         board_resolution,
         firmware_label,

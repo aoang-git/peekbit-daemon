@@ -1,6 +1,6 @@
 [package]
 name = "peekbit-daemon"
-version = "0.1.7"
+version = "0.1.8"
 description = "PeekBit 轻量化常驻后台与系统托盘伴侣"
 authors = ["PeekBit"]
 edition = "2021"
@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+cosmic-text = "0.12"
 directories = "6"
 open = "5"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

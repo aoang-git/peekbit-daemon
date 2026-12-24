@@ -27,7 +27,17 @@ export function filterTextByFontCharset(
   entry: DeviceFontCharsetEntry | null,
   supportsUtf8: boolean,
   maxBytes: number,
+  allowAnyUnicode = false,
 ): { value: string; blocked: string[] } {
+  if (allowAnyUnicode) {
+    // 像素画布模式：支持任意字符与 Emoji，仅按合理展示字符长度上限裁剪（不锁死本机字库）
+    const maxChars = Math.max(16, maxBytes);
+    const chars = Array.from(raw).filter((ch) => {
+      const cp = ch.codePointAt(0) ?? 0;
+      return cp >= 0x20 && cp !== 0x7f;
+    });
+    return { value: chars.slice(0, maxChars).join(''), blocked: [] };
+  }
   let out = '';
   let usedBytes = 0;
   const blockedSet = new Set<string>();
@@ -54,7 +64,15 @@ export function validateTextByFontCharset(
   entry: DeviceFontCharsetEntry | null,
   supportsUtf8: boolean,
   maxBytes: number,
+  allowAnyUnicode = false,
 ): string | null {
+  if (allowAnyUnicode) {
+    const maxChars = Math.max(16, maxBytes);
+    if (Array.from(raw).length > maxChars) {
+      return `最多 ${maxChars} 个字符`;
+    }
+    return null;
+  }
   if (utf8ByteLen(raw) > maxBytes) {
     return `最多 ${maxBytes} 字节`;
   }

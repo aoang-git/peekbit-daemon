@@ -24,6 +24,7 @@ pub mod cmd {
     pub const SET_DEVICE_SETTINGS: u8 = 0x38;
     pub const GET_FACE_CATALOG: u8 = 0x41;
     pub const FACE_PLAY: u8 = 0x43;
+    pub const GET_CLOCK_STYLE: u8 = 0x50;
     pub const GET_TAG_COLOR_PROFILE: u8 = 0x52;
     pub const SET_TAG_COLOR_PROFILE: u8 = 0x53;
     pub const GET_BRIGHTNESS: u8 = 0x54;
@@ -37,11 +38,21 @@ pub mod cmd {
     pub const GET_FONT_CHARSET: u8 = 0x5E;
     pub const STATUS_SET: u8 = 0x60;
     pub const STATUS_CLEAR: u8 = 0x61;
+    pub const CANVAS_BEGIN: u8 = 0x64;
+    pub const CANVAS_WRITE: u8 = 0x65;
+    pub const CANVAS_COMMIT: u8 = 0x66;
+    pub const CANVAS_CLEAR: u8 = 0x67;
     pub const RESOURCE_INFO: u8 = 0x70;
     pub const RESOURCE_READ: u8 = 0x75;
 }
 
+pub const FEATURE_SGPK3_SFNT2: u32 = 1 << 11;
+pub const FEATURE_AGENT_GROUP_V2: u32 = 1 << 13;
+pub const FEATURE_PERSIST_TAGS: u32 = 1 << 14;
 pub const FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM: u32 = 1 << 15;
+pub const FEATURE_OFFLINE_DIM: u32 = 1 << 16;
+pub const FEATURE_BOTTOM_CANVAS: u32 = 1 << 17;
+pub const FEATURE_BOTTOM_CANVAS_FLASH_PERSIST: u32 = 1 << 18;
 
 /// 过滤为合法 BMP UTF-8（保留可打印 ASCII 0x20..=0x7E 与 >= U+00A0 的 BMP 字符），按字符边界截断至 max_bytes。
 pub fn sanitize_utf8_bmp_bytes(text: &str, max_bytes: usize) -> Vec<u8> {
@@ -136,6 +147,9 @@ pub struct DeviceCaps {
     pub height: u16,
     pub max_payload: u16,
     pub features: u32,
+    pub features_hi: u32,
+    pub bottom_canvas_max_bytes: u16,
+    pub bottom_canvas_formats: u8,
     pub lease_min_ms: u16,
     pub lease_max_ms: u16,
     pub lease_default_ms: u16,
@@ -317,6 +331,9 @@ pub fn parse_caps_response(data: &[u8]) -> Result<DeviceCaps, ProtocolError> {
         height: rd_u16(4, 142),
         max_payload: rd_u16(6, 260),
         features: rd_u32(18, 0),
+        features_hi: rd_u32(40, 0),
+        bottom_canvas_max_bytes: rd_u16(44, 0),
+        bottom_canvas_formats: if data.len() > 46 { data[46] } else { 0 },
         lease_min_ms: rd_u16(30, 3000),
         lease_max_ms: rd_u16(32, 30000),
         lease_default_ms: rd_u16(34, 10000),
@@ -1058,6 +1075,89 @@ pub fn parse_font_charset_response(data: &[u8]) -> Result<FontCharsetPage, Proto
     })
 }
 
+/// 0x50 GET_CLOCK_STYLE（9 B -> card_enabled）
+pub fn parse_clock_style_card_enabled(data: &[u8]) -> Option<bool> {
+    if data.len() < 3 {
+        return None;
+    }
+    Some(data[2] != 0)
+}
+
+/// 0x64 CANVAS_BEGIN（24 B，带 flags：bit0=PERSIST_FLASH, bit1=COMPOSITE_LOCAL）
+#[allow(clippy::too_many_arguments)]
+pub fn build_canvas_begin_payload_with_flags(
+    target: u8,
+    format: u8,
+    flags: u8,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    ttl_sec: u16,
+    total_bytes: u16,
+    crc32c_val: u32,
+    bind_id: u32,
+) -> [u8; 24] {
+    let mut out = [0u8; 24];
+    out[0] = target;
+    out[1] = format;
+    out[2] = flags;
+    out[3] = 0;
+    out[4..6].copy_from_slice(&x.to_le_bytes());
+    out[6..8].copy_from_slice(&y.to_le_bytes());
+    out[8..10].copy_from_slice(&w.to_le_bytes());
+    out[10..12].copy_from_slice(&h.to_le_bytes());
+    out[12..14].copy_from_slice(&ttl_sec.to_le_bytes());
+    out[14..16].copy_from_slice(&total_bytes.to_le_bytes());
+    out[16..20].copy_from_slice(&crc32c_val.to_le_bytes());
+    out[20..24].copy_from_slice(&bind_id.to_le_bytes());
+    out
+}
+
+/// 0x64 CANVAS_BEGIN（24 B，flags=0）
+#[allow(clippy::too_many_arguments)]
+pub fn build_canvas_begin_payload(
+    target: u8,
+    format: u8,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    ttl_sec: u16,
+    total_bytes: u16,
+    crc32c_val: u32,
+    bind_id: u32,
+) -> [u8; 24] {
+    build_canvas_begin_payload_with_flags(
+        target,
+        format,
+        0,
+        x,
+        y,
+        w,
+        h,
+        ttl_sec,
+        total_bytes,
+        crc32c_val,
+        bind_id,
+    )
+}
+
+/// 0x65 CANVAS_WRITE（4 + N B）
+pub fn build_canvas_write_payload(target: u8, flags: u8, offset: u16, chunk: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + chunk.len());
+    out.push(target);
+    out.push(flags);
+    out.extend_from_slice(&offset.to_le_bytes());
+    out.extend_from_slice(chunk);
+    out
+}
+
+/// 0x67 CANVAS_CLEAR（1 B）
+pub fn build_canvas_clear_payload(target: u8) -> [u8; 1] {
+    [target]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1178,5 +1278,73 @@ mod tests {
         let custom = build_set_device_settings_payload(&dev, 0xAABB_CCDD);
         assert_eq!(custom[5], 2);
         assert_eq!(&custom[9..13], &0xAABB_CCDDu32.to_le_bytes());
+    }
+
+    #[test]
+    fn canvas_golden_vectors_seq11_to_seq13_match_spec() {
+        let begin_payload = build_canvas_begin_payload(0, 1, 10, 10, 4, 2, 30, 12, 0x14B9_195C, 0);
+        let wire11 = encode_wire_frame(cmd::CANVAS_BEGIN, 11, &begin_payload).unwrap();
+        assert_eq!(
+            wire11,
+            hex_to_bytes("07 55 46 57 31 64 0B 02 18 01 02 01 01 02 0A 02 0A 02 04 02 02 02 1E 02 0C 05 5C 19 B9 14 01 01 01 05 0E 78 67 7E 00")
+        );
+
+        let body: [u8; 12] = [
+            0x02, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x82, 0x01,
+        ];
+        let write_payload = build_canvas_write_payload(0, 0x01, 0, &body);
+        let wire12 = encode_wire_frame(cmd::CANVAS_WRITE, 12, &write_payload).unwrap();
+        assert_eq!(
+            wire12,
+            hex_to_bytes("07 55 46 57 31 65 0C 02 10 01 02 01 01 02 02 01 01 05 FF FF FF FF 01 07 82 01 C6 26 C3 6F 00")
+        );
+
+        let clear_payload = build_canvas_clear_payload(0xFF);
+        let wire13 = encode_wire_frame(cmd::CANVAS_CLEAR, 13, &clear_payload).unwrap();
+        assert_eq!(
+            wire13,
+            hex_to_bytes("07 55 46 57 31 67 0D 02 01 06 FF 20 84 5A EC 00")
+        );
+
+        let begin_flash =
+            build_canvas_begin_payload_with_flags(0, 1, 0x03, 0, 0, 4, 2, 0, 12, 0x14B9_195C, 0);
+        let wire14 = encode_wire_frame(cmd::CANVAS_BEGIN, 14, &begin_flash).unwrap();
+        assert_eq!(
+            wire14,
+            hex_to_bytes("07 55 46 57 31 64 0E 02 18 01 03 01 03 01 01 01 01 02 04 02 02 01 01 02 0C 05 5C 19 B9 14 01 01 01 05 7B C7 43 3F 00")
+        );
+
+        let clear_flash = build_canvas_clear_payload(0x02);
+        let wire15 = encode_wire_frame(cmd::CANVAS_CLEAR, 15, &clear_flash).unwrap();
+        assert_eq!(
+            wire15,
+            hex_to_bytes("07 55 46 57 31 67 0F 02 01 06 02 DE 78 3E D0 00")
+        );
+    }
+
+    #[test]
+    fn parse_caps_supports_legacy_40b_and_extended_48b() {
+        let mut legacy = vec![0u8; 40];
+        legacy[0] = 1; // version
+        legacy[1] = 2; // profile = PROC
+        legacy[2..4].copy_from_slice(&428u16.to_le_bytes());
+        legacy[4..6].copy_from_slice(&142u16.to_le_bytes());
+        legacy[18..22].copy_from_slice(&0x0000_FFFFu32.to_le_bytes());
+        let c40 = parse_caps_response(&legacy).unwrap();
+        assert_eq!(c40.profile, 2);
+        assert_eq!(c40.features, 0x0000_FFFF);
+        assert_eq!(c40.bottom_canvas_max_bytes, 0);
+        assert_eq!(c40.features & FEATURE_BOTTOM_CANVAS, 0);
+
+        let mut ext = legacy.clone();
+        ext.resize(48, 0);
+        ext[18..22].copy_from_slice(&0x0003_FFFFu32.to_le_bytes());
+        ext[44..46].copy_from_slice(&6144u16.to_le_bytes());
+        ext[46] = 0x03;
+        let c48 = parse_caps_response(&ext).unwrap();
+        assert_ne!(c48.features & FEATURE_OFFLINE_DIM, 0);
+        assert_ne!(c48.features & FEATURE_BOTTOM_CANVAS, 0);
+        assert_eq!(c48.bottom_canvas_max_bytes, 6144);
+        assert_eq!(c48.bottom_canvas_formats, 0x03);
     }
 }

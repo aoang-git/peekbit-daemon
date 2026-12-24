@@ -253,6 +253,17 @@ export interface RuntimeCapabilityItem {
   limitations: string[];
 }
 
+export interface BottomCanvasFontsConfig {
+  cjkFontFamily: string;
+  asciiFontFamily: string;
+}
+
+export interface SystemFontItem {
+  family: string;
+  label: string;
+  builtin: boolean;
+}
+
 export interface DaemonConfig {
   schemaVersion: 1;
   device: {
@@ -316,6 +327,7 @@ export interface DaemonConfig {
     allowedOrigins: string[];
   };
   registry?: RegistryConfig;
+  bottomCanvasFonts?: BottomCanvasFontsConfig;
 }
 
 export interface HardwareDisplaySettings {
@@ -480,6 +492,25 @@ export interface DeviceFontCharsetInfo {
   statusFont: DeviceFontCharsetEntry | null;
 }
 
+export interface MissingFeatureItem {
+  code: string;
+  label: string;
+}
+
+export interface FirmwareCompatibilityReport {
+  status: 'disconnected' | 'bootloader' | 'ok' | 'partial' | 'incompatible' | string;
+  boardId: string;
+  detectedAppId: string | null;
+  installedVersion: string | null;
+  supportsOfflineDim: boolean;
+  supportsBottomCanvas: boolean;
+  supportsOfflineCanvasPersist: boolean;
+  bottomCanvasMaxBytes: number;
+  missingRequired: MissingFeatureItem[];
+  missingRecommended: MissingFeatureItem[];
+  studioUpgradeUrl: string;
+}
+
 export interface DaemonRuntimeSummary {
   daemonVersion: string;
   deviceConnected: boolean;
@@ -494,6 +525,7 @@ export interface DaemonRuntimeSummary {
   portName: string | null;
   uid: string | null;
   firmwareLabel: string | null;
+  firmwareCompatibility?: FirmwareCompatibilityReport;
   agentRuntimeConnected: boolean;
   agentRuntimeEpoch: string | null;
   activeAgentLabel: string | null;

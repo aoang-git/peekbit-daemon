@@ -18,7 +18,7 @@ use crate::device::{ConnectedDeviceSnapshot, DeviceManager, HardwareFaceResource
 use crate::ingress::AgentIngressManager;
 use crate::protocol::ufw1::{
     hex_to_rgb565, normalize_face_wire_id, StatusChipSpec, StatusSetV2Params,
-    FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM,
+    FEATURE_BOTTOM_CANVAS, FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM,
 };
 
 const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -629,25 +629,50 @@ impl AgentArbitratorPipeline {
             .as_ref()
             .map(|c| (c.features & FEATURE_UTF8_CHARSET_AND_AGENT_CUSTOM) != 0)
             .unwrap_or(false);
+        let supports_bottom_canvas = dev_snap
+            .caps
+            .as_ref()
+            .map(|c| (c.features & FEATURE_BOTTOM_CANVAS) != 0 && c.bottom_canvas_max_bytes >= 512)
+            .unwrap_or(false);
 
         match decision {
             Some(win) => {
-                let chip0_text = format_source_label_with_steps(
-                    &win.profile.label,
-                    win.action_steps,
-                    win.show_action_steps,
-                    &win.action_steps_prefix,
-                    &win.action_steps_suffix,
-                    28,
-                );
+                let chip0_text = if supports_bottom_canvas {
+                    format_source_label_with_steps_unicode(
+                        &win.profile.label,
+                        win.action_steps,
+                        win.show_action_steps,
+                        &win.action_steps_prefix,
+                        &win.action_steps_suffix,
+                    )
+                } else {
+                    format_source_label_with_steps(
+                        &win.profile.label,
+                        win.action_steps,
+                        win.show_action_steps,
+                        &win.action_steps_prefix,
+                        &win.action_steps_suffix,
+                        28,
+                    )
+                };
                 let elapsed_label = format_elapsed_chip_text(win.elapsed_sec);
-                let parallel_label = format_parallel_chip_text(
-                    win.show_parallel_count,
-                    win.show_parallel_when_single,
-                    &win.parallel_count_prefix,
-                    &win.parallel_count_suffix,
-                    win.parallel_active_count,
-                );
+                let parallel_label = if supports_bottom_canvas {
+                    format_parallel_chip_text_unicode(
+                        win.show_parallel_count,
+                        win.show_parallel_when_single,
+                        &win.parallel_count_prefix,
+                        &win.parallel_count_suffix,
+                        win.parallel_active_count,
+                    )
+                } else {
+                    format_parallel_chip_text(
+                        win.show_parallel_count,
+                        win.show_parallel_when_single,
+                        &win.parallel_count_prefix,
+                        &win.parallel_count_suffix,
+                        win.parallel_active_count,
+                    )
+                };
                 let chips_sig = format!(
                     "{}|{}|{}",
                     chip0_text,
@@ -688,6 +713,7 @@ impl AgentArbitratorPipeline {
                     status_instance_id,
                     lease_ms,
                     supports_custom_agent,
+                    supports_bottom_canvas,
                     Some(&hw_faces),
                 );
 
@@ -1407,6 +1433,39 @@ fn resolve_lease_and_renew(snap: &ConnectedDeviceSnapshot) -> (u16, u16) {
     (15000, 4000)
 }
 
+/// 像素画布模式：保留完整 Unicode（含 Emoji），不截断为 BMP 28 B
+pub fn format_source_label_with_steps_unicode(
+    base_label: &str,
+    action_steps: u32,
+    show_action_steps: bool,
+    steps_prefix: &str,
+    steps_suffix: &str,
+) -> String {
+    let base = base_label.trim();
+    let fallback = if base.is_empty() { "Agent" } else { base };
+    if !show_action_steps || action_steps == 0 {
+        return fallback.to_string();
+    }
+    format!("{fallback}{steps_prefix}{action_steps}{steps_suffix}")
+}
+
+/// 像素画布模式：保留完整 Unicode（含 Emoji）
+pub fn format_parallel_chip_text_unicode(
+    show_parallel_count: bool,
+    show_parallel_when_single: bool,
+    prefix: &str,
+    suffix: &str,
+    parallel_active_count: usize,
+) -> Option<String> {
+    if !show_parallel_count || parallel_active_count == 0 {
+        return None;
+    }
+    if !show_parallel_when_single && parallel_active_count < 2 {
+        return None;
+    }
+    Some(format!("{prefix}{parallel_active_count}{suffix}"))
+}
+
 /// 格式化来源胶囊文本：来源名 + 可选追加执行步数（自定义前缀/后缀，按 UTF-8 字符边界安全截断）
 pub fn format_source_label_with_steps(
     base_label: &str,
@@ -1506,6 +1565,7 @@ fn build_status_params(
     status_instance_id: u32,
     lease_ms: u16,
     supports_custom_agent: bool,
+    supports_bottom_canvas: bool,
     hw_faces: Option<&HardwareFaceResources>,
 ) -> StatusSetV2Params {
     let state_rule = win.profile.states.get(win.state.as_key());
@@ -1560,7 +1620,7 @@ fn build_status_params(
         _ => None,
     };
 
-    let (custom_title, custom_chips) = if supports_custom_agent {
+    let (custom_title, custom_chips) = if supports_custom_agent || supports_bottom_canvas {
         let title = state_rule
             .and_then(|r| r.custom_title.as_deref())
             .map(str::trim)
@@ -1570,14 +1630,24 @@ fn build_status_params(
         let (c_bg, c_fg) = chip_style.unwrap_or((0x2124, 0xFFFF));
         let dot_accent = dot_rgb565.unwrap_or_else(|| hex_to_rgb565(bar_hex));
         let clock_accent = if chip_style.is_some() { c_fg } else { 0xA514 };
-        let chip0_text = format_source_label_with_steps(
-            &win.profile.label,
-            win.action_steps,
-            win.show_action_steps,
-            &win.action_steps_prefix,
-            &win.action_steps_suffix,
-            28,
-        );
+        let chip0_text = if supports_bottom_canvas {
+            format_source_label_with_steps_unicode(
+                &win.profile.label,
+                win.action_steps,
+                win.show_action_steps,
+                &win.action_steps_prefix,
+                &win.action_steps_suffix,
+            )
+        } else {
+            format_source_label_with_steps(
+                &win.profile.label,
+                win.action_steps,
+                win.show_action_steps,
+                &win.action_steps_prefix,
+                &win.action_steps_suffix,
+                28,
+            )
+        };
         let mut chips = vec![
             StatusChipSpec {
                 icon_kind: 1, // dot
@@ -1594,13 +1664,24 @@ fn build_status_params(
                 text: format_elapsed_chip_text(win.elapsed_sec),
             },
         ];
-        if let Some(parallel_text) = format_parallel_chip_text(
-            win.show_parallel_count,
-            win.show_parallel_when_single,
-            &win.parallel_count_prefix,
-            &win.parallel_count_suffix,
-            win.parallel_active_count,
-        ) {
+        let parallel_opt = if supports_bottom_canvas {
+            format_parallel_chip_text_unicode(
+                win.show_parallel_count,
+                win.show_parallel_when_single,
+                &win.parallel_count_prefix,
+                &win.parallel_count_suffix,
+                win.parallel_active_count,
+            )
+        } else {
+            format_parallel_chip_text(
+                win.show_parallel_count,
+                win.show_parallel_when_single,
+                &win.parallel_count_prefix,
+                &win.parallel_count_suffix,
+                win.parallel_active_count,
+            )
+        };
+        if let Some(parallel_text) = parallel_opt {
             chips.push(StatusChipSpec {
                 icon_kind: 0, // none
                 bg_rgb565: c_bg,

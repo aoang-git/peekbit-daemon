@@ -2,12 +2,14 @@ pub mod alerts;
 pub mod autostart;
 pub mod bridge;
 pub mod collectors;
+pub mod compat;
 pub mod config;
 pub mod device;
 pub mod ingress;
 pub mod pipelines;
 pub mod protocol;
 pub mod registry;
+pub mod renderer;
 pub mod script_engine;
 pub mod state;
 pub mod tray;
@@ -735,6 +737,17 @@ fn open_studio_url() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_studio_upgrade_url(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let summary = state.get_summary();
+    let url = if summary.firmware_compatibility.studio_upgrade_url.is_empty() {
+        STUDIO_URL.to_string()
+    } else {
+        summary.firmware_compatibility.studio_upgrade_url
+    };
+    open::that(&url).map_err(|e| format!("无法打开浏览器: {e}"))
+}
+
+#[tauri::command]
 fn window_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
 }
@@ -823,6 +836,86 @@ async fn uninstall_runtime(
     updater::uninstall_runtime(&app, &app_state).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FooterChipPreviewInput {
+    text: String,
+    bg_color: String,
+    fg_color: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentChipPreviewInput {
+    icon_kind: u8,
+    bg_color: String,
+    fg_color: String,
+    accent_color: String,
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentCanvasPreviewInput {
+    title: String,
+    title_top_color: String,
+    title_bottom_color: String,
+    bar_color: String,
+    card_mode_enabled: Option<bool>,
+    chips: Vec<AgentChipPreviewInput>,
+}
+
+#[tauri::command]
+fn list_system_fonts() -> Vec<renderer::SystemFontItem> {
+    renderer::list_available_fonts()
+}
+
+/// 生成 1:1 实机 RGB565 量化后的主页底栏预览图（428×42 无损 BMP Data URL）
+#[tauri::command]
+fn preview_home_canvas_image(chips: Vec<FooterChipPreviewInput>) -> String {
+    let specs: Vec<renderer::FooterChipRenderSpec> = chips
+        .into_iter()
+        .map(|c| renderer::FooterChipRenderSpec {
+            text: c.text,
+            bg_rgb: renderer::hex_to_rgb8(&c.bg_color),
+            fg_rgb: renderer::hex_to_rgb8(&c.fg_color),
+        })
+        .collect();
+    let rgba = renderer::render_home_footer_rgba(&specs);
+    renderer::render_quantized_preview_data_url(&rgba, 6144)
+}
+
+/// 生成 1:1 实机 RGB565 量化后的 Agent 状态底栏预览图（428×42 无损 BMP Data URL）
+#[tauri::command]
+fn preview_agent_canvas_image(
+    state: State<'_, Arc<AppState>>,
+    input: AgentCanvasPreviewInput,
+) -> String {
+    let card_mode = input.card_mode_enabled.unwrap_or_else(|| {
+        state.device.cached_clock_card_enabled()
+    });
+    let spec = renderer::AgentBottomRenderSpec {
+        title: input.title,
+        title_top_rgb: renderer::hex_to_rgb8(&input.title_top_color),
+        title_bottom_rgb: renderer::hex_to_rgb8(&input.title_bottom_color),
+        bar_rgb: renderer::hex_to_rgb8(&input.bar_color),
+        card_mode_enabled: card_mode,
+        chips: input
+            .chips
+            .into_iter()
+            .map(|c| renderer::AgentChipRenderSpec {
+                icon_kind: c.icon_kind,
+                bg_rgb: renderer::hex_to_rgb8(&c.bg_color),
+                fg_rgb: renderer::hex_to_rgb8(&c.fg_color),
+                accent_rgb: renderer::hex_to_rgb8(&c.accent_color),
+                text: c.text,
+            })
+            .collect(),
+    };
+    let rgba = renderer::render_agent_bottom_rgba(&spec);
+    renderer::render_quantized_preview_data_url(&rgba, 6144)
+}
+
 #[tauri::command]
 fn window_close_destroy(
     state: State<'_, Arc<AppState>>,
@@ -897,6 +990,10 @@ pub fn run() {
             install_or_update_runtime,
             uninstall_runtime,
             open_studio_url,
+            open_studio_upgrade_url,
+            list_system_fonts,
+            preview_home_canvas_image,
+            preview_agent_canvas_image,
             window_minimize,
             window_toggle_maximize,
             window_close_destroy,

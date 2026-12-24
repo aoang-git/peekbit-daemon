@@ -31,6 +31,36 @@ pub struct DaemonConfig {
     pub bridge: BridgeConfig,
     #[serde(default)]
     pub registry: RegistryConfig,
+    #[serde(default)]
+    pub bottom_canvas_fonts: BottomCanvasFontsConfig,
+}
+
+fn default_cjk_font_family() -> String {
+    "ZCOOL KuaiLe".to_string()
+}
+
+fn default_ascii_font_family() -> String {
+    "Quantico".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BottomCanvasFontsConfig {
+    /// 中文与非 ASCII 字符优先选用字体（空串表示直接使用系统默认字体）
+    #[serde(default = "default_cjk_font_family")]
+    pub cjk_font_family: String,
+    /// ASCII（英文、数字与常用半角符号）优先选用字体（空串表示直接使用系统默认字体）
+    #[serde(default = "default_ascii_font_family")]
+    pub ascii_font_family: String,
+}
+
+impl Default for BottomCanvasFontsConfig {
+    fn default() -> Self {
+        Self {
+            cjk_font_family: default_cjk_font_family(),
+            ascii_font_family: default_ascii_font_family(),
+        }
+    }
 }
 
 fn default_registry_primary_url() -> String {
@@ -799,6 +829,7 @@ impl Default for DaemonConfig {
                 ],
             },
             registry: RegistryConfig::default(),
+            bottom_canvas_fonts: BottomCanvasFontsConfig::default(),
         }
     }
 }
@@ -818,8 +849,8 @@ fn is_valid_utf8_label(label: &str, max_bytes: usize) -> bool {
     let mut has_visible = false;
     for ch in label.chars() {
         let cp = ch as u32;
-        let ok = (0x20..=0x7E).contains(&cp)
-            || ((0x00A0..=0xFFFF).contains(&cp) && !(0xD800..=0xDFFF).contains(&cp));
+        // 允许全部可打印 ASCII 与合法非控制 Unicode（含中文、日韩文、扩展符号与全平面 Emoji）
+        let ok = (0x20..=0x7E).contains(&cp) || cp >= 0x00A0;
         if !ok {
             return false;
         }
@@ -832,13 +863,12 @@ fn is_valid_utf8_label(label: &str, max_bytes: usize) -> bool {
 
 fn is_valid_ascii_affix(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() > 18 {
+    if bytes.len() > 32 {
         return false;
     }
     value.chars().all(|ch| {
         let cp = ch as u32;
-        (0x20..=0x7E).contains(&cp)
-            || ((0x00A0..=0xFFFF).contains(&cp) && !(0xD800..=0xDFFF).contains(&cp))
+        (0x20..=0x7E).contains(&cp) || cp >= 0x00A0
     })
 }
 
@@ -906,9 +936,9 @@ impl DaemonConfig {
                     "无效的 Agent ID: {agent_id}"
                 )));
             }
-            if !is_valid_utf8_label(&profile.label, 16) {
+            if !is_valid_utf8_label(&profile.label, 64) {
                 return Err(ConfigError::Validation(format!(
-                    "Agent [{agent_id}] 的显示名称不能为空且不能超过 16 字节"
+                    "Agent [{agent_id}] 的显示名称不能为空且不能超过 64 字节"
                 )));
             }
             if !is_hex_color(&profile.dot_color) {
@@ -1202,12 +1232,12 @@ mod tests {
     fn validates_utf8_and_rejects_invalid_agent_label() {
         let mut cfg = DaemonConfig::default();
         if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
-            p.label = "中文名称".to_string(); // 12 B UTF-8 <= 16 B
+            p.label = "🚀 日本語テスト".to_string(); // 支持全平面 Unicode 与 Emoji
         }
         assert!(cfg.validate().is_ok());
 
         if let Some(p) = cfg.agent_runtime.agent_profiles.get_mut("claude") {
-            p.label = "超过十六字节的中文名称".to_string(); // > 16 B
+            p.label = "超".repeat(25); // 75 B > 64 B
         }
         assert!(cfg.validate().is_err());
 

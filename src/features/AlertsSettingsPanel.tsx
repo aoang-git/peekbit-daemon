@@ -119,6 +119,8 @@ export function AlertsSettingsPanel({
   const [hwFaces, setHwFaces] = useState<HardwareFaceResources | null>(null);
   const [hwFacesLoading, setHwFacesLoading] = useState(false);
   const [fontCharset, setFontCharset] = useState<DeviceFontCharsetInfo | null>(null);
+  const supportsBottomCanvas =
+    !summary.deviceConnected || Boolean(summary.firmwareCompatibility?.supportsBottomCanvas);
 
   useEffect(() => {
     let active = true;
@@ -973,9 +975,11 @@ export function AlertsSettingsPanel({
                               type="text"
                               value={rule.tagText ?? ''}
                               placeholder={
-                                fontCharset?.supportsUtf8AndCustomAgent
-                                  ? '输入提醒文字（支持中英文与常用符号）'
-                                  : '输入提醒文字（仅支持英文、数字和符号）'
+                                supportsBottomCanvas
+                                  ? '输入提醒文字（支持任意字符与 Emoji）'
+                                  : fontCharset?.supportsUtf8AndCustomAgent
+                                    ? '输入提醒文字（支持中英文与常用符号）'
+                                    : '输入提醒文字（仅支持英文、数字和符号）'
                               }
                               onChange={(e) =>
                                 updateReminder(rule.id, (r) => ({
@@ -986,6 +990,7 @@ export function AlertsSettingsPanel({
                                       fontCharset?.labelFont ?? null,
                                       Boolean(fontCharset?.supportsUtf8AndCustomAgent),
                                       40,
+                                      supportsBottomCanvas,
                                     ).value || null,
                                 }))
                               }

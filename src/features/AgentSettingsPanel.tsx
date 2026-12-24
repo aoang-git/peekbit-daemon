@@ -60,6 +60,7 @@ import {
   onRuntimeManageProgress,
   openAgentRuntimeDir,
   playBuzzerPreset,
+  previewAgentCanvasImage,
   previewAgentStatus,
   previewHardwareFace,
   reconnectAgentRuntime,
@@ -241,6 +242,9 @@ export function AgentSettingsPanel({
   onUpdateConfig,
 }: AgentSettingsPanelProps) {
   const profiles = config.agentRuntime.agentProfiles;
+  // 仅当明确连接到不支持像素画布的旧固件时，才按旧本机字库拦截输入；未连接或新版固件一律放开任意字符/Emoji
+  const supportsBottomCanvas =
+    !summary.deviceConnected || Boolean(summary.firmwareCompatibility?.supportsBottomCanvas);
   const configuredOrder = config.agentRuntime.agentOrder ?? [];
   const sortedIds = [
     ...configuredOrder.filter((id) => id in profiles),
@@ -320,6 +324,7 @@ export function AgentSettingsPanel({
   const [previewPlayingId, setPreviewPlayingId] = useState<number | null>(null);
   const [statusPreviewBusy, setStatusPreviewBusy] = useState(false);
   const [statusPreviewSent, setStatusPreviewSent] = useState(false);
+  const [agentPixelPreviewUrl, setAgentPixelPreviewUrl] = useState<string | null>(null);
 
   // Agent_Status_Runtime 实时连接与配置入口状态
   const [ingress, setIngress] = useState<AgentIngressSnapshot | null>(null);
@@ -966,8 +971,9 @@ export function AgentSettingsPanel({
     const cleanLabel = filterTextByFontCharset(
       spec.label.trim() || cleanId,
       fontCharset?.labelFont ?? null,
-      Boolean(fontCharset?.supportsUtf8AndCustomAgent),
+      Boolean(fontCharset?.supportsUtf8AndCustomAgent) || supportsBottomCanvas,
       16,
+      supportsBottomCanvas,
     ).value;
     if (!cleanId || !cleanLabel || cleanId in profiles) return;
 
@@ -1319,7 +1325,8 @@ export function AgentSettingsPanel({
   const stateTabMeta = STATE_TABS.find((t) => t.key === activeStateKey) ?? STATE_TABS[0];
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
   const displayStateTitle = currentStateRule.customTitle?.trim() || stateTabMeta.label;
-  const supportsUtf8Charset = Boolean(fontCharset?.supportsUtf8AndCustomAgent);
+  const supportsUtf8Charset =
+    Boolean(fontCharset?.supportsUtf8AndCustomAgent) || supportsBottomCanvas;
   const showActionSteps = config.agentRuntime.showActionSteps ?? true;
   const actionStepsPrefix = config.agentRuntime.actionStepsPrefix ?? ' [';
   const actionStepsSuffix = config.agentRuntime.actionStepsSuffix ?? ']';
@@ -1357,6 +1364,92 @@ export function AgentSettingsPanel({
       setParallelPrefixDraft(parallelCountPrefix);
     }
   }, [parallelCountPrefix]);
+
+  // 1:1 实机 RGB565 像素预览（防抖 180ms 调用 Rust 渲染器）
+  const previewTitleText = currentStateRule.customTitle?.trim() || stateTabMeta.label;
+  const previewTitleTop = currentStateRule.textTopColor || '#FFFFFF';
+  const previewTitleBottom = currentStateRule.textBottomColor || '#A8D8FF';
+  const previewBarHex = currentStateRule.barColor || stateTabMeta.defaultBar;
+  const previewSrcLabel = isGlobalSelected ? 'Global' : selectedProfile?.label || 'Agent';
+  const previewDotHex =
+    (selectedProfile?.dotFollowBarColor ?? true)
+      ? previewBarHex
+      : selectedProfile?.dotColor || '#0EA5E9';
+  const previewChipBg = selectedProfile?.chipBgColor ?? '#2A384C';
+  const previewChipFg = selectedProfile?.chipFgColor ?? '#F8FAFC';
+  const previewTimerBg = selectedProfile?.timerChipBgColor ?? previewChipBg;
+  const previewTimerFg = selectedProfile?.timerChipFgColor ?? previewChipFg;
+  const previewParallelBg = selectedProfile?.parallelChipBgColor ?? previewChipBg;
+  const previewParallelFg = selectedProfile?.parallelChipFgColor ?? previewChipFg;
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      const srcText = showActionSteps
+        ? `${previewSrcLabel}${actionStepsPrefix}3${actionStepsSuffix}`
+        : previewSrcLabel;
+      const chips = [
+        {
+          iconKind: 1,
+          bgColor: previewChipBg,
+          fgColor: previewChipFg,
+          accentColor: previewDotHex,
+          text: srcText,
+        },
+        {
+          iconKind: 2,
+          bgColor: previewTimerBg,
+          fgColor: previewTimerFg,
+          accentColor: previewTimerFg,
+          text: '42s',
+        },
+      ];
+      if (supportsUtf8Charset && showParallelCount) {
+        chips.push({
+          iconKind: 0,
+          bgColor: previewParallelBg,
+          fgColor: previewParallelFg,
+          accentColor: previewParallelFg,
+          text: `${parallelCountPrefix}3${parallelCountSuffix}`,
+        });
+      }
+      void previewAgentCanvasImage({
+        title: previewTitleText,
+        titleTopColor: previewTitleTop,
+        titleBottomColor: previewTitleBottom,
+        barColor: previewBarHex,
+        chips,
+      })
+        .then((url) => {
+          if (active) setAgentPixelPreviewUrl(url);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    previewTitleText,
+    previewTitleTop,
+    previewTitleBottom,
+    previewBarHex,
+    previewSrcLabel,
+    previewDotHex,
+    previewChipBg,
+    previewChipFg,
+    previewTimerBg,
+    previewTimerFg,
+    previewParallelBg,
+    previewParallelFg,
+    showActionSteps,
+    actionStepsPrefix,
+    actionStepsSuffix,
+    showParallelCount,
+    parallelCountPrefix,
+    parallelCountSuffix,
+    supportsUtf8Charset,
+  ]);
 
   useEffect(() => {
     if (!parallelSuffixComposingRef.current) {
@@ -2035,10 +2128,17 @@ export function AgentSettingsPanel({
                   fontCharset?.labelFont ?? null,
                   supportsUtf8Charset,
                   16,
+                  supportsBottomCanvas,
                 );
                 setNewAgentLabel(value);
               }}
-              placeholder={supportsUtf8Charset ? '副屏显示名（支持中英文）' : '副屏显示名（ASCII）'}
+              placeholder={
+                supportsBottomCanvas
+                  ? '副屏显示名（支持任意文字/Emoji）'
+                  : supportsUtf8Charset
+                    ? '副屏显示名（支持中英文）'
+                    : '副屏显示名（ASCII）'
+              }
               className="mica-btn w-44 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
             />
             <button
@@ -2172,7 +2272,11 @@ export function AgentSettingsPanel({
               <div className="flex min-w-0 items-center gap-2">
                 <label className="text-[12.5px] font-medium text-slate-700">来源显示名</label>
                 <span className="text-[10.5px] text-slate-400">
-                  {supportsUtf8Charset ? '最多 16 字节（支持中英文）' : '最多 16 个英文/数字字符'}
+                  {supportsBottomCanvas
+                    ? '像素画布模式（支持任意文字与 Emoji）'
+                    : supportsUtf8Charset
+                      ? '最多 16 字节（支持中英文）'
+                      : '最多 16 个英文/数字字符'}
                 </span>
               </div>
               <input
@@ -2188,6 +2292,7 @@ export function AgentSettingsPanel({
                     fontCharset?.labelFont ?? null,
                     supportsUtf8Charset,
                     16,
+                    supportsBottomCanvas,
                   );
                   notifyBlockedChars('来源显示名', blocked);
                   setSourceDraft(value);
@@ -2206,6 +2311,7 @@ export function AgentSettingsPanel({
                     fontCharset?.labelFont ?? null,
                     supportsUtf8Charset,
                     16,
+                    supportsBottomCanvas,
                   );
                   notifyBlockedChars('来源显示名', blocked);
                   setSourceDraft(value);
@@ -2482,6 +2588,27 @@ export function AgentSettingsPanel({
                 </button>
               </div>
             </div>
+
+            {agentPixelPreviewUrl && (
+              <div className="mt-2 flex flex-col gap-1 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-600">
+                    实机 1:1 像素输出预览（428×42 RGB565）
+                  </span>
+                  <span className="text-slate-400">
+                    {supportsBottomCanvas ? '与设备屏幕逐像素一致' : '像素画布预览'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-center overflow-hidden rounded-[7px] bg-black p-1">
+                  <img
+                    src={agentPixelPreviewUrl}
+                    alt="Agent 底栏实机像素预览"
+                    className="h-[42px] w-[428px] max-w-full object-contain"
+                    style={{ imageRendering: 'pixelated' }}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* 点击预览元素弹出的配色浮窗 */}
             {activeColorPopover === 'status_text' && (
@@ -2850,6 +2977,7 @@ export function AgentSettingsPanel({
                           fontCharset?.statusFont ?? null,
                           supportsUtf8Charset,
                           24,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('状态显示名', blocked);
                         setTitleDraft(value);
@@ -2869,6 +2997,7 @@ export function AgentSettingsPanel({
                           fontCharset?.statusFont ?? null,
                           supportsUtf8Charset,
                           24,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('状态显示名', blocked);
                         setTitleDraft(value);
@@ -3466,6 +3595,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('步数前缀', blocked);
                         setStepsPrefixDraft(value);
@@ -3485,6 +3615,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('步数前缀', blocked);
                         setStepsPrefixDraft(value);
@@ -3510,6 +3641,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('步数后缀', blocked);
                         setStepsSuffixDraft(value);
@@ -3529,6 +3661,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('步数后缀', blocked);
                         setStepsSuffixDraft(value);
@@ -3609,6 +3742,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('并行前缀', blocked);
                         setParallelPrefixDraft(value);
@@ -3628,6 +3762,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('并行前缀', blocked);
                         setParallelPrefixDraft(value);
@@ -3653,6 +3788,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('并行后缀', blocked);
                         setParallelSuffixDraft(value);
@@ -3672,6 +3808,7 @@ export function AgentSettingsPanel({
                           fontCharset?.labelFont ?? null,
                           supportsUtf8Charset,
                           12,
+                          supportsBottomCanvas,
                         );
                         notifyBlockedChars('并行后缀', blocked);
                         setParallelSuffixDraft(value);

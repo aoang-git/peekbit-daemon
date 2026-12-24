@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Activity,
+  AlertTriangle,
   Bell,
   Bot,
   Clock,
@@ -20,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfigBackupModal } from './components/ConfigBackupModal';
+import { FontFamilyPicker } from './components/FontFamilyPicker';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { WorkspaceBoardCard } from './components/WorkspaceBoardCard';
 import { AgentSettingsPanel } from './features/AgentSettingsPanel';
@@ -38,10 +40,14 @@ import {
   getHardwareFontResources,
   getRuntimeSummary,
   listSerialPorts,
+  listSystemFonts,
   onDaemonUpdateProgress,
   onTrayCheckUpdate,
+  openStudioUpgradeUrl,
   openStudioUrl,
   previewHardwareBrightness,
+  previewHomeCanvasImage,
+  pushOnlineTagsNow,
   saveDaemonConfig,
   syncDeviceTime,
   windowCloseDestroy,
@@ -56,6 +62,7 @@ import type {
   HardwareDisplaySettings,
   HardwareFontResources,
   SerialPortInfo,
+  SystemFontItem,
 } from './types/daemon';
 import { renderSfntClockDataUrl } from './lib/sfntPreview';
 
@@ -122,6 +129,9 @@ export default function App() {
 
   // 软件自动更新与配置备份状态
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [compatDismissedKey, setCompatDismissedKey] = useState<string>('');
+  const [systemFonts, setSystemFonts] = useState<SystemFontItem[]>([]);
+  const [fontPreviewUrl, setFontPreviewUrl] = useState<string | null>(null);
   const [updateStage, setUpdateStage] = useState<
     'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing'
   >('idle');
@@ -239,6 +249,44 @@ export default function App() {
       window.clearInterval(pollTimer);
     };
   }, []);
+
+  // 打开硬件设置页时加载本机已安装字体列表，并实时生成中/英双字体 1:1 混排预览
+  useEffect(() => {
+    if (activeTab !== 'display' || systemFonts.length > 0) return;
+    let active = true;
+    void listSystemFonts()
+      .then((list) => {
+        if (active) setSystemFonts(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTab, systemFonts.length]);
+
+  const activeCjkFont = config?.bottomCanvasFonts?.cjkFontFamily ?? 'ZCOOL KuaiLe';
+  const activeAsciiFont = config?.bottomCanvasFonts?.asciiFontFamily ?? 'Quantico';
+
+  useEffect(() => {
+    if (activeTab !== 'display') return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void previewHomeCanvasImage([
+        { text: '12/25', bgColor: '#E73831', fgColor: '#FFFFFF' },
+        { text: '周五', bgColor: '#18AA5A', fgColor: '#FFFFFF' },
+        { text: 'CPU 42%', bgColor: '#219AFF', fgColor: '#FFFFFF' },
+        { text: '日本語 🚀', bgColor: '#7C4DFF', fgColor: '#FFFFFF' },
+      ])
+        .then((url) => {
+          if (active) setFontPreviewUrl(url);
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [activeTab, activeCjkFont, activeAsciiFont]);
 
   const [hwFonts, setHwFonts] = useState<HardwareFontResources | null>(null);
 
@@ -671,6 +719,82 @@ export default function App() {
             activeTab === 'device' ? 'overflow-hidden pb-4' : 'overflow-y-auto pb-6'
           }`}
         >
+          {(() => {
+            const compat = summary.firmwareCompatibility;
+            if (!summary.deviceConnected || !compat) return null;
+            if (compat.status !== 'partial' && compat.status !== 'incompatible') return null;
+            const compatKey = `${summary.uid ?? ''}:${compat.status}:${compat.missingRequired.length}:${compat.missingRecommended.length}`;
+            if (compat.status === 'partial' && compatDismissedKey === compatKey) return null;
+            const isIncompatible = compat.status === 'incompatible';
+            const missingItems = [...compat.missingRequired, ...compat.missingRecommended];
+            return (
+              <div
+                role="status"
+                className={`mb-2.5 flex flex-wrap items-center justify-between gap-2.5 rounded-[11px] border px-3.5 py-2 text-[12px] ${
+                  isIncompatible
+                    ? 'border-rose-300/90 bg-rose-50/95 text-rose-900'
+                    : 'border-amber-300/90 bg-amber-50/95 text-amber-950'
+                }`}
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertTriangle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      isIncompatible ? 'text-rose-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="font-semibold leading-snug">
+                      {isIncompatible
+                        ? '当前设备固件版本过旧，缺少核心运行能力，请升级固件'
+                        : '当前设备固件缺少部分推荐能力，建议前往 Studio 升级以解锁完整体验'}
+                    </span>
+                    {missingItems.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                        <span className="opacity-75">当前固件缺少：</span>
+                        {missingItems.map((item) => (
+                          <span
+                            key={item.code}
+                            className={`rounded-full px-2 py-0.5 font-medium ${
+                              isIncompatible
+                                ? 'bg-rose-500/12 text-rose-800'
+                                : 'bg-amber-500/15 text-amber-900'
+                            }`}
+                          >
+                            {item.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void openStudioUpgradeUrl()}
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs transition ${
+                      isIncompatible
+                        ? 'bg-rose-600 hover:bg-rose-700'
+                        : 'bg-[#FF611E] hover:bg-[#e85517]'
+                    }`}
+                  >
+                    前往 Studio 升级
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                  {!isIncompatible && (
+                    <button
+                      type="button"
+                      onClick={() => setCompatDismissedKey(compatKey)}
+                      title="暂不提醒"
+                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-amber-800/70 hover:bg-amber-500/15 hover:text-amber-950"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="mb-3.5 flex items-center justify-between gap-4">
             <div>
               <h1 className="text-[22px] font-bold tracking-tight text-slate-900">
@@ -1474,9 +1598,17 @@ export default function App() {
                   </div>
 
                   {hwDisplay.syncedFromDevice && !hwDisplay.offlineDimSupported ? (
-                    <p className="text-[11px] text-amber-600">
-                      当前设备固件暂不支持断联自动降亮，请升级至新版固件后启用。
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700">
+                      <span>当前设备固件暂不支持断联自动降亮，请升级至新版固件后启用。</span>
+                      <button
+                        type="button"
+                        onClick={() => void openStudioUpgradeUrl()}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-[6px] bg-amber-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-700"
+                      >
+                        前往 Studio 升级
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
                   ) : (
                     <>
                       <p className="text-[11px] text-slate-500">
@@ -1724,6 +1856,103 @@ export default function App() {
                     ariaLabel="开机提示音"
                   />
                 </div>
+              </section>
+
+              {/* 底栏像素画布字体卡片（上位机本机已安装字体：中文与 ASCII 独立选用，缺字自动回退系统默认） */}
+              <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[13px] font-semibold text-slate-800">
+                      底栏像素画布字体（中 / 英分设）
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      按字符自动切换中文与 ASCII 字体，两者均缺字（如生僻字或 Emoji）时自动回退系统默认字体。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        persistConfig((c) => ({
+                          ...c,
+                          bottomCanvasFonts: {
+                            cjkFontFamily: 'ZCOOL KuaiLe',
+                            asciiFontFamily: 'Quantico',
+                          },
+                        }));
+                        if (summary.deviceConnected && config.collectors.onlineTagsEnabled) {
+                          window.setTimeout(() => {
+                            void pushOnlineTagsNow().catch(() => {});
+                          }, 200);
+                        }
+                      }}
+                      className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
+                    >
+                      恢复默认
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const handleUpdateFonts = (patch: {
+                    cjkFontFamily?: string;
+                    asciiFontFamily?: string;
+                  }) => {
+                    persistConfig((c) => ({
+                      ...c,
+                      bottomCanvasFonts: {
+                        cjkFontFamily:
+                          patch.cjkFontFamily ??
+                          c.bottomCanvasFonts?.cjkFontFamily ??
+                          'ZCOOL KuaiLe',
+                        asciiFontFamily:
+                          patch.asciiFontFamily ??
+                          c.bottomCanvasFonts?.asciiFontFamily ??
+                          'Quantico',
+                      },
+                    }));
+                    if (summary.deviceConnected && config.collectors.onlineTagsEnabled) {
+                      window.setTimeout(() => {
+                        void pushOnlineTagsNow().catch(() => {});
+                      }, 220);
+                    }
+                  };
+                  return (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <FontFamilyPicker
+                        label="中文 / 非 ASCII 选用字体"
+                        value={activeCjkFont}
+                        fonts={systemFonts}
+                        sampleText="星期五 日本語"
+                        onChange={(family) => handleUpdateFonts({ cjkFontFamily: family })}
+                      />
+                      <FontFamilyPicker
+                        label="ASCII / 英文数字选用字体"
+                        value={activeAsciiFont}
+                        fonts={systemFonts}
+                        sampleText="CPU 12:34"
+                        onChange={(family) => handleUpdateFonts({ asciiFontFamily: family })}
+                      />
+                    </div>
+                  );
+                })()}
+
+                {fontPreviewUrl && (
+                  <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>混排 1:1 像素预览（428×42 RGB565）</span>
+                      <span>在线与 Agent 实时生效；离线标签重新保存后生效</span>
+                    </div>
+                    <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
+                      <img
+                        src={fontPreviewUrl}
+                        alt="底栏中英双字体混排预览"
+                        className="h-[42px] w-[428px] max-w-full object-contain"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
+                    </div>
+                  </div>
+                )}
               </section>
             </div>
           )}

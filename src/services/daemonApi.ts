@@ -21,6 +21,7 @@ import type {
   RuntimeManageProgressEvent,
   RuntimeUpdateInfo,
   SerialPortInfo,
+  SystemFontItem,
   TagPreviewResult,
 } from '../types/daemon';
 
@@ -188,6 +189,19 @@ const mockSummary: DaemonRuntimeSummary = {
   portName: null,
   uid: null,
   firmwareLabel: '等待设备连接',
+  firmwareCompatibility: {
+    status: 'disconnected',
+    boardId: 'bar-279',
+    detectedAppId: null,
+    installedVersion: null,
+    supportsOfflineDim: true,
+    supportsBottomCanvas: false,
+    supportsOfflineCanvasPersist: false,
+    bottomCanvasMaxBytes: 0,
+    missingRequired: [],
+    missingRecommended: [],
+    studioUpgradeUrl: 'https://peekbit.aoangen.top/?board=bar-279&intent=upgrade',
+  },
   agentRuntimeConnected: false,
   agentRuntimeEpoch: null,
   activeAgentLabel: null,
@@ -573,6 +587,18 @@ export async function openStudioUrl(): Promise<void> {
   await invoke('open_studio_url');
 }
 
+export async function openStudioUpgradeUrl(): Promise<void> {
+  if (!isTauri()) {
+    window.open(
+      'https://peekbit.aoangen.top/?board=bar-279&intent=upgrade',
+      '_blank',
+      'noopener,noreferrer',
+    );
+    return;
+  }
+  await invoke('open_studio_upgrade_url');
+}
+
 const MOCK_FONT_CHARSET: DeviceFontCharsetInfo = {
   syncedFromDevice: true,
   supportsUtf8AndCustomAgent: true,
@@ -750,4 +776,40 @@ export async function resetDaemonConfig(): Promise<DaemonConfig> {
     return structuredClone(mockConfig);
   }
   return invoke<DaemonConfig>('reset_daemon_config');
+}
+
+export async function listSystemFonts(): Promise<SystemFontItem[]> {
+  if (!isTauri()) {
+    return [
+      { family: 'ZCOOL KuaiLe', label: 'ZCOOL KuaiLe（内置趣味中文）', builtin: true },
+      { family: 'Quantico', label: 'Quantico（内置硬核英文/数字）', builtin: true },
+      { family: '', label: '系统默认字体（自动回退）', builtin: true },
+    ];
+  }
+  return invoke<SystemFontItem[]>('list_system_fonts');
+}
+
+export async function previewHomeCanvasImage(
+  chips: Array<{ text: string; bgColor: string; fgColor: string }>,
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string>('preview_home_canvas_image', { chips });
+}
+
+export async function previewAgentCanvasImage(input: {
+  title: string;
+  titleTopColor: string;
+  titleBottomColor: string;
+  barColor: string;
+  cardModeEnabled?: boolean;
+  chips: Array<{
+    iconKind: number;
+    bgColor: string;
+    fgColor: string;
+    accentColor: string;
+    text: string;
+  }>;
+}): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string>('preview_agent_canvas_image', { input });
 }

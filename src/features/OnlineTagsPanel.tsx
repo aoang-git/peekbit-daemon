@@ -20,6 +20,7 @@ import {
   getOfflineTagsSettings,
   getOnlineTagPreviews,
   getRegistryState,
+  previewHomeCanvasImage,
   previewOfflineTagsNow,
   pushOnlineTagsNow,
   saveOfflineTagsSettings,
@@ -226,7 +227,13 @@ export function OnlineTagsPanel({
   }, [summary.deviceConnected, summary.uid]);
 
   const supportsUtf8 = Boolean(fontCharset?.supportsUtf8AndCustomAgent);
+  const supportsBottomCanvas =
+    !summary.deviceConnected || Boolean(summary.firmwareCompatibility?.supportsBottomCanvas);
+  const supportsOfflineCanvasPersist =
+    !summary.deviceConnected ||
+    Boolean(summary.firmwareCompatibility?.supportsOfflineCanvasPersist);
   const labelFontEntry = fontCharset?.labelFont ?? null;
+  const [pixelPreviewUrl, setPixelPreviewUrl] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -275,6 +282,67 @@ export function OnlineTagsPanel({
         .catch(() => {});
     }
   }, [viewMode, summary.deviceConnected]);
+
+  // 1:1 实机像素预览（调用后端 Rust 渲染器经真实 RGB565 量化出图，防抖 180ms）
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(() => {
+      const chips: Array<{ text: string; bgColor: string; fgColor: string }> = [];
+      if (viewMode === 'offline') {
+        offlineData.localTags.forEach((lt, idx) => {
+          if (lt.enabled) {
+            chips.push({
+              text: LOCAL_OFFLINE_META[idx]?.sample ?? '',
+              bgColor: lt.bgColor,
+              fgColor: lt.fgColor,
+            });
+          }
+        });
+        offlineData.persistSlots.forEach((slot) => {
+          if (slot.enabled && slot.text.trim().length > 0) {
+            chips.push({
+              text: slot.text.trim(),
+              bgColor: slot.bgColor,
+              fgColor: slot.fgColor,
+            });
+          }
+        });
+      } else {
+        tags
+          .filter((t) => t.enabled)
+          .slice(0, 5)
+          .forEach((t) => {
+            const text =
+              previews[t.id]?.text ??
+              (t.kind === 'date'
+                ? '12/02'
+                : t.kind === 'week'
+                  ? '周二'
+                  : t.kind === 'lunar'
+                    ? '农历十月'
+                    : t.kind === 'custom'
+                      ? t.param || 'PEEKBIT'
+                      : TAG_KIND_META[t.kind]?.label ?? t.kind);
+            if (text.trim().length > 0) {
+              chips.push({
+                text: text.trim(),
+                bgColor: t.bgColor ?? '#219AFF',
+                fgColor: t.fgColor ?? '#FFFFFF',
+              });
+            }
+          });
+      }
+      void previewHomeCanvasImage(chips)
+        .then((url) => {
+          if (active) setPixelPreviewUrl(url);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [viewMode, offlineData, tags, previews]);
 
   // 在线标签每 5s 拉取实时预览文本
   useEffect(() => {
@@ -327,7 +395,13 @@ export function OnlineTagsPanel({
   ) => {
     const errKey = `${itemId}:${field}`;
     const maxBytes = field.startsWith('unit') ? 12 : 18;
-    const err = validateTextByFontCharset(raw, labelFontEntry, supportsUtf8, maxBytes);
+    const err = validateTextByFontCharset(
+      raw,
+      labelFontEntry,
+      supportsUtf8,
+      maxBytes,
+      supportsBottomCanvas,
+    );
     if (err) {
       setAffixError((prev) => ({ ...prev, [errKey]: err }));
       return;
@@ -359,7 +433,8 @@ export function OnlineTagsPanel({
   const handleParamInput = (itemId: string, kind: OnlineTagKind, rawInput: string) => {
     const cleaned =
       kind === 'custom'
-        ? filterTextByFontCharset(rawInput, labelFontEntry, supportsUtf8, 40).value
+        ? filterTextByFontCharset(rawInput, labelFontEntry, supportsUtf8, 40, supportsBottomCanvas)
+            .value
         : rawInput.slice(0, 120);
     setParamDrafts((prev) => ({ ...prev, [itemId]: cleaned }));
     const existingTimer = paramTimersRef.current[itemId];
@@ -617,6 +692,29 @@ export function OnlineTagsPanel({
           </div>
         )}
 
+        {pixelPreviewUrl && (
+          <section className="mica-card flex flex-col gap-1.5 rounded-[14px] px-4 py-3">
+            <div className="flex items-center justify-between text-[11.5px]">
+              <span className="font-semibold text-slate-700">
+                实机 1:1 底栏预览（428×42 RGB565）
+              </span>
+              <span className="text-slate-400">
+                {supportsOfflineCanvasPersist
+                  ? 'Flash XIP 持久像素画布 · 离线支持任意文字与 Emoji'
+                  : '本地内置字库模式'}
+              </span>
+            </div>
+            <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
+              <img
+                src={pixelPreviewUrl}
+                alt="离线底栏实机像素预览"
+                className="h-[42px] w-[428px] max-w-full object-contain"
+                style={{ imageRendering: 'pixelated' }}
+              />
+            </div>
+          </section>
+        )}
+
         {/* 1. 离线原生标签（日期 / 星期 / 农历） */}
         <section className="mica-card flex flex-col gap-2.5 rounded-[14px] p-4">
           <div>
@@ -737,7 +835,9 @@ export function OnlineTagsPanel({
               离线自定义标签（最多 2 个）
             </h3>
             <p className="text-[11.5px] text-slate-500">
-              保存在设备本地，断电或断开电脑后仍可继续显示（支持中英文与常用符号）。
+              {supportsOfflineCanvasPersist
+                ? '通过 Flash XIP 持久像素画布保存，断电或拔掉 USB 后仍可显示任意文字、日韩文与 Emoji（日期/星期/农历由 RTC 自动更新）。'
+                : '保存在设备本地，断电或断开电脑后仍可继续显示（升级至新版固件可解锁离线任意文字与 Emoji）。'}
             </p>
           </div>
 
@@ -784,6 +884,7 @@ export function OnlineTagsPanel({
                         labelFontEntry,
                         supportsUtf8,
                         40,
+                        supportsOfflineCanvasPersist,
                       ).value;
                       setOfflineData((prev) => ({
                         ...prev,
@@ -794,7 +895,11 @@ export function OnlineTagsPanel({
                       setOfflineDirty(true);
                     }}
                     placeholder={
-                      supportsUtf8 ? '输入标签文字（支持中英文/符号）' : '输入标签文字（仅支持英文/数字/符号）'
+                      supportsOfflineCanvasPersist
+                        ? '输入标签文字（支持任意文字、符号与 Emoji）'
+                        : supportsUtf8
+                          ? '输入标签文字（支持中英文/符号）'
+                          : '输入标签文字（仅支持英文/数字/符号）'
                     }
                     className="mica-btn min-w-[180px] flex-1 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                   />
@@ -844,6 +949,27 @@ export function OnlineTagsPanel({
   // ==================== 视图 B：在线标签（手风琴列表，最多 5 项） ====================
   return (
     <div className="flex flex-col gap-3.5">
+      {pixelPreviewUrl && (
+        <section className="mica-card flex flex-col gap-1.5 rounded-[14px] px-4 py-3">
+          <div className="flex items-center justify-between text-[11.5px]">
+            <span className="font-semibold text-slate-700">
+              实机 1:1 底栏预览（428×42 RGB565）
+            </span>
+            <span className="text-slate-400">
+              {supportsBottomCanvas ? '像素画布模式 · 逐像素对齐屏幕' : '本地字库模拟'}
+            </span>
+          </div>
+          <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
+            <img
+              src={pixelPreviewUrl}
+              alt="在线底栏实机像素预览"
+              className="h-[42px] w-[428px] max-w-full object-contain"
+              style={{ imageRendering: 'pixelated' }}
+            />
+          </div>
+        </section>
+      )}
+
       {/* 顶部在线接管总开关 + 网速/硬件性能刷新率 */}
       <section className="mica-card flex flex-col gap-3 rounded-[14px] px-4 py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">

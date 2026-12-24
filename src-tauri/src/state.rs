@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::alerts::AlertsEngine;
 use crate::collectors::TagCollectorEngine;
+use crate::compat::{evaluate_firmware_compatibility, FirmwareCompatibilityReport};
 use crate::config::{default_config_path, load_or_create, save_atomic, ConfigError, DaemonConfig};
 use crate::device::{resolve_firmware_capabilities, DeviceManager, FirmwareCapabilities};
 use crate::ingress::AgentIngressManager;
@@ -28,6 +29,7 @@ pub struct DaemonRuntimeSummary {
     pub port_name: Option<String>,
     pub uid: Option<String>,
     pub firmware_label: Option<String>,
+    pub firmware_compatibility: FirmwareCompatibilityReport,
     pub agent_runtime_connected: bool,
     pub agent_runtime_epoch: Option<String>,
     pub active_agent_label: Option<String>,
@@ -55,6 +57,7 @@ impl Default for DaemonRuntimeSummary {
             port_name: None,
             uid: None,
             firmware_label: Some("等待设备连接".to_string()),
+            firmware_compatibility: FirmwareCompatibilityReport::default(),
             agent_runtime_connected: false,
             agent_runtime_epoch: None,
             active_agent_label: None,
@@ -85,6 +88,10 @@ impl AppState {
     pub fn init() -> Arc<Self> {
         let config_path = default_config_path().unwrap_or_else(|_| PathBuf::from("config.json"));
         let cfg = load_or_create(&config_path).unwrap_or_default();
+        crate::renderer::set_font_preferences(
+            &cfg.bottom_canvas_fonts.cjk_font_family,
+            &cfg.bottom_canvas_fonts.ascii_font_family,
+        );
         let scripts = ScriptTagScheduler::new();
         Arc::new(Self {
             config_path,
@@ -109,8 +116,20 @@ impl AppState {
 
     pub fn update_config(&self, next: DaemonConfig) -> Result<DaemonConfig, ConfigError> {
         save_atomic(&self.config_path, &next)?;
+        let fonts_changed = self
+            .config
+            .read()
+            .map(|g| g.bottom_canvas_fonts != next.bottom_canvas_fonts)
+            .unwrap_or(true);
         if let Ok(mut guard) = self.config.write() {
             *guard = next.clone();
+        }
+        crate::renderer::set_font_preferences(
+            &next.bottom_canvas_fonts.cjk_font_family,
+            &next.bottom_canvas_fonts.ascii_font_family,
+        );
+        if fonts_changed {
+            self.device.invalidate_canvas_cache();
         }
         Ok(next)
     }
@@ -130,6 +149,7 @@ impl AppState {
         s.detected_profile = snap.as_ref().map(|d| d.detected_profile.clone());
         s.effective_profile = caps.profile_id.clone();
         s.capabilities = caps;
+        s.firmware_compatibility = evaluate_firmware_compatibility(snap.as_ref());
         let ingress_snap = self.ingress.snapshot();
         s.agent_runtime_connected = ingress_snap.status == "connected";
         s.agent_runtime_epoch = ingress_snap.epoch;
