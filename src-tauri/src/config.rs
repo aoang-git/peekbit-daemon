@@ -33,6 +33,9 @@ pub struct DaemonConfig {
     pub registry: RegistryConfig,
     #[serde(default)]
     pub bottom_canvas_fonts: BottomCanvasFontsConfig,
+    /// 开启后在界面中显示固件开发/调试工具（如「字库查询」）
+    #[serde(default)]
+    pub developer_options: bool,
 }
 
 fn default_cjk_font_family() -> String {
@@ -46,12 +49,18 @@ fn default_ascii_font_family() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BottomCanvasFontsConfig {
-    /// 中文与非 ASCII 字符优先选用字体（空串表示直接使用系统默认字体）
+    /// 底栏标签与胶囊：中文及非 ASCII 字符优先选用字体（空串表示直接使用系统默认字体）
     #[serde(default = "default_cjk_font_family")]
     pub cjk_font_family: String,
-    /// ASCII（英文、数字与常用半角符号）优先选用字体（空串表示直接使用系统默认字体）
+    /// 底栏标签与胶囊：ASCII（英文、数字与常用半角符号）优先选用字体（空串表示直接使用系统默认字体）
     #[serde(default = "default_ascii_font_family")]
     pub ascii_font_family: String,
+    /// Agent 状态大字：中文及非 ASCII 字符优先选用字体（空串表示直接使用系统默认字体）
+    #[serde(default = "default_cjk_font_family")]
+    pub agent_title_cjk_font_family: String,
+    /// Agent 状态大字：ASCII 字符优先选用字体（空串表示直接使用系统默认字体）
+    #[serde(default = "default_ascii_font_family")]
+    pub agent_title_ascii_font_family: String,
 }
 
 impl Default for BottomCanvasFontsConfig {
@@ -59,6 +68,8 @@ impl Default for BottomCanvasFontsConfig {
         Self {
             cjk_font_family: default_cjk_font_family(),
             ascii_font_family: default_ascii_font_family(),
+            agent_title_cjk_font_family: default_cjk_font_family(),
+            agent_title_ascii_font_family: default_ascii_font_family(),
         }
     }
 }
@@ -830,6 +841,7 @@ impl Default for DaemonConfig {
             },
             registry: RegistryConfig::default(),
             bottom_canvas_fonts: BottomCanvasFontsConfig::default(),
+            developer_options: false,
         }
     }
 }

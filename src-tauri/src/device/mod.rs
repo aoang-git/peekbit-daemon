@@ -547,6 +547,8 @@ struct DeviceInner {
     last_home_canvas: Option<(u32, Instant)>,
     /// Agent 底栏像素画布去重缓存：(bind_id, crc32c, 上次发送时间)
     last_agent_canvas: Option<(u32, u32, Instant)>,
+    /// Agent 状态租约到期时刻：期间禁止 Home 在线底栏画布抢占固件 12 KiB 单活跃 RAM 槽
+    agent_status_until: Option<Instant>,
 }
 
 impl Default for DeviceInner {
@@ -568,6 +570,7 @@ impl Default for DeviceInner {
             offline_preview_hold: false,
             last_home_canvas: None,
             last_agent_canvas: None,
+            agent_status_until: None,
         }
     }
 }
@@ -713,6 +716,7 @@ impl DeviceManager {
             guard.online_takeover_active = false;
             guard.last_home_canvas = None;
             guard.last_agent_canvas = None;
+            guard.agent_status_until = None;
             info!(
                 "已响应 PeekBit Studio 让出请求（client={}，释放端口={:?}，TTL={}ms）",
                 client_id, released_port, clamped_ms
@@ -772,6 +776,7 @@ impl DeviceManager {
         guard.online_takeover_active = false;
         guard.last_home_canvas = None;
         guard.last_agent_canvas = None;
+        guard.agent_status_until = None;
         guard.manual_disconnect_latched = true;
         info!("已手动断开设备连接（自动连接已锁存）");
     }
@@ -1137,6 +1142,13 @@ impl DeviceManager {
         // 新固件具备 bit 17 BOTTOM_CANVAS：直接走 428x42 纯 RAM 像素画布（脱离本地字库，零 Flash 擦写）
         if let Some(budget) = canvas_budget {
             let now = Instant::now();
+            if let Some(until) = guard.agent_status_until {
+                if now < until {
+                    // Agent 状态展示期间独占固件 12 KiB 单活跃 RAM 画布槽，避免 Home 在线标签抢占导致 Agent 回退固件内置字库
+                    return Ok(());
+                }
+                guard.agent_status_until = None;
+            }
             // 高频刷新防拥塞保护：相邻两次像素推帧间隔 < 250ms 时自动降频跳过
             if let Some((_, last_at)) = guard.last_home_canvas {
                 if now.saturating_duration_since(last_at) < Duration::from_millis(250) {
@@ -1541,7 +1553,8 @@ impl DeviceManager {
                     false,
                 );
                 let now = Instant::now();
-                let ttl_sec = ((params.lease_ms as u32 + 999) / 1000).clamp(5, 3600) as u16;
+                // 比 0x60 状态租约多留 2 秒余量，防止状态退出前夕像素画布提前过期闪回内置字库
+                let ttl_sec = ((params.lease_ms as u32 + 999) / 1000 + 2).clamp(5, 3600) as u16;
                 let need_upload = match guard.last_agent_canvas {
                     Some((prev_bind, prev_crc, last_at)) => {
                         prev_bind != params.status_instance_id
@@ -1580,7 +1593,17 @@ impl DeviceManager {
             guard.last_agent_canvas = Some(entry);
         }
         match res {
-            Ok(resp) if resp.status == 0 => Ok(()),
+            Ok(resp) if resp.status == 0 => {
+                if params.state_id != 0 && params.state_id != 9 {
+                    guard.agent_status_until =
+                        Some(Instant::now() + Duration::from_millis(params.lease_ms as u64));
+                    // 租约结束后让下一次在线标签立即补推 Home 画布，无需等 20s CRC 去重窗口
+                    guard.last_home_canvas = None;
+                } else {
+                    guard.agent_status_until = None;
+                }
+                Ok(())
+            }
             Ok(resp) => Err(DeviceError::DeviceStatus(resp.status)),
             Err(e) => Err(e),
         }
@@ -1609,6 +1632,7 @@ impl DeviceManager {
         };
         guard.seq = seq;
         guard.last_agent_canvas = None;
+        guard.agent_status_until = None;
         // 固件使用 12 KiB 零拷贝单活跃 RAM 槽，Agent 退场后清掉 Home 缓存促使下一周期立即补推在线底栏
         guard.last_home_canvas = None;
         match res {
@@ -2125,6 +2149,7 @@ impl DeviceManager {
         guard.last_tag_color_entries = None;
         guard.last_home_canvas = None;
         guard.last_agent_canvas = None;
+        guard.agent_status_until = None;
 
         Ok(snapshot)
     }

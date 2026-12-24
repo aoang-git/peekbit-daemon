@@ -256,6 +256,8 @@ export interface RuntimeCapabilityItem {
 export interface BottomCanvasFontsConfig {
   cjkFontFamily: string;
   asciiFontFamily: string;
+  agentTitleCjkFontFamily?: string;
+  agentTitleAsciiFontFamily?: string;
 }
 
 export interface SystemFontItem {
@@ -328,6 +330,7 @@ export interface DaemonConfig {
   };
   registry?: RegistryConfig;
   bottomCanvasFonts?: BottomCanvasFontsConfig;
+  developerOptions?: boolean;
 }
 
 export interface HardwareDisplaySettings {

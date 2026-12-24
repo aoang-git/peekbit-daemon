@@ -91,6 +91,8 @@ impl AppState {
         crate::renderer::set_font_preferences(
             &cfg.bottom_canvas_fonts.cjk_font_family,
             &cfg.bottom_canvas_fonts.ascii_font_family,
+            &cfg.bottom_canvas_fonts.agent_title_cjk_font_family,
+            &cfg.bottom_canvas_fonts.agent_title_ascii_font_family,
         );
         let scripts = ScriptTagScheduler::new();
         Arc::new(Self {
@@ -127,6 +129,8 @@ impl AppState {
         crate::renderer::set_font_preferences(
             &next.bottom_canvas_fonts.cjk_font_family,
             &next.bottom_canvas_fonts.ascii_font_family,
+            &next.bottom_canvas_fonts.agent_title_cjk_font_family,
+            &next.bottom_canvas_fonts.agent_title_ascii_font_family,
         );
         if fonts_changed {
             self.device.invalidate_canvas_cache();

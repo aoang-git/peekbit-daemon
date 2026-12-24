@@ -76,11 +76,19 @@ pub struct SystemFontItem {
     pub builtin: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FontSlot {
+    Chip,
+    AgentTitle,
+}
+
 struct RasterEngine {
     font_system: FontSystem,
     swash_cache: SwashCache,
     cjk_font_family: String,
     ascii_font_family: String,
+    agent_title_cjk_font_family: String,
+    agent_title_ascii_font_family: String,
 }
 
 static ENGINE: OnceLock<Mutex<RasterEngine>> = OnceLock::new();
@@ -99,17 +107,26 @@ fn with_engine<R>(f: impl FnOnce(&mut RasterEngine) -> R) -> R {
             swash_cache: SwashCache::new(),
             cjk_font_family: "ZCOOL KuaiLe".to_string(),
             ascii_font_family: "Quantico".to_string(),
+            agent_title_cjk_font_family: "ZCOOL KuaiLe".to_string(),
+            agent_title_ascii_font_family: "Quantico".to_string(),
         })
     });
     let mut guard = lock.lock().unwrap();
     f(&mut guard)
 }
 
-/// 更新底栏像素画布的中文字体与 ASCII 字体偏好（空串表示系统默认字体）
-pub fn set_font_preferences(cjk_family: &str, ascii_family: &str) {
+/// 更新底栏标签/胶囊与 Agent 状态大字的字体偏好（空串表示系统默认字体）
+pub fn set_font_preferences(
+    cjk_family: &str,
+    ascii_family: &str,
+    agent_title_cjk_family: &str,
+    agent_title_ascii_family: &str,
+) {
     with_engine(|engine| {
         engine.cjk_font_family = cjk_family.trim().to_string();
         engine.ascii_font_family = ascii_family.trim().to_string();
+        engine.agent_title_cjk_font_family = agent_title_cjk_family.trim().to_string();
+        engine.agent_title_ascii_font_family = agent_title_ascii_family.trim().to_string();
     });
 }
 
@@ -322,13 +339,22 @@ fn split_ascii_cjk_runs(text: &str) -> Vec<(&str, bool)> {
 
 fn layout_single_line(
     engine: &mut RasterEngine,
+    slot: FontSlot,
     text: &str,
     font_size: f32,
     line_height: f32,
     max_width: Option<f32>,
 ) -> (Buffer, f32) {
-    let ascii_name = engine.ascii_font_family.clone();
-    let cjk_name = engine.cjk_font_family.clone();
+    let (ascii_name, cjk_name) = match slot {
+        FontSlot::Chip => (
+            engine.ascii_font_family.clone(),
+            engine.cjk_font_family.clone(),
+        ),
+        FontSlot::AgentTitle => (
+            engine.agent_title_ascii_font_family.clone(),
+            engine.agent_title_cjk_font_family.clone(),
+        ),
+    };
     let ascii_family = resolve_family(&engine.font_system, &ascii_name);
     let cjk_family = resolve_family(&engine.font_system, &cjk_name);
 
@@ -357,6 +383,7 @@ fn layout_single_line(
 
 fn trim_text_to_width(
     engine: &mut RasterEngine,
+    slot: FontSlot,
     text: &str,
     font_size: f32,
     line_height: f32,
@@ -365,7 +392,7 @@ fn trim_text_to_width(
     if max_w <= 0 || text.is_empty() {
         return (String::new(), 0.0);
     }
-    let (_, full_w) = layout_single_line(engine, text, font_size, line_height, None);
+    let (_, full_w) = layout_single_line(engine, slot, text, font_size, line_height, None);
     if full_w.ceil() as i32 <= max_w {
         return (text.to_string(), full_w);
     }
@@ -375,7 +402,7 @@ fn trim_text_to_width(
     while lo < hi {
         let mid = (lo + hi + 1) / 2;
         let candidate: String = chars[..mid].iter().collect();
-        let (_, w) = layout_single_line(engine, &candidate, font_size, line_height, None);
+        let (_, w) = layout_single_line(engine, slot, &candidate, font_size, line_height, None);
         if w.ceil() as i32 <= max_w {
             lo = mid;
         } else {
@@ -383,12 +410,13 @@ fn trim_text_to_width(
         }
     }
     let trimmed: String = chars[..lo].iter().collect();
-    let (_, w) = layout_single_line(engine, &trimmed, font_size, line_height, None);
+    let (_, w) = layout_single_line(engine, slot, &trimmed, font_size, line_height, None);
     (trimmed, w)
 }
 
 fn draw_text_line(
     engine: &mut RasterEngine,
+    slot: FontSlot,
     buf: &mut [u8],
     text: &str,
     origin_x: i32,
@@ -403,7 +431,7 @@ fn draw_text_line(
     if text.is_empty() {
         return;
     }
-    let (buffer, _) = layout_single_line(engine, text, font_size, line_height, None);
+    let (buffer, _) = layout_single_line(engine, slot, text, font_size, line_height, None);
     let default_color = Color::rgb(top_rgb[0], top_rgb[1], top_rgb[2]);
     let use_gradient = top_rgb != bottom_rgb && grad_h > 1;
     let gh = (grad_h - 1).max(1);
@@ -562,7 +590,8 @@ pub fn render_home_footer_rgba(chips: &[FooterChipRenderSpec]) -> Vec<u8> {
             if raw.is_empty() {
                 continue;
             }
-            let (trimmed, text_w) = trim_text_to_width(engine, raw, 16.0, 20.0, FOOTER_MAX_W - 18);
+            let (trimmed, text_w) =
+                trim_text_to_width(engine, FontSlot::Chip, raw, 16.0, 20.0, FOOTER_MAX_W - 18);
             if trimmed.is_empty() {
                 continue;
             }
@@ -580,6 +609,7 @@ pub fn render_home_footer_rgba(chips: &[FooterChipRenderSpec]) -> Vec<u8> {
             fill_pill(&mut buf, cursor_x, FOOTER_PILL_Y, pill_w, FOOTER_PILL_H, FOOTER_PILL_R, bg);
             draw_text_line(
                 engine,
+                FontSlot::Chip,
                 &mut buf,
                 &text,
                 cursor_x + 9,
@@ -617,7 +647,8 @@ pub fn render_offline_custom_strip_rgba(chips: &[FooterChipRenderSpec]) -> Vec<u
             if avail < 24 {
                 break;
             }
-            let (trimmed, text_w) = trim_text_to_width(engine, raw, 16.0, 20.0, avail - 18);
+            let (trimmed, text_w) =
+                trim_text_to_width(engine, FontSlot::Chip, raw, 16.0, 20.0, avail - 18);
             if trimmed.is_empty() {
                 continue;
             }
@@ -625,6 +656,7 @@ pub fn render_offline_custom_strip_rgba(chips: &[FooterChipRenderSpec]) -> Vec<u
             fill_pill(&mut buf, cursor_x, FOOTER_PILL_Y, pill_w, FOOTER_PILL_H, FOOTER_PILL_R, chip.bg_rgb);
             draw_text_line(
                 engine,
+                FontSlot::Chip,
                 &mut buf,
                 &trimmed,
                 cursor_x + 9,
@@ -724,14 +756,21 @@ pub fn render_agent_bottom_rgba(spec: &AgentBottomRenderSpec) -> Vec<u8> {
     let mut buf = vec![0u8; (SCREEN_W * BAND_H * 4) as usize];
 
     with_engine(|engine| {
-        // 1. 左侧主状态标题（x=16..132, y=1..32）
+        // 1. 左侧主状态标题（x=16..132, y=1..32，独立使用 Agent 状态大字字体）
         let title_raw = spec.title.trim();
         let title_font_size = if is_ascii_only(title_raw) { 23.0 } else { 27.0 };
-        let (title_text, title_w) =
-            trim_text_to_width(engine, title_raw, title_font_size, 32.0, STATUS_TITLE_MAX_W);
+        let (title_text, title_w) = trim_text_to_width(
+            engine,
+            FontSlot::AgentTitle,
+            title_raw,
+            title_font_size,
+            32.0,
+            STATUS_TITLE_MAX_W,
+        );
         let title_x = STATUS_TITLE_LEFT + ((STATUS_TITLE_MAX_W - title_w.ceil() as i32).max(0) / 2);
         draw_text_line(
             engine,
+            FontSlot::AgentTitle,
             &mut buf,
             &title_text,
             title_x,
@@ -775,8 +814,14 @@ pub fn render_agent_bottom_rgba(spec: &AgentBottomRenderSpec) -> Vec<u8> {
             if avail_w <= pad_l + pad_r + 6 {
                 break;
             }
-            let (text, text_w) =
-                trim_text_to_width(engine, chip.text.trim(), 16.0, 20.0, avail_w - pad_l - pad_r);
+            let (text, text_w) = trim_text_to_width(
+                engine,
+                FontSlot::Chip,
+                chip.text.trim(),
+                16.0,
+                20.0,
+                avail_w - pad_l - pad_r,
+            );
             if text.is_empty() {
                 break;
             }
@@ -798,6 +843,7 @@ pub fn render_agent_bottom_rgba(spec: &AgentBottomRenderSpec) -> Vec<u8> {
             }
             draw_text_line(
                 engine,
+                FontSlot::Chip,
                 &mut buf,
                 &text,
                 cursor_x + pad_l,

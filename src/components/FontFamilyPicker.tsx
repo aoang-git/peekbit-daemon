@@ -10,7 +10,7 @@ interface FontFamilyPickerProps {
   onChange: (family: string) => void;
 }
 
-function previewCssFontFamily(family: string): string {
+export function previewCssFontFamily(family: string): string {
   if (!family) {
     return '"Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif';
   }
@@ -22,6 +22,38 @@ function previewCssFontFamily(family: string): string {
   }
   const escaped = family.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return `"${escaped}", "Segoe UI", "Microsoft YaHei UI", sans-serif`;
+}
+
+export function MixedFontText({
+  text,
+  cjkFont,
+  asciiFont,
+}: {
+  text: string;
+  cjkFont: string;
+  asciiFont: string;
+}) {
+  const runs: Array<{ seg: string; isAscii: boolean }> = [];
+  for (const ch of text) {
+    const isAscii = (ch.codePointAt(0) ?? 0) < 0x80;
+    const last = runs[runs.length - 1];
+    if (last && last.isAscii === isAscii) {
+      last.seg += ch;
+    } else {
+      runs.push({ seg: ch, isAscii });
+    }
+  }
+  const cjkCss = previewCssFontFamily(cjkFont);
+  const asciiCss = previewCssFontFamily(asciiFont);
+  return (
+    <>
+      {runs.map((run, idx) => (
+        <span key={idx} style={{ fontFamily: run.isAscii ? asciiCss : cjkCss }}>
+          {run.seg}
+        </span>
+      ))}
+    </>
+  );
 }
 
 export function FontFamilyPicker({

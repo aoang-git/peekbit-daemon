@@ -6,6 +6,7 @@ import {
   Bell,
   Bot,
   Clock,
+  Code2,
   ExternalLink,
   HardDriveDownload,
   Loader2,
@@ -14,6 +15,7 @@ import {
   Moon,
   Power,
   RefreshCw,
+  Settings,
   SlidersHorizontal,
   Square,
   Tag,
@@ -45,6 +47,7 @@ import {
   onTrayCheckUpdate,
   openStudioUpgradeUrl,
   openStudioUrl,
+  previewAgentCanvasImage,
   previewHardwareBrightness,
   previewHomeCanvasImage,
   pushOnlineTagsNow,
@@ -66,7 +69,7 @@ import type {
 } from './types/daemon';
 import { renderSfntClockDataUrl } from './lib/sfntPreview';
 
-type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'alerts' | 'fonts';
+type NavTab = 'device' | 'agent' | 'monitor' | 'display' | 'software' | 'alerts' | 'fonts';
 
 // 暂时仅提供单一固件，隐藏设备页右上角工作模式/固件选择框；后续有可切换固件时改为 true
 const SHOW_FIRMWARE_PROFILE_SELECTOR = false;
@@ -76,6 +79,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'agent', label: 'Agent', icon: Bot },
   { id: 'monitor', label: '标签', icon: Tag },
   { id: 'display', label: '硬件设置', icon: SlidersHorizontal },
+  { id: 'software', label: '软件设置', icon: Settings },
   { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'fonts', label: '字库查询', icon: Type },
 ];
@@ -132,6 +136,7 @@ export default function App() {
   const [compatDismissedKey, setCompatDismissedKey] = useState<string>('');
   const [systemFonts, setSystemFonts] = useState<SystemFontItem[]>([]);
   const [fontPreviewUrl, setFontPreviewUrl] = useState<string | null>(null);
+  const [agentFontPreviewUrl, setAgentFontPreviewUrl] = useState<string | null>(null);
   const [updateStage, setUpdateStage] = useState<
     'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'installing'
   >('idle');
@@ -250,9 +255,9 @@ export default function App() {
     };
   }, []);
 
-  // 打开硬件设置页时加载本机已安装字体列表，并实时生成中/英双字体 1:1 混排预览
+  // 打开软件设置页时加载本机已安装字体列表，并实时生成中/英双字体 1:1 混排预览
   useEffect(() => {
-    if (activeTab !== 'display' || systemFonts.length > 0) return;
+    if (activeTab !== 'software' || systemFonts.length > 0) return;
     let active = true;
     void listSystemFonts()
       .then((list) => {
@@ -266,19 +271,57 @@ export default function App() {
 
   const activeCjkFont = config?.bottomCanvasFonts?.cjkFontFamily ?? 'ZCOOL KuaiLe';
   const activeAsciiFont = config?.bottomCanvasFonts?.asciiFontFamily ?? 'Quantico';
+  const activeAgentTitleCjkFont =
+    config?.bottomCanvasFonts?.agentTitleCjkFontFamily ?? 'ZCOOL KuaiLe';
+  const activeAgentTitleAsciiFont =
+    config?.bottomCanvasFonts?.agentTitleAsciiFontFamily ?? 'Quantico';
 
   useEffect(() => {
-    if (activeTab !== 'display') return;
+    if (activeTab !== 'software') return;
     let active = true;
     const timer = window.setTimeout(() => {
       void previewHomeCanvasImage([
         { text: '12/25', bgColor: '#E73831', fgColor: '#FFFFFF' },
         { text: '周五', bgColor: '#18AA5A', fgColor: '#FFFFFF' },
         { text: 'CPU 42%', bgColor: '#219AFF', fgColor: '#FFFFFF' },
-        { text: '日本語 🚀', bgColor: '#7C4DFF', fgColor: '#FFFFFF' },
+        { text: '自定义字符🚀', bgColor: '#7C4DFF', fgColor: '#FFFFFF' },
       ])
         .then((url) => {
           if (active) setFontPreviewUrl(url);
+        })
+        .catch(() => {});
+      void previewAgentCanvasImage({
+        title: '工作中',
+        titleTopColor: '#FFFFFF',
+        titleBottomColor: '#7DD3FC',
+        barColor: '#38BDF8',
+        cardModeEnabled: false,
+        chips: [
+          {
+            iconKind: 1,
+            bgColor: '#132433',
+            fgColor: '#BAE6FD',
+            accentColor: '#38BDF8',
+            text: 'Codex',
+          },
+          {
+            iconKind: 2,
+            bgColor: '#212428',
+            fgColor: '#FFFFFF',
+            accentColor: '#A5A5A5',
+            text: '18s',
+          },
+          {
+            iconKind: 0,
+            bgColor: '#212428',
+            fgColor: '#FFFFFF',
+            accentColor: '#A5A5A5',
+            text: '3步',
+          },
+        ],
+      })
+        .then((url) => {
+          if (active) setAgentFontPreviewUrl(url);
         })
         .catch(() => {});
     }, 120);
@@ -286,7 +329,13 @@ export default function App() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [activeTab, activeCjkFont, activeAsciiFont]);
+  }, [
+    activeTab,
+    activeCjkFont,
+    activeAsciiFont,
+    activeAgentTitleCjkFont,
+    activeAgentTitleAsciiFont,
+  ]);
 
   const [hwFonts, setHwFonts] = useState<HardwareFontResources | null>(null);
 
@@ -458,7 +507,9 @@ export default function App() {
 
   const visibleNavItems = useMemo(() => {
     const caps = summary?.capabilities;
+    const devEnabled = Boolean(config?.developerOptions);
     return NAV_ITEMS.filter((item) => {
+      if (item.id === 'fonts') return devEnabled;
       if (!caps) return true;
       if (item.id === 'agent') return caps.supportsAgentStatus;
       if (item.id === 'monitor') return caps.supportsOnlineTags || caps.supportsHwMonitorStream;
@@ -469,7 +520,7 @@ export default function App() {
         ? { ...item, label: '性能监控', icon: Activity }
         : item,
     );
-  }, [summary?.capabilities]);
+  }, [summary?.capabilities, config?.developerOptions]);
 
   useEffect(() => {
     if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeTab)) {
@@ -490,10 +541,12 @@ export default function App() {
           : { title: '标签', desc: '自定义屏幕底部的轮播标签内容、顺序与配色。' };
       case 'display':
         return { title: '硬件设置', desc: '调整屏幕亮度、夜间模式、时钟字体与显示方向。' };
+      case 'software':
+        return { title: '软件设置', desc: '配置上位机底栏渲染字体与开发者调试选项。' };
       case 'alerts':
         return { title: '提醒', desc: '设置闹钟、状态提示音与自定义音效。' };
       case 'fonts':
-        return { title: '字库查询', desc: '检测输入文本是否缺字，并预览设备屏幕上的实际显示效果。' };
+        return { title: '字库查询', desc: '开发调试工具：检测设备内置字库支持范围并预览固件渲染效果。' };
     }
   }, [activeTab, summary?.capabilities.supportsHwMonitorStream]);
 
@@ -1857,73 +1910,78 @@ export default function App() {
                   />
                 </div>
               </section>
+            </div>
+          )}
 
-              {/* 底栏像素画布字体卡片（上位机本机已安装字体：中文与 ASCII 独立选用，缺字自动回退系统默认） */}
-              <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-[13px] font-semibold text-slate-800">
-                      底栏像素画布字体（中 / 英分设）
-                    </h3>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      按字符自动切换中文与 ASCII 字体，两者均缺字（如生僻字或 Emoji）时自动回退系统默认字体。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        persistConfig((c) => ({
-                          ...c,
-                          bottomCanvasFonts: {
+          {activeTab === 'software' &&
+            (() => {
+              const handleUpdateFonts = (patch: {
+                cjkFontFamily?: string;
+                asciiFontFamily?: string;
+                agentTitleCjkFontFamily?: string;
+                agentTitleAsciiFontFamily?: string;
+              }) => {
+                persistConfig((c) => ({
+                  ...c,
+                  bottomCanvasFonts: {
+                    cjkFontFamily:
+                      patch.cjkFontFamily ??
+                      c.bottomCanvasFonts?.cjkFontFamily ??
+                      'ZCOOL KuaiLe',
+                    asciiFontFamily:
+                      patch.asciiFontFamily ??
+                      c.bottomCanvasFonts?.asciiFontFamily ??
+                      'Quantico',
+                    agentTitleCjkFontFamily:
+                      patch.agentTitleCjkFontFamily ??
+                      c.bottomCanvasFonts?.agentTitleCjkFontFamily ??
+                      'ZCOOL KuaiLe',
+                    agentTitleAsciiFontFamily:
+                      patch.agentTitleAsciiFontFamily ??
+                      c.bottomCanvasFonts?.agentTitleAsciiFontFamily ??
+                      'Quantico',
+                  },
+                }));
+                if (summary.deviceConnected && config.collectors.onlineTagsEnabled) {
+                  window.setTimeout(() => {
+                    void pushOnlineTagsNow().catch(() => {});
+                  }, 220);
+                }
+              };
+
+              return (
+                <div className="flex flex-col gap-3.5">
+                  {/* 底栏标签与胶囊字体卡片 */}
+                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-[13px] font-semibold text-slate-800">
+                          底栏标签与胶囊字体（中 / 英分设）
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          用于主页底部标签与 Agent 右侧胶囊；按字符切换中/英字体，缺字自动回退系统默认字体。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateFonts({
                             cjkFontFamily: 'ZCOOL KuaiLe',
                             asciiFontFamily: 'Quantico',
-                          },
-                        }));
-                        if (summary.deviceConnected && config.collectors.onlineTagsEnabled) {
-                          window.setTimeout(() => {
-                            void pushOnlineTagsNow().catch(() => {});
-                          }, 200);
+                          })
                         }
-                      }}
-                      className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
-                    >
-                      恢复默认
-                    </button>
-                  </div>
-                </div>
+                        className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
 
-                {(() => {
-                  const handleUpdateFonts = (patch: {
-                    cjkFontFamily?: string;
-                    asciiFontFamily?: string;
-                  }) => {
-                    persistConfig((c) => ({
-                      ...c,
-                      bottomCanvasFonts: {
-                        cjkFontFamily:
-                          patch.cjkFontFamily ??
-                          c.bottomCanvasFonts?.cjkFontFamily ??
-                          'ZCOOL KuaiLe',
-                        asciiFontFamily:
-                          patch.asciiFontFamily ??
-                          c.bottomCanvasFonts?.asciiFontFamily ??
-                          'Quantico',
-                      },
-                    }));
-                    if (summary.deviceConnected && config.collectors.onlineTagsEnabled) {
-                      window.setTimeout(() => {
-                        void pushOnlineTagsNow().catch(() => {});
-                      }, 220);
-                    }
-                  };
-                  return (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <FontFamilyPicker
                         label="中文 / 非 ASCII 选用字体"
                         value={activeCjkFont}
                         fonts={systemFonts}
-                        sampleText="星期五 日本語"
+                        sampleText="自定义字符"
                         onChange={(family) => handleUpdateFonts({ cjkFontFamily: family })}
                       />
                       <FontFamilyPicker
@@ -1934,28 +1992,118 @@ export default function App() {
                         onChange={(family) => handleUpdateFonts({ asciiFontFamily: family })}
                       />
                     </div>
-                  );
-                })()}
 
-                {fontPreviewUrl && (
-                  <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>混排 1:1 像素预览（428×42 RGB565）</span>
-                      <span>在线与 Agent 实时生效；离线标签重新保存后生效</span>
+                    {fontPreviewUrl && (
+                      <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>底栏胶囊 1:1 像素预览（428×42 RGB565）</span>
+                          <span>在线与 Agent 实时生效；离线标签重新保存后生效</span>
+                        </div>
+                        <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
+                          <img
+                            src={fontPreviewUrl}
+                            alt="底栏中英双字体混排预览"
+                            className="h-[42px] w-[428px] max-w-full object-contain"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Agent 状态大字字体卡片 */}
+                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-[13px] font-semibold text-slate-800">
+                          Agent 状态大字字体（中 / 英分设）
+                        </h3>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          独立控制 Agent 画面左侧主状态大字（如「工作中」「任务完成」），与右侧小胶囊字体互不干扰。
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleUpdateFonts({
+                            agentTitleCjkFontFamily: 'ZCOOL KuaiLe',
+                            agentTitleAsciiFontFamily: 'Quantico',
+                          })
+                        }
+                        className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
+                      >
+                        恢复默认
+                      </button>
                     </div>
-                    <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
-                      <img
-                        src={fontPreviewUrl}
-                        alt="底栏中英双字体混排预览"
-                        className="h-[42px] w-[428px] max-w-full object-contain"
-                        style={{ imageRendering: 'pixelated' }}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <FontFamilyPicker
+                        label="状态大字中文 / 非 ASCII 字体"
+                        value={activeAgentTitleCjkFont}
+                        fonts={systemFonts}
+                        sampleText="工作中"
+                        onChange={(family) =>
+                          handleUpdateFonts({ agentTitleCjkFontFamily: family })
+                        }
+                      />
+                      <FontFamilyPicker
+                        label="状态大字 ASCII / 英文数字字体"
+                        value={activeAgentTitleAsciiFont}
+                        fonts={systemFonts}
+                        sampleText="READY"
+                        onChange={(family) =>
+                          handleUpdateFonts({ agentTitleAsciiFontFamily: family })
+                        }
                       />
                     </div>
-                  </div>
-                )}
-              </section>
-            </div>
-          )}
+
+                    {agentFontPreviewUrl && (
+                      <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>Agent 底栏 1:1 像素预览（428×42 RGB565）</span>
+                          <span>下次 Agent 状态刷新实时生效</span>
+                        </div>
+                        <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
+                          <img
+                            src={agentFontPreviewUrl}
+                            alt="Agent 状态大字与胶囊 1:1 预览"
+                            className="h-[42px] w-[428px] max-w-full object-contain"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 开发者选项卡片 */}
+                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <Code2 className="mt-0.5 h-4 w-4 shrink-0 text-[#ff5b1c]" />
+                        <div>
+                          <h3 className="text-[13px] font-semibold text-slate-800">
+                            开启开发者选项
+                          </h3>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            可开启调试相关功能或预览版功能，请谨慎使用
+                          </p>
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={Boolean(config.developerOptions)}
+                        onChange={(val) =>
+                          persistConfig((c) => ({
+                            ...c,
+                            developerOptions: val,
+                          }))
+                        }
+                        ariaLabel="开启开发者选项"
+                      />
+                    </div>
+                  </section>
+                </div>
+              );
+            })()}
 
           {activeTab === 'alerts' && (
             <AlertsSettingsPanel

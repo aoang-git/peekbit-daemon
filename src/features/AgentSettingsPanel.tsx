@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { BuiltinFaceCanvas } from '../components/BuiltinFaceCanvas';
 import { ColorHexInput } from '../components/ColorHexInput';
+import { MixedFontText } from '../components/FontFamilyPicker';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import {
   BUILTIN_BUZZER_PRESETS,
@@ -60,7 +61,6 @@ import {
   onRuntimeManageProgress,
   openAgentRuntimeDir,
   playBuzzerPreset,
-  previewAgentCanvasImage,
   previewAgentStatus,
   previewHardwareFace,
   reconnectAgentRuntime,
@@ -324,7 +324,6 @@ export function AgentSettingsPanel({
   const [previewPlayingId, setPreviewPlayingId] = useState<number | null>(null);
   const [statusPreviewBusy, setStatusPreviewBusy] = useState(false);
   const [statusPreviewSent, setStatusPreviewSent] = useState(false);
-  const [agentPixelPreviewUrl, setAgentPixelPreviewUrl] = useState<string | null>(null);
 
   // Agent_Status_Runtime 实时连接与配置入口状态
   const [ingress, setIngress] = useState<AgentIngressSnapshot | null>(null);
@@ -1365,91 +1364,12 @@ export function AgentSettingsPanel({
     }
   }, [parallelCountPrefix]);
 
-  // 1:1 实机 RGB565 像素预览（防抖 180ms 调用 Rust 渲染器）
-  const previewTitleText = currentStateRule.customTitle?.trim() || stateTabMeta.label;
-  const previewTitleTop = currentStateRule.textTopColor || '#FFFFFF';
-  const previewTitleBottom = currentStateRule.textBottomColor || '#A8D8FF';
-  const previewBarHex = currentStateRule.barColor || stateTabMeta.defaultBar;
-  const previewSrcLabel = isGlobalSelected ? 'Global' : selectedProfile?.label || 'Agent';
-  const previewDotHex =
-    (selectedProfile?.dotFollowBarColor ?? true)
-      ? previewBarHex
-      : selectedProfile?.dotColor || '#0EA5E9';
-  const previewChipBg = selectedProfile?.chipBgColor ?? '#2A384C';
-  const previewChipFg = selectedProfile?.chipFgColor ?? '#F8FAFC';
-  const previewTimerBg = selectedProfile?.timerChipBgColor ?? previewChipBg;
-  const previewTimerFg = selectedProfile?.timerChipFgColor ?? previewChipFg;
-  const previewParallelBg = selectedProfile?.parallelChipBgColor ?? previewChipBg;
-  const previewParallelFg = selectedProfile?.parallelChipFgColor ?? previewChipFg;
-
-  useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(() => {
-      const srcText = showActionSteps
-        ? `${previewSrcLabel}${actionStepsPrefix}3${actionStepsSuffix}`
-        : previewSrcLabel;
-      const chips = [
-        {
-          iconKind: 1,
-          bgColor: previewChipBg,
-          fgColor: previewChipFg,
-          accentColor: previewDotHex,
-          text: srcText,
-        },
-        {
-          iconKind: 2,
-          bgColor: previewTimerBg,
-          fgColor: previewTimerFg,
-          accentColor: previewTimerFg,
-          text: '42s',
-        },
-      ];
-      if (supportsUtf8Charset && showParallelCount) {
-        chips.push({
-          iconKind: 0,
-          bgColor: previewParallelBg,
-          fgColor: previewParallelFg,
-          accentColor: previewParallelFg,
-          text: `${parallelCountPrefix}3${parallelCountSuffix}`,
-        });
-      }
-      void previewAgentCanvasImage({
-        title: previewTitleText,
-        titleTopColor: previewTitleTop,
-        titleBottomColor: previewTitleBottom,
-        barColor: previewBarHex,
-        chips,
-      })
-        .then((url) => {
-          if (active) setAgentPixelPreviewUrl(url);
-        })
-        .catch(() => {});
-    }, 180);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [
-    previewTitleText,
-    previewTitleTop,
-    previewTitleBottom,
-    previewBarHex,
-    previewSrcLabel,
-    previewDotHex,
-    previewChipBg,
-    previewChipFg,
-    previewTimerBg,
-    previewTimerFg,
-    previewParallelBg,
-    previewParallelFg,
-    showActionSteps,
-    actionStepsPrefix,
-    actionStepsSuffix,
-    showParallelCount,
-    parallelCountPrefix,
-    parallelCountSuffix,
-    supportsUtf8Charset,
-  ]);
+  const chipCjkFont = config.bottomCanvasFonts?.cjkFontFamily ?? 'ZCOOL KuaiLe';
+  const chipAsciiFont = config.bottomCanvasFonts?.asciiFontFamily ?? 'Quantico';
+  const agentTitleCjkFont =
+    config.bottomCanvasFonts?.agentTitleCjkFontFamily ?? 'ZCOOL KuaiLe';
+  const agentTitleAsciiFont =
+    config.bottomCanvasFonts?.agentTitleAsciiFontFamily ?? 'Quantico';
 
   useEffect(() => {
     if (!parallelSuffixComposingRef.current) {
@@ -2388,12 +2308,16 @@ export function AgentSettingsPanel({
                     }`}
                   >
                     <span
-                      className="block bg-clip-text text-[18px] leading-tight font-bold tracking-[0.06em] text-transparent"
+                      className="inline-block bg-clip-text text-[20px] leading-tight font-bold tracking-[0.04em] text-transparent"
                       style={{
                         backgroundImage: `linear-gradient(180deg, ${textTopColor}, ${textBottomColor})`,
                       }}
                     >
-                      {displayStateTitle}
+                      <MixedFontText
+                        text={displayStateTitle}
+                        cjkFont={agentTitleCjkFont}
+                        asciiFont={agentTitleAsciiFont}
+                      />
                     </span>
                   </button>
 
@@ -2428,7 +2352,7 @@ export function AgentSettingsPanel({
                         cur === 'source_chip' ? null : 'source_chip',
                       )
                     }
-                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold tracking-wide transition ${
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-[12.5px] font-bold tracking-wide transition ${
                       activeColorPopover === 'source_chip'
                         ? 'ring-2 ring-[#ff5b1c]'
                         : 'hover:ring-2 hover:ring-white/35'
@@ -2448,8 +2372,11 @@ export function AgentSettingsPanel({
                       }}
                     />
                     <span>
-                      {selectedProfile.label}
-                      {showActionSteps ? `${actionStepsPrefix}3${actionStepsSuffix}` : ''}
+                      <MixedFontText
+                        text={`${selectedProfile.label}${showActionSteps ? `${actionStepsPrefix}3${actionStepsSuffix}` : ''}`}
+                        cjkFont={chipCjkFont}
+                        asciiFont={chipAsciiFont}
+                      />
                     </span>
                   </button>
 
@@ -2461,7 +2388,7 @@ export function AgentSettingsPanel({
                         cur === 'timer_chip' ? null : 'timer_chip',
                       )
                     }
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 font-mono-num text-[12.5px] font-bold transition ${
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-bold transition ${
                       activeColorPopover === 'timer_chip'
                         ? 'ring-2 ring-[#ff5b1c]'
                         : 'hover:ring-2 hover:ring-white/35'
@@ -2472,7 +2399,7 @@ export function AgentSettingsPanel({
                     }}
                   >
                     <Clock className="h-3.5 w-3.5 opacity-80" />
-                    20 s
+                    <MixedFontText text="20 s" cjkFont={chipCjkFont} asciiFont={chipAsciiFont} />
                   </button>
 
                   {supportsUtf8Charset && showParallelCount && (
@@ -2484,7 +2411,7 @@ export function AgentSettingsPanel({
                           cur === 'parallel_chip' ? null : 'parallel_chip',
                         )
                       }
-                      className={`inline-flex cursor-pointer items-center rounded-full px-2.5 py-1.5 font-mono-num text-[12.5px] font-bold transition ${
+                      className={`inline-flex cursor-pointer items-center rounded-full px-2.5 py-1.5 text-[12.5px] font-bold transition ${
                         activeColorPopover === 'parallel_chip'
                           ? 'ring-2 ring-[#ff5b1c]'
                           : 'hover:ring-2 hover:ring-white/35'
@@ -2494,7 +2421,11 @@ export function AgentSettingsPanel({
                         color: parallelChipFg,
                       }}
                     >
-                      {parallelCountPrefix}3{parallelCountSuffix}
+                      <MixedFontText
+                        text={`${parallelCountPrefix}3${parallelCountSuffix}`}
+                        cjkFont={chipCjkFont}
+                        asciiFont={chipAsciiFont}
+                      />
                     </button>
                   )}
                 </div>
@@ -2588,27 +2519,6 @@ export function AgentSettingsPanel({
                 </button>
               </div>
             </div>
-
-            {agentPixelPreviewUrl && (
-              <div className="mt-2 flex flex-col gap-1 rounded-[10px] border border-black/[0.06] bg-white/60 px-3 py-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-slate-600">
-                    实机 1:1 像素输出预览（428×42 RGB565）
-                  </span>
-                  <span className="text-slate-400">
-                    {supportsBottomCanvas ? '与设备屏幕逐像素一致' : '像素画布预览'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-center overflow-hidden rounded-[7px] bg-black p-1">
-                  <img
-                    src={agentPixelPreviewUrl}
-                    alt="Agent 底栏实机像素预览"
-                    className="h-[42px] w-[428px] max-w-full object-contain"
-                    style={{ imageRendering: 'pixelated' }}
-                  />
-                </div>
-              </div>
-            )}
 
             {/* 点击预览元素弹出的配色浮窗 */}
             {activeColorPopover === 'status_text' && (
