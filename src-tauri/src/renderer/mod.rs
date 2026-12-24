@@ -9,7 +9,8 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::{Datelike, Local};
 use cosmic_text::{
-    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Wrap,
+    Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Stretch, Style, SwashCache, Weight,
+    Wrap,
 };
 use serde::Serialize;
 
@@ -26,8 +27,8 @@ const FOOTER_PILL_Y: i32 = 10; // y=110 on screen -> y=10 in 42px band
 const FOOTER_PILL_H: i32 = 26;
 const FOOTER_PILL_R: i32 = 13;
 
-const STATUS_TITLE_LEFT: i32 = 16;
-const STATUS_TITLE_MAX_W: i32 = 116;
+const STATUS_TITLE_LEFT: i32 = 6;
+const STATUS_TITLE_MAX_W: i32 = 136;
 const STATUS_BAR_X: i32 = 54;
 const STATUS_BAR_Y: i32 = 33; // y=133 on screen
 const STATUS_BAR_W: i32 = 40;
@@ -292,22 +293,74 @@ fn is_ascii_only(text: &str) -> bool {
     text.bytes().all(|b| b < 0x80)
 }
 
-fn family_exists(font_system: &FontSystem, name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    font_system
-        .db()
-        .faces()
-        .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+struct ResolvedFontSpec {
+    family: Option<String>,
+    style: Style,
+    stretch: Stretch,
+    weight: Weight,
 }
 
-fn resolve_family<'a>(font_system: &FontSystem, configured: &'a str) -> Family<'a> {
-    if !configured.is_empty() && family_exists(font_system, configured) {
-        Family::Name(configured)
-    } else {
-        Family::SansSerif
+impl ResolvedFontSpec {
+    fn to_attrs(&self) -> Attrs<'_> {
+        let mut attrs = Attrs::new()
+            .style(self.style)
+            .stretch(self.stretch)
+            .weight(self.weight);
+        attrs = match self.family.as_deref() {
+            Some(name) => attrs.family(Family::Name(name)),
+            None => attrs.family(Family::SansSerif),
+        };
+        attrs
     }
+}
+
+/// 在 fontdb 中查找与用户所选名称最匹配的字面：
+/// - 保留数据库内精确大小写族名（cosmic-text 内部按精确字符串比对）；
+/// - 优先匹配 Normal 样式与 Normal 字宽，若该字体族仅有斜体或窄/宽体（如 Narrow/Condensed/艺术体），
+///   自动采用该字面实际的 style/stretch，避免 cosmic-text 静默过滤回退到系统默认字体。
+fn resolve_font_spec(font_system: &FontSystem, configured: &str) -> ResolvedFontSpec {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        return ResolvedFontSpec {
+            family: None,
+            style: Style::Normal,
+            stretch: Stretch::Normal,
+            weight: Weight::NORMAL,
+        };
+    }
+
+    let mut best: Option<(u32, ResolvedFontSpec)> = None;
+    for face in font_system.db().faces() {
+        let Some((exact_name, _)) = face
+            .families
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(trimmed))
+        else {
+            continue;
+        };
+        let style_pen: u32 = if face.style == Style::Normal { 0 } else { 1000 };
+        let stretch_pen: u32 = if face.stretch == Stretch::Normal { 0 } else { 500 };
+        let weight_pen: u32 = face.weight.0.abs_diff(Weight::NORMAL.0) as u32;
+        let score = style_pen + stretch_pen + weight_pen;
+        if best.as_ref().map(|(s, _)| score < *s).unwrap_or(true) {
+            best = Some((
+                score,
+                ResolvedFontSpec {
+                    family: Some(exact_name.clone()),
+                    style: face.style,
+                    stretch: face.stretch,
+                    weight: face.weight,
+                },
+            ));
+        }
+    }
+
+    best.map(|(_, spec)| spec).unwrap_or(ResolvedFontSpec {
+        family: None,
+        style: Style::Normal,
+        stretch: Stretch::Normal,
+        weight: Weight::NORMAL,
+    })
 }
 
 /// 将单行文本按 ASCII 与非 ASCII（中文/日韩/符号/Emoji）切分为连续片段，
@@ -355,11 +408,11 @@ fn layout_single_line(
             engine.agent_title_cjk_font_family.clone(),
         ),
     };
-    let ascii_family = resolve_family(&engine.font_system, &ascii_name);
-    let cjk_family = resolve_family(&engine.font_system, &cjk_name);
+    let ascii_spec = resolve_font_spec(&engine.font_system, &ascii_name);
+    let cjk_spec = resolve_font_spec(&engine.font_system, &cjk_name);
 
-    let ascii_attrs = Attrs::new().family(ascii_family);
-    let cjk_attrs = Attrs::new().family(cjk_family);
+    let ascii_attrs = ascii_spec.to_attrs();
+    let cjk_attrs = cjk_spec.to_attrs();
     let default_attrs = Attrs::new().family(Family::SansSerif);
 
     let mut buffer = Buffer::new(&mut engine.font_system, Metrics::new(font_size, line_height));
@@ -756,14 +809,33 @@ pub fn render_agent_bottom_rgba(spec: &AgentBottomRenderSpec) -> Vec<u8> {
     let mut buf = vec![0u8; (SCREEN_W * BAND_H * 4) as usize];
 
     with_engine(|engine| {
-        // 1. 左侧主状态标题（x=16..132, y=1..32，独立使用 Agent 状态大字字体）
+        // 1. 左侧主状态标题（x=6..142，视觉中心 x=74 与表情/提示条严格对齐；1–4 字保持原大字号，5–6 字自动阶梯微缩）
         let title_raw = spec.title.trim();
-        let title_font_size = if is_ascii_only(title_raw) { 23.0 } else { 27.0 };
+        let size_ladder: &[f32] = if is_ascii_only(title_raw) {
+            &[23.0, 21.0, 19.0, 17.0]
+        } else {
+            &[27.0, 24.0, 22.0, 20.0]
+        };
+        let mut chosen_size = *size_ladder.last().unwrap();
+        for &candidate in size_ladder {
+            let (_, measured_w) = layout_single_line(
+                engine,
+                FontSlot::AgentTitle,
+                title_raw,
+                candidate,
+                32.0,
+                None,
+            );
+            if measured_w.ceil() as i32 <= STATUS_TITLE_MAX_W {
+                chosen_size = candidate;
+                break;
+            }
+        }
         let (title_text, title_w) = trim_text_to_width(
             engine,
             FontSlot::AgentTitle,
             title_raw,
-            title_font_size,
+            chosen_size,
             32.0,
             STATUS_TITLE_MAX_W,
         );
@@ -776,7 +848,7 @@ pub fn render_agent_bottom_rgba(spec: &AgentBottomRenderSpec) -> Vec<u8> {
             title_x,
             1,
             STATUS_TITLE_LEFT + STATUS_TITLE_MAX_W,
-            title_font_size,
+            chosen_size,
             32.0,
             spec.title_top_rgb,
             spec.title_bottom_rgb,
@@ -935,6 +1007,32 @@ mod tests {
         let data_url = render_quantized_preview_data_url(&rgba, 6144);
         assert!(data_url.starts_with("data:image/bmp;base64,"));
         assert!(data_url.len() > 20_000);
+    }
+
+    #[test]
+    fn fits_five_cjk_agent_title_without_truncation() {
+        let title = "正在深度思考";
+        with_engine(|engine| {
+            let mut fitted_size = None;
+            for &candidate in &[27.0f32, 24.0, 22.0, 20.0] {
+                let (_, w) = layout_single_line(
+                    engine,
+                    FontSlot::AgentTitle,
+                    title,
+                    candidate,
+                    32.0,
+                    None,
+                );
+                if w.ceil() as i32 <= STATUS_TITLE_MAX_W {
+                    fitted_size = Some(candidate);
+                    break;
+                }
+            }
+            let size = fitted_size.expect("6-char title should fit after adaptive downscale");
+            let (trimmed, _) =
+                trim_text_to_width(engine, FontSlot::AgentTitle, title, size, 32.0, STATUS_TITLE_MAX_W);
+            assert_eq!(trimmed, title);
+        });
     }
 
     #[test]

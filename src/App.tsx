@@ -291,7 +291,7 @@ export default function App() {
         })
         .catch(() => {});
       void previewAgentCanvasImage({
-        title: '工作中',
+        title: 'AI 工作中',
         titleTopColor: '#FFFFFF',
         titleBottomColor: '#7DD3FC',
         barColor: '#38BDF8',
@@ -1951,15 +1951,13 @@ export default function App() {
 
               return (
                 <div className="flex flex-col gap-3.5">
-                  {/* 底栏标签与胶囊字体卡片 */}
-                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* 统一字体设置卡片：上部胶囊标签 + 下部 Agent 状态大字，布局紧凑克制 */}
+                  <section className="mica-card flex flex-col gap-4 rounded-[14px] p-4">
+                    <div className="flex items-center justify-between gap-3">
                       <div>
-                        <h3 className="text-[13px] font-semibold text-slate-800">
-                          底栏标签与胶囊字体（中 / 英分设）
-                        </h3>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          用于主页底部标签与 Agent 右侧胶囊；按字符切换中/英字体，缺字自动回退系统默认字体。
+                        <h3 className="text-[14px] font-semibold text-slate-900">底栏渲染字体</h3>
+                        <p className="mt-0.5 text-[11.5px] text-slate-500">
+                          按字符自动切换中 / 英字体，缺字与 Emoji 自动回退系统默认字体；离线标签重新保存后生效。
                         </p>
                       </div>
                       <button
@@ -1968,138 +1966,132 @@ export default function App() {
                           handleUpdateFonts({
                             cjkFontFamily: 'ZCOOL KuaiLe',
                             asciiFontFamily: 'Quantico',
-                          })
-                        }
-                        className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
-                      >
-                        恢复默认
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <FontFamilyPicker
-                        label="中文 / 非 ASCII 选用字体"
-                        value={activeCjkFont}
-                        fonts={systemFonts}
-                        sampleText="自定义字符"
-                        onChange={(family) => handleUpdateFonts({ cjkFontFamily: family })}
-                      />
-                      <FontFamilyPicker
-                        label="ASCII / 英文数字选用字体"
-                        value={activeAsciiFont}
-                        fonts={systemFonts}
-                        sampleText="CPU 12:34"
-                        onChange={(family) => handleUpdateFonts({ asciiFontFamily: family })}
-                      />
-                    </div>
-
-                    {fontPreviewUrl && (
-                      <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
-                        <div className="flex items-center justify-between text-[11px] text-slate-500">
-                          <span>底栏胶囊 1:1 像素预览（428×42 RGB565）</span>
-                          <span>在线与 Agent 实时生效；离线标签重新保存后生效</span>
-                        </div>
-                        <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
-                          <img
-                            src={fontPreviewUrl}
-                            alt="底栏中英双字体混排预览"
-                            className="h-[42px] w-[428px] max-w-full object-contain"
-                            style={{ imageRendering: 'pixelated' }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </section>
-
-                  {/* Agent 状态大字字体卡片 */}
-                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-[13px] font-semibold text-slate-800">
-                          Agent 状态大字字体（中 / 英分设）
-                        </h3>
-                        <p className="mt-0.5 text-[11px] text-slate-500">
-                          独立控制 Agent 画面左侧主状态大字（如「工作中」「任务完成」），与右侧小胶囊字体互不干扰。
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleUpdateFonts({
                             agentTitleCjkFontFamily: 'ZCOOL KuaiLe',
                             agentTitleAsciiFontFamily: 'Quantico',
                           })
                         }
-                        className="mica-btn cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
+                        className="mica-btn shrink-0 cursor-pointer rounded-[8px] px-2.5 py-1 text-[11.5px] font-medium text-slate-600 hover:text-slate-900"
                       >
                         恢复默认
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <FontFamilyPicker
-                        label="状态大字中文 / 非 ASCII 字体"
-                        value={activeAgentTitleCjkFont}
-                        fonts={systemFonts}
-                        sampleText="工作中"
-                        onChange={(family) =>
-                          handleUpdateFonts({ agentTitleCjkFontFamily: family })
-                        }
-                      />
-                      <FontFamilyPicker
-                        label="状态大字 ASCII / 英文数字字体"
-                        value={activeAgentTitleAsciiFont}
-                        fonts={systemFonts}
-                        sampleText="READY"
-                        onChange={(family) =>
-                          handleUpdateFonts({ agentTitleAsciiFontFamily: family })
-                        }
-                      />
+                    {/* 分区 1：标签胶囊（主页底栏 + Agent 右侧胶囊统一） */}
+                    <div className="flex flex-col gap-2.5 rounded-[11px] bg-black/[0.025] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12.5px] font-semibold text-slate-800">
+                            标签胶囊
+                          </span>
+                          <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10.5px] text-slate-500">
+                            主页底栏 · Agent 右侧胶囊
+                          </span>
+                        </div>
+                        <span className="text-[10.5px] text-slate-400">428×42 实机预览</span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <FontFamilyPicker
+                          label="中文字体"
+                          value={activeCjkFont}
+                          fonts={systemFonts}
+                          sampleText="自定义字符"
+                          onChange={(family) => handleUpdateFonts({ cjkFontFamily: family })}
+                        />
+                        <FontFamilyPicker
+                          label="英文 / 数字"
+                          value={activeAsciiFont}
+                          fonts={systemFonts}
+                          sampleText="CPU 12:34"
+                          onChange={(family) => handleUpdateFonts({ asciiFontFamily: family })}
+                        />
+                      </div>
+
+                      {fontPreviewUrl && (
+                        <div className="flex justify-center pt-0.5">
+                          <div className="inline-flex max-w-full items-center justify-center overflow-hidden rounded-[9px] border border-slate-800/90 bg-black px-2 py-1 shadow-xs">
+                            <img
+                              src={fontPreviewUrl}
+                              alt="底栏胶囊 1:1 像素预览"
+                              className="h-[42px] w-[428px] max-w-full object-contain"
+                              style={{ imageRendering: 'pixelated' }}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
 
-                    {agentFontPreviewUrl && (
-                      <div className="flex flex-col gap-1 border-t border-black/[0.05] pt-2.5">
-                        <div className="flex items-center justify-between text-[11px] text-slate-500">
-                          <span>Agent 底栏 1:1 像素预览（428×42 RGB565）</span>
-                          <span>下次 Agent 状态刷新实时生效</span>
+                    {/* 分区 2：Agent 状态大字（左侧主状态标题独立控制） */}
+                    <div className="flex flex-col gap-2.5 rounded-[11px] bg-black/[0.025] p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[12.5px] font-semibold text-slate-800">
+                            Agent 状态大字
+                          </span>
+                          <span className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[10.5px] text-slate-500">
+                            左侧主标题 · 支持 5–6 字自适应
+                          </span>
                         </div>
-                        <div className="flex items-center justify-center overflow-hidden rounded-[9px] border border-slate-800 bg-black p-1.5">
-                          <img
-                            src={agentFontPreviewUrl}
-                            alt="Agent 状态大字与胶囊 1:1 预览"
-                            className="h-[42px] w-[428px] max-w-full object-contain"
-                            style={{ imageRendering: 'pixelated' }}
-                          />
-                        </div>
+                        <span className="text-[10.5px] text-slate-400">428×42 实机预览</span>
                       </div>
-                    )}
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <FontFamilyPicker
+                          label="中文字体"
+                          value={activeAgentTitleCjkFont}
+                          fonts={systemFonts}
+                          sampleText="工作中"
+                          onChange={(family) =>
+                            handleUpdateFonts({ agentTitleCjkFontFamily: family })
+                          }
+                        />
+                        <FontFamilyPicker
+                          label="英文 / 数字"
+                          value={activeAgentTitleAsciiFont}
+                          fonts={systemFonts}
+                          sampleText="AI READY"
+                          onChange={(family) =>
+                            handleUpdateFonts({ agentTitleAsciiFontFamily: family })
+                          }
+                        />
+                      </div>
+
+                      {agentFontPreviewUrl && (
+                        <div className="flex justify-center pt-0.5">
+                          <div className="inline-flex max-w-full items-center justify-center overflow-hidden rounded-[9px] border border-slate-800/90 bg-black px-2 py-1 shadow-xs">
+                            <img
+                              src={agentFontPreviewUrl}
+                              alt="Agent 状态大字与胶囊 1:1 预览"
+                              className="h-[42px] w-[428px] max-w-full object-contain"
+                              style={{ imageRendering: 'pixelated' }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </section>
 
                   {/* 开发者选项卡片 */}
-                  <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-start gap-2.5">
-                        <Code2 className="mt-0.5 h-4 w-4 shrink-0 text-[#ff5b1c]" />
-                        <div>
-                          <h3 className="text-[13px] font-semibold text-slate-800">
-                            开启开发者选项
-                          </h3>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            可开启调试相关功能或预览版功能，请谨慎使用
-                          </p>
-                        </div>
+                  <section className="mica-card flex items-center justify-between gap-3 rounded-[14px] px-4 py-3.5">
+                    <div className="flex items-start gap-2.5">
+                      <Code2 className="mt-0.5 h-4 w-4 shrink-0 text-[#ff5b1c]" />
+                      <div>
+                        <h3 className="text-[13px] font-semibold text-slate-800">开启开发者选项</h3>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          可开启调试相关功能或预览版功能，请谨慎使用
+                        </p>
                       </div>
-                      <ToggleSwitch
-                        checked={Boolean(config.developerOptions)}
-                        onChange={(val) =>
-                          persistConfig((c) => ({
-                            ...c,
-                            developerOptions: val,
-                          }))
-                        }
-                        ariaLabel="开启开发者选项"
-                      />
                     </div>
+                    <ToggleSwitch
+                      checked={Boolean(config.developerOptions)}
+                      onChange={(val) =>
+                        persistConfig((c) => ({
+                          ...c,
+                          developerOptions: val,
+                        }))
+                      }
+                      ariaLabel="开启开发者选项"
+                    />
                   </section>
                 </div>
               );
