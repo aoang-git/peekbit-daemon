@@ -97,6 +97,10 @@ export interface OfflineTagsSettings {
 
 export type AgentSourceMode = 'off' | 'file' | 'plugin' | 'hybrid';
 
+export type AgentSourceType = 'local' | 'external';
+
+export type AgentStateBehavior = 'active' | 'attention' | 'terminal' | 'terminal_error';
+
 export type AgentVisualStateKey =
   | 'working'
   | 'waiting_confirmation'
@@ -105,6 +109,8 @@ export type AgentVisualStateKey =
   | 'interrupted';
 
 export interface AgentStateOverride {
+  enabled?: boolean;
+  behavior?: AgentStateBehavior;
   faceIds?: number[];
   barColor?: string;
   textTopColor?: string;
@@ -118,6 +124,8 @@ export interface AgentStateOverride {
 
 export interface AgentProfileConfig {
   mode: AgentSourceMode;
+  sourceType?: AgentSourceType;
+  enabled?: boolean;
   label: string;
   dotColor: string;
   dotFollowBarColor?: boolean;
@@ -127,7 +135,7 @@ export interface AgentProfileConfig {
   timerChipFgColor?: string;
   parallelChipBgColor?: string;
   parallelChipFgColor?: string;
-  states?: Partial<Record<AgentVisualStateKey, AgentStateOverride>>;
+  states?: Record<string, AgentStateOverride>;
 }
 
 export interface AgentGlobalOverrideConfig {
@@ -425,6 +433,21 @@ export interface AgentLiveStatus {
   activeSessions: number;
   lastFactKind?: string;
   lastUpdatedAtMs?: number;
+  sourceOrigin?: 'local' | 'external' | string;
+  suggestedLabel?: string;
+}
+
+export interface ExternalReportOutcome {
+  accepted: boolean;
+  agent: string;
+  sessionId: string;
+  state: string;
+  stateLabel?: string;
+  behavior?: string;
+  activeSessions: number;
+  reason?: string;
+  allowedStates?: string[];
+  hint?: string;
 }
 
 export type AgentIngressStatusCode =

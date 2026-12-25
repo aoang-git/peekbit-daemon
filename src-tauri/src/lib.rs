@@ -275,6 +275,7 @@ async fn get_hardware_font_resources(
 #[serde(rename_all = "camelCase")]
 struct PreviewAgentStatusPayload {
     state_key: String,
+    behavior: Option<String>,
     title: String,
     source_label: String,
     source_chip_text: String,
@@ -312,7 +313,12 @@ async fn preview_agent_status(
             "completed" => 3,
             "failed" => 4,
             "interrupted" => 5,
-            _ => 1,
+            _ => match payload.behavior.as_deref() {
+                Some("attention") => 2,
+                Some("terminal") => 3,
+                Some("terminal_error") => 4,
+                _ => 1,
+            },
         };
         let action_ids: Vec<u32> = {
             let mapped: Vec<u32> = payload
@@ -653,6 +659,69 @@ fn get_agent_ingress_status(state: State<'_, Arc<AppState>>) -> AgentIngressSnap
 }
 
 #[tauri::command]
+fn simulate_external_agent_report(
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+    state_key: String,
+    session_id: Option<String>,
+    title: Option<String>,
+) -> crate::pipelines::ExternalReportOutcome {
+    let cfg = state.get_config();
+    let req = crate::pipelines::ExternalReportRequest {
+        agent: agent_id,
+        state: state_key,
+        session_id: session_id.or_else(|| Some("ui-test".to_string())),
+        step: Some(true),
+        title,
+        event: Some("ui.test".to_string()),
+        label: None,
+    };
+    let outcome = state.pipeline.ingest_external_report(&cfg, &req);
+    let summary = if outcome.accepted {
+        format!(
+            "界面模拟上报 -> {} [{}]",
+            outcome
+                .state_label
+                .as_deref()
+                .unwrap_or(outcome.state.as_str()),
+            outcome.state
+        )
+    } else {
+        format!(
+            "界面模拟上报未生效 ({}) -> state={}",
+            outcome.reason.as_deref().unwrap_or("ignored"),
+            outcome.state
+        )
+    };
+    state.ingress.record_external_report(
+        &outcome.agent,
+        &outcome.state,
+        outcome.accepted,
+        outcome.active_sessions,
+        "ui.test",
+        summary,
+        None,
+        None,
+    );
+    outcome
+}
+
+#[tauri::command]
+fn clear_external_agent_session(
+    state: State<'_, Arc<AppState>>,
+    agent_id: String,
+    session_id: Option<String>,
+) -> usize {
+    let (cleared, remaining) = state
+        .pipeline
+        .clear_external_session(&agent_id, session_id.as_deref());
+    state
+        .ingress
+        .record_external_clear(&agent_id, session_id.as_deref(), cleared, remaining);
+    cleared
+}
+
+#[tauri::command]
 async fn reconnect_agent_runtime(
     state: State<'_, Arc<AppState>>,
 ) -> Result<AgentIngressSnapshot, String> {
@@ -974,6 +1043,8 @@ pub fn run() {
             push_online_tags_now,
             test_custom_tag_script,
             get_agent_ingress_status,
+            simulate_external_agent_report,
+            clear_external_agent_session,
             reconnect_agent_runtime,
             clear_agent_status_logs,
             export_agent_status_logs,

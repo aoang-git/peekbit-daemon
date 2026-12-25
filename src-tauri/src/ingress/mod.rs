@@ -54,7 +54,7 @@ pub struct AgentStatusLogEntry {
 #[serde(rename_all = "camelCase")]
 pub struct AgentLiveStatus {
     pub agent_id: String,
-    /// "working" | "waiting_confirmation" | "completed" | "failed" | "interrupted" | "idle" | "unknown"
+    /// "working" | "waiting_confirmation" | "completed" | "failed" | "interrupted" | "idle" | "unknown" | 自定义状态 key
     pub live_state: String,
     /// "healthy" | "degraded" | "unavailable" | "unknown"
     pub health: String,
@@ -65,6 +65,12 @@ pub struct AgentLiveStatus {
     pub last_fact_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_updated_at_ms: Option<u64>,
+    /// "local" | "external"（区分本地监控服务发现与外部 HTTP 上报，避免本地服务断线清空外部状态）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_origin: Option<String>,
+    /// 外部上报携带的建议显示名（供未建卡片时的自动发现一键添加使用）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,15 +262,110 @@ impl AgentIngressManager {
     }
 
     /// 将裁决管线的真实会话状态与活跃会话数同步回各 Agent 卡片视图
-    pub fn sync_agent_live_states(&self, states: &BTreeMap<String, (&'static str, u32)>) {
+    pub fn sync_agent_live_states(&self, states: &BTreeMap<String, (String, u32)>) {
         self.update_snapshot(|s| {
             for (agent_id, (live_state, active_sessions)) in states {
                 if let Some(entry) = s.agents.get_mut(agent_id) {
-                    entry.live_state = (*live_state).to_string();
+                    entry.live_state = live_state.clone();
                     entry.active_sessions = *active_sessions;
                 }
             }
         });
+    }
+
+    /// 记录来自 127.0.0.1:17307 外部 HTTP 接口的状态上报（独立于本地 Runtime 连接状态）
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_external_report(
+        &self,
+        agent_id: &str,
+        state_key: &str,
+        accepted: bool,
+        active_sessions: u32,
+        event_label: &str,
+        summary: String,
+        data_preview: Option<String>,
+        suggested_label: Option<&str>,
+    ) {
+        let now = now_ms();
+        let clean_id = agent_id.trim().to_ascii_lowercase();
+        let clean_suggested = suggested_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        self.update_snapshot(|s| {
+            s.last_event_at_ms = Some(now);
+            s.fact_count = s.fact_count.saturating_add(1);
+            let entry = s
+                .agents
+                .entry(clean_id.clone())
+                .or_insert_with(|| AgentLiveStatus {
+                    agent_id: clean_id.clone(),
+                    live_state: "idle".to_string(),
+                    health: "healthy".to_string(),
+                    health_detail: None,
+                    active_sessions: 0,
+                    last_fact_kind: None,
+                    last_updated_at_ms: Some(now),
+                    source_origin: Some("external".to_string()),
+                    suggested_label: clean_suggested.clone(),
+                });
+            if accepted {
+                entry.live_state = state_key.to_string();
+                entry.active_sessions = active_sessions;
+            }
+            entry.health = "healthy".to_string();
+            entry.last_fact_kind = Some(event_label.to_string());
+            entry.last_updated_at_ms = Some(now);
+            entry.source_origin = Some("external".to_string());
+            if clean_suggested.is_some() {
+                entry.suggested_label = clean_suggested;
+            }
+        });
+
+        let level = if accepted { "info" } else { "warn" };
+        self.push_log(
+            "ingress",
+            level,
+            Some(clean_id),
+            event_label,
+            summary,
+            data_preview,
+        );
+    }
+
+    /// 记录外部 HTTP 接口显式清空会话
+    pub fn record_external_clear(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        cleared_count: usize,
+        remaining_active: u32,
+    ) {
+        let now = now_ms();
+        let clean_id = agent_id.trim().to_ascii_lowercase();
+        self.update_snapshot(|s| {
+            if let Some(entry) = s.agents.get_mut(&clean_id) {
+                entry.active_sessions = remaining_active;
+                if remaining_active == 0 {
+                    entry.live_state = "idle".to_string();
+                }
+                entry.last_fact_kind = Some("http.clear".to_string());
+                entry.last_updated_at_ms = Some(now);
+            }
+        });
+        let target = match session_id {
+            Some(sid) => format!("会话 {sid}"),
+            None => "全部会话".to_string(),
+        };
+        self.push_log(
+            "ingress",
+            "info",
+            Some(clean_id),
+            "http.clear",
+            format!("外部接口清空{target}（已清除 {cleared_count} 条）"),
+            None,
+        );
     }
 
     pub fn cache_launch_spec_from_pid(&self, pid: u32) -> Option<String> {
@@ -479,7 +580,9 @@ impl AgentIngressManager {
             s.runtime_pid = runtime_pid;
             s.runtime_version = None;
             s.epoch = None;
-            s.agents.clear();
+            // 仅清理本地监控服务的瞬态卡片状态，保留外部 HTTP 自主上报来源的实时状态与自动发现记录
+            s.agents
+                .retain(|_, a| a.source_origin.as_deref() == Some("external"));
         });
     }
 
@@ -629,9 +732,20 @@ impl AgentIngressManager {
         };
 
         let session_id = extract_session_id(val, payload);
+        let top_origin = val
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
 
         if let Some(pipe) = pipeline {
-            pipe.ingest_fact(&kind, &agent_id, session_id.as_deref(), payload);
+            pipe.ingest_fact(
+                &kind,
+                &agent_id,
+                session_id.as_deref(),
+                top_origin.as_deref(),
+                payload,
+            );
         }
 
         let active_sessions = if let Ok(mut tracker) = self.tracker.write() {
@@ -664,6 +778,14 @@ impl AgentIngressManager {
                     active_sessions: 0,
                     last_fact_kind: None,
                     last_updated_at_ms: Some(now),
+                    source_origin: Some(
+                        if top_origin.as_deref() == Some("external") {
+                            "external".to_string()
+                        } else {
+                            "local".to_string()
+                        },
+                    ),
+                    suggested_label: None,
                 });
 
             entry.last_fact_kind = Some(kind.clone());
@@ -1344,8 +1466,8 @@ fn is_terminal_fact(kind: &str, payload: &Value) -> bool {
 
 fn normalize_state_str(raw: &str) -> Option<&'static str> {
     match raw.trim().to_lowercase().as_str() {
-        "working" | "running" | "busy" | "thinking" | "streaming" | "executing" | "started"
-        | "in_progress" => Some("working"),
+        "working" | "tool_activity" | "running" | "busy" | "thinking" | "streaming"
+        | "executing" | "started" | "in_progress" => Some("working"),
         "waiting_confirmation" | "waiting_approval" | "needs_approval" | "approval"
         | "awaiting_approval" | "confirm" | "confirmation" => Some("waiting_confirmation"),
         "completed" | "complete" | "done" | "finished" | "success" | "succeeded" => {
@@ -1506,6 +1628,8 @@ fn seed_agents_from_value(sources: &Value, agents: &mut BTreeMap<String, AgentLi
                             active_sessions: 0,
                             last_fact_kind: None,
                             last_updated_at_ms: Some(now),
+                            source_origin: Some("local".to_string()),
+                            suggested_label: None,
                         });
                 }
             }
@@ -1540,6 +1664,8 @@ fn seed_agents_from_value(sources: &Value, agents: &mut BTreeMap<String, AgentLi
                         active_sessions: 0,
                         last_fact_kind: None,
                         last_updated_at_ms: Some(now),
+                        source_origin: Some("local".to_string()),
+                        suggested_label: None,
                     });
             }
         }

@@ -1,0 +1,303 @@
+import type {
+  AgentProfileConfig,
+  AgentSourceType,
+  AgentStateBehavior,
+  AgentStateOverride,
+  AgentVisualStateKey,
+} from '../types/daemon';
+
+export const BUILTIN_LOCAL_AGENT_IDS = new Set([
+  'codex',
+  'claude',
+  'antigravity',
+  'deepseek',
+  'pi',
+]);
+
+export interface StandardStateMeta {
+  key: AgentVisualStateKey;
+  label: string;
+  screenText: string;
+  behavior: AgentStateBehavior;
+  defaultBar: string;
+  defaultSec: number;
+  defaultTimeoutSec: number;
+}
+
+export const STANDARD_STATE_TABS: readonly StandardStateMeta[] = [
+  {
+    key: 'working',
+    label: '工作中',
+    screenText: 'WORKING',
+    behavior: 'active',
+    defaultBar: '#38BDF8',
+    defaultSec: 0,
+    defaultTimeoutSec: 300,
+  },
+  {
+    key: 'waiting_confirmation',
+    label: '等待确认',
+    screenText: 'WAIT CONFIRM',
+    behavior: 'attention',
+    defaultBar: '#F5A524',
+    defaultSec: 0,
+    defaultTimeoutSec: 1800,
+  },
+  {
+    key: 'completed',
+    label: '已完成',
+    screenText: 'COMPLETED',
+    behavior: 'terminal',
+    defaultBar: '#2FBF71',
+    defaultSec: 10,
+    defaultTimeoutSec: 0,
+  },
+  {
+    key: 'failed',
+    label: '失败',
+    screenText: 'FAILED',
+    behavior: 'terminal_error',
+    defaultBar: '#EF4444',
+    defaultSec: 15,
+    defaultTimeoutSec: 0,
+  },
+  {
+    key: 'interrupted',
+    label: '中断',
+    screenText: 'INTERRUPTED',
+    behavior: 'terminal',
+    defaultBar: '#A855F7',
+    defaultSec: 10,
+    defaultTimeoutSec: 0,
+  },
+];
+
+export const STANDARD_STATE_KEY_SET = new Set<string>(STANDARD_STATE_TABS.map((t) => t.key));
+
+export const STATE_BEHAVIOR_OPTIONS: ReadonlyArray<{
+  value: AgentStateBehavior;
+  label: string;
+  shortHint: string;
+  defaultBar: string;
+  defaultMaxSec: number;
+  defaultTimeoutSec: number;
+}> = [
+  {
+    value: 'active',
+    label: '持续活跃',
+    shortHint: '连续计时、支持并行与步数递增，默认 300 秒无更新超时',
+    defaultBar: '#38BDF8',
+    defaultMaxSec: 0,
+    defaultTimeoutSec: 300,
+  },
+  {
+    value: 'attention',
+    label: '高优等待',
+    shortHint: '最高优先级抢占显示，适合审批/等待人工介入',
+    defaultBar: '#F5A524',
+    defaultMaxSec: 0,
+    defaultTimeoutSec: 1800,
+  },
+  {
+    value: 'terminal',
+    label: '瞬时完成',
+    shortHint: '冻结计时、归档历史并展示数秒后自动退回时钟',
+    defaultBar: '#2FBF71',
+    defaultMaxSec: 10,
+    defaultTimeoutSec: 0,
+  },
+  {
+    value: 'terminal_error',
+    label: '瞬时异常',
+    shortHint: '高于普通完成的异常抢占提示，展示后自动退回时钟',
+    defaultBar: '#EF4444',
+    defaultMaxSec: 15,
+    defaultTimeoutSec: 0,
+  },
+];
+
+export function resolveProfileSourceType(
+  agentId: string,
+  profile: AgentProfileConfig,
+): AgentSourceType {
+  if (profile.sourceType === 'local' || profile.sourceType === 'external') {
+    return profile.sourceType;
+  }
+  if (profile.mode === 'plugin') return 'external';
+  if (profile.mode === 'file' || profile.mode === 'hybrid') return 'local';
+  return BUILTIN_LOCAL_AGENT_IDS.has(agentId.toLowerCase()) ? 'local' : 'external';
+}
+
+export function resolveProfileEnabled(profile: AgentProfileConfig): boolean {
+  if (typeof profile.enabled === 'boolean') return profile.enabled;
+  return profile.mode !== 'off';
+}
+
+export function resolveStateBehavior(
+  stateKey: string,
+  rule?: AgentStateOverride,
+): AgentStateBehavior {
+  if (rule?.behavior) return rule.behavior;
+  const std = STANDARD_STATE_TABS.find((t) => t.key === stateKey);
+  return std?.behavior ?? 'active';
+}
+
+export function resolveStateDefaultMeta(
+  stateKey: string,
+  rule?: AgentStateOverride,
+): {
+  key: string;
+  label: string;
+  behavior: AgentStateBehavior;
+  defaultBar: string;
+  defaultSec: number;
+  defaultTimeoutSec: number;
+  isBuiltin: boolean;
+} {
+  const std = STANDARD_STATE_TABS.find((t) => t.key === stateKey);
+  if (std) {
+    return {
+      key: std.key,
+      label: std.label,
+      behavior: rule?.behavior ?? std.behavior,
+      defaultBar: std.defaultBar,
+      defaultSec: std.defaultSec,
+      defaultTimeoutSec: std.defaultTimeoutSec,
+      isBuiltin: true,
+    };
+  }
+  const behavior = rule?.behavior ?? 'active';
+  const behMeta =
+    STATE_BEHAVIOR_OPTIONS.find((b) => b.value === behavior) ?? STATE_BEHAVIOR_OPTIONS[0];
+  return {
+    key: stateKey,
+    label: rule?.customTitle?.trim() || stateKey,
+    behavior,
+    defaultBar: behMeta.defaultBar,
+    defaultSec: behMeta.defaultMaxSec,
+    defaultTimeoutSec: behMeta.defaultTimeoutSec,
+    isBuiltin: false,
+  };
+}
+
+export function listOrderedStateKeys(
+  profile: AgentProfileConfig,
+  isExternal: boolean,
+): string[] {
+  const baseKeys: string[] = STANDARD_STATE_TABS.map((t) => t.key);
+  if (!isExternal) return baseKeys;
+  const customKeys = Object.keys(profile.states ?? {})
+    .filter((k) => !STANDARD_STATE_KEY_SET.has(k))
+    .sort();
+  return [...baseKeys, ...customKeys];
+}
+
+export function buildDefaultAgentStates(): Record<string, AgentStateOverride> {
+  return {
+    working: {
+      enabled: true,
+      behavior: 'active',
+      faceIds: [0],
+      barColor: '#38BDF8',
+      maxDisplaySeconds: 0,
+      staleTimeoutSeconds: 300,
+    },
+    waiting_confirmation: {
+      enabled: true,
+      behavior: 'attention',
+      faceIds: [0],
+      barColor: '#F5A524',
+      maxDisplaySeconds: 0,
+      staleTimeoutSeconds: 1800,
+    },
+    completed: {
+      enabled: true,
+      behavior: 'terminal',
+      faceIds: [0],
+      barColor: '#2FBF71',
+      maxDisplaySeconds: 10,
+      staleTimeoutSeconds: 0,
+    },
+    failed: {
+      enabled: true,
+      behavior: 'terminal_error',
+      faceIds: [0],
+      barColor: '#EF4444',
+      maxDisplaySeconds: 15,
+      staleTimeoutSeconds: 0,
+    },
+    interrupted: {
+      enabled: true,
+      behavior: 'terminal',
+      faceIds: [0],
+      barColor: '#A855F7',
+      maxDisplaySeconds: 10,
+      staleTimeoutSeconds: 0,
+    },
+  };
+}
+
+export function buildExternalPowerShellExample(
+  agentId: string,
+  stateKey: string,
+  port = 17307,
+): string {
+  return `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${port}/v1/agent/report" -ContentType "application/json" -Body '{"agent":"${agentId}","state":"${stateKey}","sessionId":"demo-1","step":true}'`;
+}
+
+export function buildExternalAiIntegrationPrompt(
+  agentId: string,
+  profile: AgentProfileConfig,
+  port = 17307,
+): string {
+  const keys = listOrderedStateKeys(profile, true);
+  const enabledEntries = keys
+    .map((key) => {
+      const rule = profile.states?.[key];
+      const enabled = rule?.enabled ?? true;
+      if (!enabled) return null;
+      const meta = resolveStateDefaultMeta(key, rule);
+      const displayTitle = rule?.customTitle?.trim() || meta.label;
+      const behLabel =
+        STATE_BEHAVIOR_OPTIONS.find((b) => b.value === meta.behavior)?.label ?? '持续活跃';
+      return `- \`${key}\`（${displayTitle} · ${behLabel}）`;
+    })
+    .filter((line): line is string => line !== null);
+
+  const statesBlock =
+    enabledEntries.length > 0
+      ? enabledEntries.join('\n')
+      : '- `working`（工作中 · 持续活跃）\n- `completed`（已完成 · 瞬时完成）';
+
+  return `请为当前平台/AI 工具编写一个 PeekBit 桌面副屏状态上报插件（或原生 Hook 脚本）。
+
+## 1. 上报目标与身份（已在 PeekBit 上位机中建好来源对象）
+- 上报接口：\`POST http://127.0.0.1:${port}/v1/agent/report\`（Content-Type: application/json，**不要携带 Origin 头**）
+- 清除接口：\`POST http://127.0.0.1:${port}/v1/agent/clear\`（请求体 \`{"agent":"${agentId}","sessionId":"..."}\`）
+- 来源自检：\`GET http://127.0.0.1:${port}/v1/agent/sources\`
+- 固定来源 ID（\`agent\`）：\`${agentId}\`（显示名：${profile.label}）
+
+## 2. 本来源当前已启用的状态列表（请将宿主原生生命周期精确映射到以下 \`state\`）
+${statesBlock}
+- \`idle\`（可选，用于会话关闭或显式退回主时钟）
+
+## 3. 请求 JSON 格式
+\`\`\`json
+{
+  "agent": "${agentId}",
+  "state": "working",
+  "sessionId": "当前会话或窗口唯一ID",
+  "step": true,
+  "event": "原生事件名（可选，便于日志排查）",
+  "title": "可选短状态文案（留空则使用上位机预设）"
+}
+\`\`\`
+
+## 4. 必须遵守的开发与避坑守则
+1. **先核对当前工具/IDE 版本的官方原生插件或 Hook 生命周期接口**，优先使用确定性原生回调，绝不依赖模型在对话里“记得执行命令”。
+2. **避免误判终态**：单次工具调用失败（模型可能继续重试）不要报 \`failed\`；中间回复结束（仍有后续步骤）不要报 \`completed\`。
+3. **不伪造进展**：只在真实阶段变化或工具/步骤推进时传 \`"step": true\`；如需对超长单步保活请传 \`"step": false\`。
+4. **严格非阻塞（best-effort）**：HTTP 超时控制在 \`<= 1000 ms\`，PeekBit 未启动或网络异常时静默吞错，绝不可卡死或中断宿主工作。
+5. **隐私红线**：严禁上报用户 Prompt、代码片段、本地路径、工具入参/输出正文或任何密钥。
+6. **自测验证**：写完后请先用真实接口发一次状态上报，确认返回 \`{"ok":true,"accepted":true,...}\`（若返回 \`accepted: false\`，请根据 \`reason\` 和 \`allowedStates\` 立即自纠）。`;
+}

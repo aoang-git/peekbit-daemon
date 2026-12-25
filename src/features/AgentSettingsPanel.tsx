@@ -13,6 +13,7 @@ import {
   ListVideo,
   Palette,
   Play,
+  Plug,
   Plus,
   Power,
   RefreshCw,
@@ -24,6 +25,7 @@ import {
   Smile,
   Sparkles,
   Square,
+  Terminal,
   Trash2,
   Volume2,
   X,
@@ -52,6 +54,7 @@ import {
 import {
   checkRuntimeUpdate,
   clearAgentStatusLogs,
+  clearExternalAgentSession,
   exportAgentStatusLogs,
   getAgentIngressStatus,
   getDeviceFontCharset,
@@ -65,26 +68,37 @@ import {
   previewHardwareFace,
   reconnectAgentRuntime,
   restartAgentRuntime,
+  simulateExternalAgentReport,
   stopAgentRuntime,
   syncRegistry,
   uninstallRuntime,
 } from '../services/daemonApi';
+import {
+  STANDARD_STATE_TABS,
+  STATE_BEHAVIOR_OPTIONS,
+  buildDefaultAgentStates,
+  buildExternalAiIntegrationPrompt,
+  buildExternalPowerShellExample,
+  listOrderedStateKeys,
+  resolveProfileEnabled,
+  resolveProfileSourceType,
+  resolveStateDefaultMeta,
+} from '../lib/externalAgentPrompt';
 import type {
   AgentGlobalOverrideConfig,
   AgentIngressSnapshot,
   AgentLiveStatus,
   AgentProfileConfig,
-  AgentSourceMode,
+  AgentSourceType,
+  AgentStateBehavior,
   AgentStateOverride,
   AgentStatusLogEntry,
-  AgentVisualStateKey,
   DaemonConfig,
   DaemonRuntimeSummary,
   DeviceFontCharsetInfo,
   HardwareFaceCatalogItemView,
   HardwareFaceResources,
   HardwareMediaSlotView,
-  RegistryAgentItem,
   RegistryState,
   RuntimeManageProgressEvent,
   RuntimeUpdateInfo,
@@ -166,67 +180,7 @@ const DEFAULT_GLOBAL_OVERRIDE: AgentGlobalOverrideConfig = {
   },
 };
 
-const MODE_OPTIONS: Array<{
-  id: AgentSourceMode;
-  label: string;
-  badge: string;
-  shortHint: string;
-}> = [
-  { id: 'off', label: '关闭', badge: '关闭', shortHint: '不响应此来源' },
-  { id: 'file', label: '本地监测', badge: '本地', shortHint: '仅监听本地会话日志' },
-  { id: 'plugin', label: '插件来源', badge: '插件', shortHint: '仅接收插件状态上报' },
-  { id: 'hybrid', label: '混合判断', badge: '混合', shortHint: '本地日志 + 插件优先融合' },
-];
-
-const STATE_TABS: Array<{
-  key: AgentVisualStateKey;
-  label: string;
-  screenText: string;
-  defaultBar: string;
-  defaultSec: number;
-  defaultTimeoutSec: number;
-}> = [
-  {
-    key: 'working',
-    label: '工作中',
-    screenText: 'WORKING',
-    defaultBar: '#38BDF8',
-    defaultSec: 0,
-    defaultTimeoutSec: 300,
-  },
-  {
-    key: 'waiting_confirmation',
-    label: '等待确认',
-    screenText: 'WAIT CONFIRM',
-    defaultBar: '#F5A524',
-    defaultSec: 0,
-    defaultTimeoutSec: 1800,
-  },
-  {
-    key: 'completed',
-    label: '已完成',
-    screenText: 'COMPLETED',
-    defaultBar: '#2FBF71',
-    defaultSec: 10,
-    defaultTimeoutSec: 0,
-  },
-  {
-    key: 'failed',
-    label: '失败',
-    screenText: 'FAILED',
-    defaultBar: '#EF4444',
-    defaultSec: 15,
-    defaultTimeoutSec: 0,
-  },
-  {
-    key: 'interrupted',
-    label: '中断',
-    screenText: 'INTERRUPTED',
-    defaultBar: '#A855F7',
-    defaultSec: 10,
-    defaultTimeoutSec: 0,
-  },
-];
+const STATE_TABS = STANDARD_STATE_TABS;
 
 const BAR_PRESETS = ['#38BDF8', '#FF5B1C', '#F5A524', '#2FBF71', '#EF4444', '#A855F7'];
 
@@ -263,7 +217,16 @@ export function AgentSettingsPanel({
   const [registry, setRegistry] = useState<RegistryState | null>(null);
   const [registrySyncing, setRegistrySyncing] = useState(false);
   const [registrySyncHint, setRegistrySyncHint] = useState<string | null>(null);
-  const [activeStateKey, setActiveStateKey] = useState<AgentVisualStateKey>('working');
+  const [activeStateKey, setActiveStateKey] = useState<string>('working');
+  const [addingCustomState, setAddingCustomState] = useState(false);
+  const [newStateKey, setNewStateKey] = useState('');
+  const [newStateLabel, setNewStateLabel] = useState('');
+  const [newStateBehavior, setNewStateBehavior] = useState<AgentStateBehavior>('active');
+  const [newStateError, setNewStateError] = useState<string | null>(null);
+  const [newAgentError, setNewAgentError] = useState<string | null>(null);
+  const [externalGuideOpen, setExternalGuideOpen] = useState(true);
+  const [externalGuideHint, setExternalGuideHint] = useState<string | null>(null);
+  const [externalSimBusy, setExternalSimBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -757,7 +720,7 @@ export function AgentSettingsPanel({
 
   const updateStateRule = (
     agentId: string,
-    stateKey: AgentVisualStateKey,
+    stateKey: string,
     updater: (prev: AgentStateOverride) => AgentStateOverride,
   ) => {
     updateProfile(agentId, (p) => {
@@ -924,22 +887,83 @@ export function AgentSettingsPanel({
     );
   }, [ingress?.capabilities, registry?.manifest.agents]);
 
-  const discoveredAgentIds = useMemo(() => {
+  const discoveredLocalIds = useMemo(() => {
     const found = new Set<string>();
-    for (const id of Object.keys(ingress?.agents ?? {})) {
-      if (!(id in profiles)) found.add(id);
-    }
     for (const cap of ingress?.capabilities ?? []) {
       const id = cap.agent.toLowerCase();
       if (id && !(id in profiles)) found.add(id);
     }
+    for (const [id, live] of Object.entries(ingress?.agents ?? {})) {
+      if (!(id in profiles) && live.sourceOrigin !== 'external') {
+        found.add(id);
+      }
+    }
     return Array.from(found).sort();
   }, [ingress?.agents, ingress?.capabilities, profiles]);
 
-  const availableCatalogAgents = useMemo(() => {
-    const list = registry?.manifest.agents ?? [];
-    return list.filter((item) => !(item.id in profiles));
-  }, [registry?.manifest.agents, profiles]);
+  const discoveredExternalItems = useMemo(() => {
+    const out: Array<{ id: string; suggestedLabel?: string }> = [];
+    for (const [id, live] of Object.entries(ingress?.agents ?? {})) {
+      if (!(id in profiles) && live.sourceOrigin === 'external') {
+        out.push({ id, suggestedLabel: live.suggestedLabel });
+      }
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id));
+  }, [ingress?.agents, profiles]);
+
+  const totalDiscoveredCount = discoveredLocalIds.length + discoveredExternalItems.length;
+
+  /** 完整展示 Runtime / 清单支持的全部本地监测来源（已添加的灰态标记，未添加的可点击添加） */
+  const allLocalSupportedItems = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        label: string;
+        dotColor: string;
+        chipBgColor?: string;
+        chipFgColor?: string;
+        description?: string;
+        added: boolean;
+      }
+    >();
+    const regAgents = registry?.manifest.agents ?? [];
+    for (const item of regAgents) {
+      const id = item.id.toLowerCase();
+      if (item.supportsFileMonitor || fileMonitorSupportedSet.has(id)) {
+        map.set(id, {
+          id,
+          label: item.label,
+          dotColor: item.dotColor,
+          chipBgColor: item.chipBgColor,
+          chipFgColor: item.chipFgColor,
+          description: item.description,
+          added: id in profiles,
+        });
+      }
+    }
+    for (const cap of ingress?.capabilities ?? []) {
+      const id = cap.agent.toLowerCase();
+      if (!id || map.has(id)) continue;
+      map.set(id, {
+        id,
+        label: id.slice(0, 1).toUpperCase() + id.slice(1),
+        dotColor: '#0EA5E9',
+        added: id in profiles,
+      });
+    }
+    for (const id of discoveredLocalIds) {
+      if (!map.has(id)) {
+        map.set(id, {
+          id,
+          label: id.slice(0, 1).toUpperCase() + id.slice(1),
+          dotColor: '#0EA5E9',
+          added: id in profiles,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [registry?.manifest.agents, ingress?.capabilities, discoveredLocalIds, fileMonitorSupportedSet, profiles]);
 
   const handleSyncRegistry = async () => {
     setRegistrySyncing(true);
@@ -958,15 +982,22 @@ export function AgentSettingsPanel({
   const addAgentProfile = (spec: {
     id: string;
     label: string;
-    mode?: AgentSourceMode;
+    sourceType: AgentSourceType;
     dotColor?: string;
     chipBgColor?: string;
     chipFgColor?: string;
-  }) => {
+  }): string | null => {
     const cleanId = spec.id
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '');
+    if (!cleanId) return '来源 ID 不能为空（仅支持小写字母、数字、下划线或连字符）';
+    if (cleanId in profiles) {
+      const existingType = resolveProfileSourceType(cleanId, profiles[cleanId]);
+      return existingType === 'local'
+        ? `ID "${cleanId}" 已被本地监测来源占用，请换一个独立外部 ID（如 ${cleanId}-ext）或先移除本地项`
+        : `来源 ID "${cleanId}" 已存在`;
+    }
     const cleanLabel = filterTextByFontCharset(
       spec.label.trim() || cleanId,
       fontCharset?.labelFont ?? null,
@@ -974,10 +1005,9 @@ export function AgentSettingsPanel({
       16,
       supportsBottomCanvas,
     ).value;
-    if (!cleanId || !cleanLabel || cleanId in profiles) return;
+    if (!cleanLabel) return '副屏显示名不能为空';
 
-    const mode: AgentSourceMode =
-      spec.mode ?? (fileMonitorSupportedSet.has(cleanId) ? 'file' : 'plugin');
+    const mode = spec.sourceType === 'local' ? 'file' : 'plugin';
 
     onUpdateConfig((c) => {
       const prevOrder = c.agentRuntime.agentOrder ?? sortedIds;
@@ -991,67 +1021,54 @@ export function AgentSettingsPanel({
             ...c.agentRuntime.agentProfiles,
             [cleanId]: {
               mode,
+              sourceType: spec.sourceType,
+              enabled: true,
               label: cleanLabel,
-              dotColor: spec.dotColor ?? '#0EA5E9',
+              dotColor: spec.dotColor ?? (spec.sourceType === 'external' ? '#0284C7' : '#0EA5E9'),
               dotFollowBarColor: true,
               chipBgColor: spec.chipBgColor ?? '#132433',
               chipFgColor: spec.chipFgColor ?? '#BAE6FD',
-              states: {
-                working: {
-                  faceIds: [0],
-                  barColor: '#38BDF8',
-                  maxDisplaySeconds: 0,
-                  staleTimeoutSeconds: 300,
-                },
-                waiting_confirmation: {
-                  faceIds: [0],
-                  barColor: '#F5A524',
-                  maxDisplaySeconds: 0,
-                  staleTimeoutSeconds: 1800,
-                },
-                completed: {
-                  faceIds: [0],
-                  barColor: '#2FBF71',
-                  maxDisplaySeconds: 10,
-                  staleTimeoutSeconds: 0,
-                },
-                failed: {
-                  faceIds: [0],
-                  barColor: '#EF4444',
-                  maxDisplaySeconds: 15,
-                  staleTimeoutSeconds: 0,
-                },
-                interrupted: {
-                  faceIds: [0],
-                  barColor: '#A855F7',
-                  maxDisplaySeconds: 10,
-                  staleTimeoutSeconds: 0,
-                },
-              },
+              states: buildDefaultAgentStates(),
             },
           },
         },
       };
     });
     setSelectedId(cleanId);
+    setActiveStateKey('working');
+    return null;
   };
 
-  const handleAddFromCatalog = (item: RegistryAgentItem) => {
-    addAgentProfile({
+  const handleAddLocalItem = (item: {
+    id: string;
+    label: string;
+    dotColor: string;
+    chipBgColor?: string;
+    chipFgColor?: string;
+  }) => {
+    setNewAgentError(null);
+    const err = addAgentProfile({
       id: item.id,
       label: item.label,
-      mode: fileMonitorSupportedSet.has(item.id) || item.supportsFileMonitor ? 'file' : 'plugin',
+      sourceType: 'local',
       dotColor: item.dotColor,
       chipBgColor: item.chipBgColor,
       chipFgColor: item.chipFgColor,
     });
+    if (err) setNewAgentError(err);
   };
 
-  const handleAddCustomAgent = () => {
-    addAgentProfile({
+  const handleAddCustomExternalAgent = () => {
+    const err = addAgentProfile({
       id: newAgentId,
       label: newAgentLabel || newAgentId,
+      sourceType: 'external',
     });
+    if (err) {
+      setNewAgentError(err);
+      return;
+    }
+    setNewAgentError(null);
     setNewAgentId('');
     setNewAgentLabel('');
   };
@@ -1221,11 +1238,47 @@ export function AgentSettingsPanel({
     agentId: string,
     profile: AgentProfileConfig,
   ): { text: string; dot: string; title?: string } => {
-    if (!config.agentRuntime.enabled) {
-      return { text: '联动已关闭', dot: 'bg-slate-300' };
-    }
-    if (profile.mode === 'off') {
+    const sourceType = resolveProfileSourceType(agentId, profile);
+    const enabled = resolveProfileEnabled(profile);
+    if (!enabled) {
       return { text: '已关闭', dot: 'bg-slate-300' };
+    }
+
+    const live: AgentLiveStatus | undefined = ingress?.agents?.[agentId.toLowerCase()];
+
+    // 外部 HTTP 自主上报来源完全独立于本地 Agent_Status_Runtime
+    if (sourceType === 'external') {
+      if (!live || live.liveState === 'idle' || live.liveState === 'unknown') {
+        if (!summary.bridgeListening) {
+          return { text: '本地端口未监听', dot: 'bg-[#f5a524]' };
+        }
+        return {
+          text: 'API 就绪 · 等待上报',
+          dot: 'bg-sky-500',
+          title: `POST http://127.0.0.1:${summary.bridgePort || 17307}/v1/agent/report`,
+        };
+      }
+      const sessionSuffix = live.activeSessions > 0 ? ` · ${live.activeSessions} 会话` : '';
+      const stMeta = resolveStateDefaultMeta(live.liveState, profile.states?.[live.liveState]);
+      const stLabel = profile.states?.[live.liveState]?.customTitle?.trim() || stMeta.label;
+      const dotCls =
+        stMeta.behavior === 'attention'
+          ? 'bg-[#f5a524] animate-pulse'
+          : stMeta.behavior === 'terminal_error'
+            ? 'bg-[#ef4444]'
+            : stMeta.behavior === 'terminal'
+              ? 'bg-[#2fbf71]'
+              : 'bg-[#38bdf8] animate-pulse';
+      return {
+        text: `${stLabel}${sessionSuffix}`,
+        dot: dotCls,
+        title: live.lastFactKind ? `最近上报: ${live.lastFactKind}` : undefined,
+      };
+    }
+
+    // 本地监测来源：跟随 Agent_Status_Runtime 状态
+    if (!config.agentRuntime.enabled) {
+      return { text: '本地监控已关闭', dot: 'bg-slate-300' };
     }
     if (!isConnected) {
       if (isConnecting) {
@@ -1240,11 +1293,7 @@ export function AgentSettingsPanel({
       return { text: '服务连接异常', dot: 'bg-[#ef4444]' };
     }
 
-    const live: AgentLiveStatus | undefined = ingress?.agents?.[agentId.toLowerCase()];
     if (!live) {
-      if (profile.mode === 'plugin') {
-        return { text: '已连接 · 等待插件上报', dot: 'bg-slate-400' };
-      }
       return { text: '已连接 · 等待活动', dot: 'bg-[#2fbf71]' };
     }
 
@@ -1321,9 +1370,109 @@ export function AgentSettingsPanel({
     }
   };
 
-  const stateTabMeta = STATE_TABS.find((t) => t.key === activeStateKey) ?? STATE_TABS[0];
+  const selectedSourceType: AgentSourceType =
+    !isGlobalSelected && selectedProfile
+      ? resolveProfileSourceType(effectiveSelectedId, selectedProfile)
+      : 'local';
+  const isExternalSelected = !isGlobalSelected && selectedSourceType === 'external';
+  const selectedProfileEnabled =
+    !isGlobalSelected && selectedProfile ? resolveProfileEnabled(selectedProfile) : true;
+
+  const orderedStateKeys = useMemo(() => {
+    if (!selectedProfile) return STATE_TABS.map((t) => t.key as string);
+    return listOrderedStateKeys(selectedProfile, isExternalSelected);
+  }, [selectedProfile, isExternalSelected]);
+
+  useEffect(() => {
+    if (!orderedStateKeys.includes(activeStateKey)) {
+      setActiveStateKey(orderedStateKeys[0] ?? 'working');
+    }
+    setAddingCustomState(false);
+    setNewStateError(null);
+  }, [effectiveSelectedId, orderedStateKeys]);
+
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
+  const stateTabMeta = resolveStateDefaultMeta(activeStateKey, currentStateRule);
+  const currentStateEnabled = currentStateRule.enabled ?? true;
   const displayStateTitle = currentStateRule.customTitle?.trim() || stateTabMeta.label;
+
+  const flashExternalHint = (text: string) => {
+    setExternalGuideHint(text);
+    window.setTimeout(() => {
+      setExternalGuideHint((cur) => (cur === text ? null : cur));
+    }, 3200);
+  };
+
+  const copyTextSafe = async (text: string, okMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      flashExternalHint(okMsg);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      flashExternalHint(okMsg);
+    }
+  };
+
+  const handleAddExternalState = () => {
+    if (!isExternalSelected || !selectedProfile) return;
+    const cleanKey = newStateKey
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    if (!cleanKey || cleanKey === 'idle') {
+      setNewStateError('状态标识需为小写字母/数字/_/-，且不能为 idle');
+      return;
+    }
+    if (cleanKey.length > 48) {
+      setNewStateError('状态标识不能超过 48 字符');
+      return;
+    }
+    if (orderedStateKeys.includes(cleanKey)) {
+      setNewStateError(`状态 "${cleanKey}" 已存在`);
+      return;
+    }
+    const behMeta =
+      STATE_BEHAVIOR_OPTIONS.find((b) => b.value === newStateBehavior) ?? STATE_BEHAVIOR_OPTIONS[0];
+    const cleanTitle = newStateLabel.trim() || cleanKey;
+
+    updateProfile(effectiveSelectedId, (p) => ({
+      ...p,
+      states: {
+        ...(p.states ?? {}),
+        [cleanKey]: {
+          enabled: true,
+          behavior: newStateBehavior,
+          faceIds: [0],
+          barColor: behMeta.defaultBar,
+          maxDisplaySeconds: behMeta.defaultMaxSec,
+          staleTimeoutSeconds: behMeta.defaultTimeoutSec,
+          customTitle: cleanTitle,
+        },
+      },
+    }));
+    setActiveStateKey(cleanKey);
+    setNewStateKey('');
+    setNewStateLabel('');
+    setNewStateError(null);
+    setAddingCustomState(false);
+  };
+
+  const handleDeleteCustomState = (stateKey: string) => {
+    if (!isExternalSelected) return;
+    updateProfile(effectiveSelectedId, (p) => {
+      const nextStates = { ...(p.states ?? {}) };
+      delete nextStates[stateKey];
+      return { ...p, states: nextStates };
+    });
+    setActiveStateKey('working');
+  };
   const supportsUtf8Charset =
     Boolean(fontCharset?.supportsUtf8AndCustomAgent) || supportsBottomCanvas;
   const showActionSteps = config.agentRuntime.showActionSteps ?? true;
@@ -1383,9 +1532,6 @@ export function AgentSettingsPanel({
   const maxSec = currentStateRule.maxDisplaySeconds ?? stateTabMeta.defaultSec;
   const staleTimeoutSec =
     currentStateRule.staleTimeoutSeconds ?? stateTabMeta.defaultTimeoutSec;
-  const supportsLocal = effectiveSelectedId
-    ? fileMonitorSupportedSet.has(effectiveSelectedId.toLowerCase())
-    : false;
   const sourceChipBg = selectedProfile?.chipBgColor ?? '#2A384C';
   const sourceChipFg = selectedProfile?.chipFgColor ?? '#F8FAFC';
   const timerChipBg = selectedProfile?.timerChipBgColor ?? sourceChipBg;
@@ -1745,11 +1891,7 @@ export function AgentSettingsPanel({
       </section>
 
       {/* 2. 上方单选卡片（默认单行横向滚动；点击「管理来源」时自动展开并支持卡片拖拽排序与角标删除） */}
-      <section
-        className={`flex items-start gap-2 transition-opacity ${
-          !config.agentRuntime.enabled ? 'opacity-60' : ''
-        }`}
-      >
+      <section className="flex items-start gap-2 transition-opacity">
         <div
           ref={cardsRowRef}
           className={
@@ -1758,11 +1900,11 @@ export function AgentSettingsPanel({
               : 'flex min-w-0 flex-1 flex-nowrap gap-2.5 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
           }
         >
-          {/* 第一位：全局配置卡片（锁定首位，不可拖动、不可删除，左侧橙色粗描边突出重点） */}
+          {/* 第一位：全局配置卡片（锁定首位，不可拖动、不可删除，仅接管本地监测来源） */}
           <button
             type="button"
             onClick={() => setSelectedId(GLOBAL_CARD_ID)}
-            className={`flex cursor-pointer flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
+            className={`flex h-[60px] cursor-pointer flex-col justify-between rounded-[12px] border px-3.5 py-2 text-left transition-colors ${
               cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
             } ${
               isGlobalSelected
@@ -1790,15 +1932,15 @@ export function AgentSettingsPanel({
                     : 'bg-slate-200/80 text-slate-500'
                 }`}
               >
-                {globalOverride.enabled ? '全局覆盖' : '未启用'}
+                {globalOverride.enabled ? '本地统一' : '未启用'}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
               <span className="truncate">
                 {globalOverride.enabled
-                  ? '优先应用统一配色、时长、音效与播放列表'
-                  : '开启后统一接管全部 Agent 样式与规则'}
+                  ? '已统一接管本地监测来源样式与规则'
+                  : '开启后统一接管本地监测来源（外部来源独立）'}
               </span>
             </div>
           </button>
@@ -1806,8 +1948,14 @@ export function AgentSettingsPanel({
           {sortedIds.map((agentId) => {
             const profile = profiles[agentId];
             const isSelected = agentId === effectiveSelectedId;
-            const modeMeta =
-              MODE_OPTIONS.find((m) => m.id === profile.mode) ?? MODE_OPTIONS[0];
+            const sourceType = resolveProfileSourceType(agentId, profile);
+            const enabled = resolveProfileEnabled(profile);
+            const badgeText = !enabled ? '已关闭' : sourceType === 'external' ? '外部' : '本地';
+            const badgeClass = !enabled
+              ? 'bg-slate-200/80 text-slate-500'
+              : sourceType === 'external'
+                ? 'bg-sky-500/12 text-sky-700'
+                : 'bg-[#ff5b1c]/12 text-[#d94a12]';
             const status = getStatusInfo(agentId, profile);
             const isDragging = cardDragFrom === agentId;
             const isDragTarget = cardDragOver === agentId && cardDragFrom !== agentId;
@@ -1817,7 +1965,7 @@ export function AgentSettingsPanel({
                 key={agentId}
                 data-agent-card-id={agentId}
                 onPointerDown={(e) => handleCardPointerDown(e, agentId)}
-                className={`relative select-none ${cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'} ${
+                className={`relative h-[60px] select-none ${cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'} ${
                   isDragging ? 'opacity-45 scale-[0.98]' : ''
                 }`}
               >
@@ -1827,7 +1975,7 @@ export function AgentSettingsPanel({
                     if (suppressCardClickRef.current) return;
                     setSelectedId(agentId);
                   }}
-                  className={`flex w-full flex-col gap-1.5 rounded-[12px] border px-3.5 py-2.5 text-left transition-colors ${
+                  className={`flex h-full w-full flex-col justify-between rounded-[12px] border px-3.5 py-2 text-left transition-colors ${
                     addingCustom ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                   } ${
                     isDragTarget
@@ -1848,25 +1996,26 @@ export function AgentSettingsPanel({
                       </span>
                     </div>
                     <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                        profile.mode === 'off'
-                          ? 'bg-slate-200/80 text-slate-500'
-                          : 'bg-[#ff5b1c]/12 text-[#d94a12]'
-                      }`}
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${badgeClass}`}
                     >
-                      {modeMeta.badge}
+                      {badgeText}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span
-                      className="flex items-center gap-1.5 truncate"
+                      className="flex min-w-0 flex-1 items-center gap-1.5"
                       title={status.title}
                     >
                       <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
                       <span className="truncate">{status.text}</span>
                     </span>
-                    <span className="font-mono-num text-[10.5px] text-slate-400">{agentId}</span>
+                    <span
+                      title={agentId}
+                      className="max-w-[92px] shrink-0 truncate whitespace-nowrap font-mono-num text-[10.5px] text-slate-400"
+                    >
+                      {agentId}
+                    </span>
                   </div>
                 </button>
 
@@ -1898,7 +2047,7 @@ export function AgentSettingsPanel({
               setAddingCustom(next);
               if (next) setCardsExpanded(true);
             }}
-            className={`relative flex cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-3 py-2.5 text-[12.5px] font-medium transition-colors ${
+            className={`relative flex h-[60px] cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-3 py-2 text-[12.5px] font-medium transition-colors ${
               cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
             } ${
               addingCustom
@@ -1908,9 +2057,9 @@ export function AgentSettingsPanel({
           >
             <Plus className={`h-4 w-4 transition-transform ${addingCustom ? 'rotate-45' : ''}`} />
             {addingCustom ? '完成管理' : '管理来源'}
-            {discoveredAgentIds.length > 0 && !addingCustom && (
+            {totalDiscoveredCount > 0 && !addingCustom && (
               <span className="rounded-full bg-[#ff5b1c] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
-                +{discoveredAgentIds.length}
+                +{totalDiscoveredCount}
               </span>
             )}
           </button>
@@ -1937,14 +2086,14 @@ export function AgentSettingsPanel({
         </button>
       </section>
 
-      {/* 精简版来源管理抽屉（拖拽排序与删除已整合到上方卡片本身） */}
+      {/* 来源管理抽屉：明确拆分为「本地自动监测」与「外部自主上报」两类添加 */}
       {addingCustom && (
-        <section className="mica-card flex flex-col gap-3 rounded-[14px] p-4">
+        <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-[13px] font-semibold text-slate-900">管理 Agent 监控来源</div>
+              <div className="text-[13px] font-semibold text-slate-900">管理 Agent 状态来源</div>
               <div className="text-[11px] text-slate-500">
-                直接拖动上方 Agent 卡片调整顺序，点击右上角 × 删除；下方可同步或添加新来源
+                拖动上方卡片排序、点击右上角 × 删除；下方按「本地监测」与「外部上报」分别添加
                 {registry?.manifest.version ? ` · 清单 v${registry.manifest.version}` : ''}
               </div>
             </div>
@@ -1974,47 +2123,46 @@ export function AgentSettingsPanel({
             </div>
           )}
 
-          {discoveredAgentIds.length > 0 && (
-            <div className="flex flex-col gap-1.5 rounded-[10px] border border-[#ff5b1c]/25 bg-[#ff5b1c]/[0.04] p-2.5">
-              <div className="text-[11.5px] font-semibold text-[#d94a12]">
-                已自动发现 {discoveredAgentIds.length} 个未纳入卡片的来源
+          {/* 区块 1：本地自动监测来源（始终完整展示 Runtime 支持列表，已添加项灰态标记） */}
+          <div className="flex flex-col gap-2 rounded-[11px] border border-black/[0.06] bg-white/65 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-[#ff5b1c]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#d94a12]">
+                  本地监测
+                </span>
+                <span className="text-[12px] font-semibold text-slate-800">
+                  本地支持列表（自动监听会话文件，受全局配置支持）
+                </span>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {discoveredAgentIds.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() =>
-                      addAgentProfile({
-                        id,
-                        label: id.slice(0, 1).toUpperCase() + id.slice(1),
-                      })
-                    }
-                    className="flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-[#ff5b1c]/35 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-800 hover:border-[#ff5b1c] hover:text-[#ff5b1c]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span className="font-mono-num">{id}</span>
-                    {fileMonitorSupportedSet.has(id) && (
-                      <span className="rounded bg-emerald-500/15 px-1 text-[10px] text-emerald-700">
-                        本地
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
+              <span className="font-mono-num text-[10.5px] text-slate-400">
+                共 {allLocalSupportedItems.length} 项
+              </span>
             </div>
-          )}
 
-          {availableCatalogAgents.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <div className="text-[11.5px] font-medium text-slate-600">规则库推荐来源（一键添加）</div>
-              <div className="flex flex-wrap gap-2">
-                {availableCatalogAgents.map((item) => (
+            <div className="flex flex-wrap gap-2">
+              {allLocalSupportedItems.map((item) =>
+                item.added ? (
+                  <span
+                    key={item.id}
+                    title={item.description ? `${item.description}（已添加）` : '已添加'}
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-black/[0.06] bg-slate-100/80 px-2.5 py-1 text-[11.5px] text-slate-400"
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full opacity-55"
+                      style={{ backgroundColor: item.dotColor }}
+                    />
+                    <span className="font-medium text-slate-500">{item.label}</span>
+                    <span className="font-mono-num text-[10.5px] text-slate-400">{item.id}</span>
+                    <span className="rounded bg-emerald-500/12 px-1.5 py-0.2 text-[10px] font-medium text-emerald-700">
+                      已添加
+                    </span>
+                  </span>
+                ) : (
                   <button
                     key={item.id}
                     type="button"
                     title={item.description}
-                    onClick={() => handleAddFromCatalog(item)}
+                    onClick={() => handleAddLocalItem(item)}
                     className="mica-btn flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11.5px] text-slate-700 hover:border-[#ff5b1c]/50"
                   >
                     <span
@@ -2025,49 +2173,103 @@ export function AgentSettingsPanel({
                     <span className="font-mono-num text-[10.5px] text-slate-400">{item.id}</span>
                     <Plus className="h-3 w-3 text-[#ff5b1c]" />
                   </button>
-                ))}
-              </div>
+                ),
+              )}
             </div>
-          )}
+          </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-black/[0.06] pt-2.5">
-            <span className="text-[11.5px] font-medium text-slate-700">手动新增</span>
-            <input
-              type="text"
-              value={newAgentId}
-              onChange={(e) => setNewAgentId(e.target.value)}
-              placeholder="来源 ID（如 cline）"
-              className="mica-btn w-36 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
-            />
-            <input
-              type="text"
-              value={newAgentLabel}
-              onChange={(e) => {
-                const { value } = filterTextByFontCharset(
-                  e.target.value,
-                  fontCharset?.labelFont ?? null,
-                  supportsUtf8Charset,
-                  16,
-                  supportsBottomCanvas,
-                );
-                setNewAgentLabel(value);
-              }}
-              placeholder={
-                supportsBottomCanvas
-                  ? '副屏显示名（支持任意文字/Emoji）'
-                  : supportsUtf8Charset
-                    ? '副屏显示名（支持中英文）'
-                    : '副屏显示名（ASCII）'
-              }
-              className="mica-btn w-44 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
-            />
-            <button
-              type="button"
-              onClick={handleAddCustomAgent}
-              className="cursor-pointer rounded-[8px] bg-[#ff5b1c] px-3 py-1 text-[12px] font-medium text-white hover:bg-[#e54f15]"
-            >
-              添加
-            </button>
+          {/* 区块 2：外部自主上报来源（127.0.0.1:17307 极简 HTTP API） */}
+          <div className="flex flex-col gap-2.5 rounded-[11px] border border-sky-200/80 bg-sky-50/45 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-sky-700">
+                  外部上报
+                </span>
+                <span className="text-[12px] font-semibold text-slate-800">
+                  自建外部传入对象（独立控制状态与样式，不依赖本地监控服务）
+                </span>
+              </div>
+              <span className="font-mono-num text-[10.5px] text-slate-500">
+                POST 127.0.0.1:{summary.bridgePort || 17307}/v1/agent/report
+              </span>
+            </div>
+
+            {discoveredExternalItems.length > 0 && (
+              <div className="flex flex-col gap-1.5 rounded-[9px] border border-sky-300/70 bg-white/80 p-2">
+                <div className="text-[11px] font-semibold text-sky-800">
+                  收到 {discoveredExternalItems.length} 个未建卡的外部上报来源（点击一键收编）
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {discoveredExternalItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        const err = addAgentProfile({
+                          id: item.id,
+                          label:
+                            item.suggestedLabel ||
+                            item.id.slice(0, 1).toUpperCase() + item.id.slice(1),
+                          sourceType: 'external',
+                        });
+                        if (err) setNewAgentError(err);
+                      }}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-sky-400/50 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-800 hover:border-sky-600 hover:text-sky-700"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-sky-600" />
+                      <span>{item.suggestedLabel || item.id}</span>
+                      <span className="font-mono-num text-[10.5px] text-slate-400">{item.id}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span className="text-[11.5px] font-medium text-slate-700">新建外部来源</span>
+              <input
+                type="text"
+                value={newAgentId}
+                onChange={(e) => {
+                  setNewAgentId(e.target.value);
+                  if (newAgentError) setNewAgentError(null);
+                }}
+                placeholder="来源 ID（如 dsh-plugin）"
+                className="mica-btn w-40 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+              />
+              <input
+                type="text"
+                value={newAgentLabel}
+                onChange={(e) => {
+                  const { value } = filterTextByFontCharset(
+                    e.target.value,
+                    fontCharset?.labelFont ?? null,
+                    supportsUtf8Charset,
+                    16,
+                    supportsBottomCanvas,
+                  );
+                  setNewAgentLabel(value);
+                }}
+                placeholder={
+                  supportsBottomCanvas
+                    ? '副屏显示名（支持任意文字/Emoji）'
+                    : supportsUtf8Charset
+                      ? '副屏显示名（支持中英文）'
+                      : '副屏显示名（ASCII）'
+                }
+                className="mica-btn w-48 rounded-[8px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomExternalAgent}
+                className="cursor-pointer rounded-[8px] bg-sky-600 px-3 py-1 text-[12px] font-medium text-white hover:bg-sky-700"
+              >
+                新建外部对象
+              </button>
+            </div>
+            {newAgentError && (
+              <div className="text-[11px] font-medium text-rose-600">{newAgentError}</div>
+            )}
           </div>
         </section>
       )}
@@ -2075,7 +2277,7 @@ export function AgentSettingsPanel({
       {/* 3. 下方常显详情配置面板（全局配置或当前选中 Agent 的全部配置） */}
       {selectedProfile && (
         <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
-          {/* 头部：全局配置开关 或 选中来源标题 + 4 段监测模式开关 */}
+          {/* 头部：全局配置开关 或 选中来源标题 + 来源类型标签 + 独立启停开关 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               {isGlobalSelected ? (
@@ -2087,23 +2289,34 @@ export function AgentSettingsPanel({
                 />
               )}
               <h3 className="text-[15px] font-bold text-slate-900">
-                {isGlobalSelected ? '全局配置（统一接管）' : selectedProfile.label}
+                {isGlobalSelected ? '全局配置（本地统一接管）' : selectedProfile.label}
               </h3>
               {!isGlobalSelected && (
-                <span className="font-mono-num text-[11.5px] text-slate-400">
-                  {effectiveSelectedId}
-                </span>
+                <>
+                  <span className="font-mono-num text-[11.5px] text-slate-400">
+                    {effectiveSelectedId}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                      isExternalSelected
+                        ? 'bg-sky-500/12 text-sky-700'
+                        : 'bg-[#ff5b1c]/12 text-[#d94a12]'
+                    }`}
+                  >
+                    {isExternalSelected ? '外部 HTTP 上报' : '本地监测'}
+                  </span>
+                </>
               )}
             </div>
 
             {isGlobalSelected ? (
               <div className="flex items-center gap-2.5">
                 <span className="text-[12px] font-medium text-slate-700">
-                  {globalOverride.enabled ? '已开启全局统一接管' : '开启全局统一接管'}
+                  {globalOverride.enabled ? '已开启本地统一接管' : '开启本地统一接管'}
                 </span>
                 <div
                   role="radiogroup"
-                  aria-label="开启全局统一接管"
+                  aria-label="开启本地统一接管"
                   className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]"
                 >
                   {([true, false] as const).map((val) => (
@@ -2125,56 +2338,36 @@ export function AgentSettingsPanel({
                 </div>
               </div>
             ) : (
-              <div
-                role="radiogroup"
-                aria-label={`${selectedProfile.label} 监测模式`}
-                className="inline-flex rounded-[9px] bg-black/[0.06] p-0.5"
-              >
-                {MODE_OPTIONS.map((opt) => {
-                  const active = selectedProfile.mode === opt.id;
-                  const unsupportedLocal =
-                    !supportsLocal && (opt.id === 'file' || opt.id === 'hybrid');
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={unsupportedLocal}
-                      title={
-                        unsupportedLocal
-                          ? '监测服务暂不支持该工具的本地日志监听，请使用插件来源'
-                          : opt.shortHint
-                      }
-                      onClick={() =>
-                        updateProfile(effectiveSelectedId, (p) => ({ ...p, mode: opt.id }))
-                      }
-                      className={`rounded-[7px] px-3 py-1 text-[12px] font-medium transition-all ${
-                        active
-                          ? opt.id === 'off'
-                            ? 'bg-white text-slate-700 shadow-xs'
-                            : 'bg-white text-[#ff5b1c] shadow-xs'
-                          : unsupportedLocal
-                            ? 'cursor-not-allowed text-slate-400/70'
-                            : 'cursor-pointer text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-2.5">
+                <span className="text-[12px] font-medium text-slate-600">
+                  {selectedProfileEnabled ? '已启用' : '已关闭'}
+                </span>
+                <ToggleSwitch
+                  checked={selectedProfileEnabled}
+                  ariaLabel={`启用 ${selectedProfile.label}`}
+                  onChange={(val) =>
+                    updateProfile(effectiveSelectedId, (p) => ({
+                      ...p,
+                      sourceType: selectedSourceType,
+                      enabled: val,
+                      mode: !val ? 'off' : selectedSourceType === 'external' ? 'plugin' : 'file',
+                    }))
+                  }
+                />
               </div>
             )}
           </div>
 
           {isGlobalSelected && (
             <div className="rounded-[10px] border border-black/[0.06] bg-white/60 px-3.5 py-2 text-[11.5px] text-slate-600">
-              开启后，所有 Agent 将统一使用本页的样式、时长、提示音与播放列表（各 Agent 的显示名和监测模式仍独立生效）。
+              开启后，所有「本地监测」来源将统一使用本页的样式、时长、提示音与播放列表（各来源显示名与开关仍独立生效）；「外部上报」来源完全独立，不受此覆盖影响。
             </div>
           )}
 
-          {!isGlobalSelected && globalOverride.enabled && (
+          {!isGlobalSelected && !isExternalSelected && globalOverride.enabled && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-amber-300/80 bg-amber-50/90 px-3.5 py-2 text-[11.5px] text-amber-900">
               <span>
-                当前已开启「全局配置」统一接管：下方颜色样式、时长、提示音与播放列表将被忽略（仅「监测模式」与「来源显示名」仍独立生效）。
+                当前已开启「全局配置」统一接管本地监测来源：下方颜色样式、时长、提示音与播放列表将被忽略（仅开关与「来源显示名」仍独立生效）。
               </span>
               <button
                 type="button"
@@ -2254,31 +2447,61 @@ export function AgentSettingsPanel({
             <div className="text-[11px] font-medium text-rose-600">{blockedHint}</div>
           )}
 
-          {/* 一级视觉主轴：状态切换 Tab（与下方设备预览及状态配置强绑定） */}
+          {/* 一级视觉主轴：状态切换 Tab（本地固定 5 态；外部支持 5 基础态开关 + 自由扩展自定义状态） */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07]">
-            <div role="tablist" aria-label="Agent 状态配置切换" className="flex items-center gap-1">
-              {STATE_TABS.map((tab) => {
-                const selected = activeStateKey === tab.key;
+            <div
+              role="tablist"
+              aria-label="Agent 状态配置切换"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {orderedStateKeys.map((stKey) => {
+                const rule = selectedProfile.states?.[stKey];
+                const meta = resolveStateDefaultMeta(stKey, rule);
+                const enabled = rule?.enabled ?? true;
+                const selected = activeStateKey === stKey;
                 return (
                   <button
-                    key={tab.key}
+                    key={stKey}
                     type="button"
                     role="tab"
                     aria-selected={selected}
-                    onClick={() => setActiveStateKey(tab.key)}
-                    className={`relative cursor-pointer px-3 py-2 text-[12.5px] font-medium transition ${
+                    onClick={() => setActiveStateKey(stKey)}
+                    className={`relative inline-flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[12.5px] font-medium transition ${
                       selected
                         ? 'font-semibold text-[#ff5b1c]'
-                        : 'text-slate-500 hover:text-slate-900'
+                        : enabled
+                          ? 'text-slate-500 hover:text-slate-900'
+                          : 'text-slate-400 line-through opacity-75 hover:text-slate-600'
                     }`}
                   >
-                    {tab.label}
+                    {!meta.isBuiltin && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                    )}
+                    <span>{rule?.customTitle?.trim() || meta.label}</span>
                     {selected && (
                       <span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-[#ff5b1c]" />
                     )}
                   </button>
                 );
               })}
+
+              {isExternalSelected && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingCustomState((v) => !v);
+                    setNewStateError(null);
+                  }}
+                  className={`ml-1 inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition ${
+                    addingCustomState
+                      ? 'bg-sky-600 text-white'
+                      : 'border border-dashed border-sky-400/70 bg-sky-50/60 text-sky-700 hover:border-sky-500 hover:bg-sky-50'
+                  }`}
+                >
+                  <Plus className={`h-3 w-3 transition-transform ${addingCustomState ? 'rotate-45' : ''}`} />
+                  扩展状态
+                </button>
+              )}
             </div>
 
             <span className="inline-flex items-center gap-1 pb-1 text-[11px] text-slate-400">
@@ -2286,6 +2509,55 @@ export function AgentSettingsPanel({
               点击下方画面元素可调色
             </span>
           </div>
+
+          {/* 外部来源：新增自定义状态内联条 */}
+          {isExternalSelected && addingCustomState && (
+            <div className="flex flex-col gap-2 rounded-[10px] border border-sky-200/80 bg-sky-50/60 px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newStateKey}
+                  onChange={(e) => {
+                    setNewStateKey(e.target.value);
+                    if (newStateError) setNewStateError(null);
+                  }}
+                  placeholder="上报 state 标识（如 thinking / tool_running）"
+                  className="mica-btn w-56 rounded-[7px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+                />
+                <input
+                  type="text"
+                  value={newStateLabel}
+                  onChange={(e) => setNewStateLabel(e.target.value)}
+                  placeholder="屏幕显示名（如 思考中）"
+                  className="mica-btn w-36 rounded-[7px] px-2.5 py-1 text-[12px] outline-none"
+                />
+                <select
+                  value={newStateBehavior}
+                  onChange={(e) => setNewStateBehavior(e.target.value as AgentStateBehavior)}
+                  className="mica-btn rounded-[7px] px-2 py-1 text-[12px] text-slate-800 outline-none"
+                >
+                  {STATE_BEHAVIOR_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      行为：{opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAddExternalState}
+                  className="cursor-pointer rounded-[7px] bg-sky-600 px-3 py-1 text-[12px] font-medium text-white hover:bg-sky-700"
+                >
+                  添加状态
+                </button>
+              </div>
+              <div className="text-[10.5px] text-slate-500">
+                {STATE_BEHAVIOR_OPTIONS.find((b) => b.value === newStateBehavior)?.shortHint}
+              </div>
+              {newStateError && (
+                <div className="text-[11px] font-medium text-rose-600">{newStateError}</div>
+              )}
+            </div>
+          )}
 
           {/* 实机底部状态+来源+计时一栏仿真预览（点击组件弹出浮窗调色） */}
           <div ref={previewContainerRef} className="relative">
@@ -2485,6 +2757,7 @@ export function AgentSettingsPanel({
                           : null;
                       await previewAgentStatus({
                         stateKey: activeStateKey,
+                        behavior: stateTabMeta.behavior,
                         title: displayStateTitle,
                         sourceLabel: srcLabel,
                         sourceChipText: srcChip,
@@ -2847,6 +3120,69 @@ export function AgentSettingsPanel({
 
           {/* 按状态独立配置区（无嵌套边框，采用均匀三列网格 + 单行播放列表顶栏） */}
           <div className="flex flex-col gap-3.5 rounded-[11px] bg-black/[0.025] p-3.5">
+            {/* 外部来源专属：当前状态的启停开关、上报标识、行为角色与自定义状态删除 */}
+            {isExternalSelected && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11.5px] text-slate-500">上报 state 标识</span>
+                  <code className="rounded bg-white/90 px-2 py-0.5 font-mono-num text-[11.5px] font-semibold text-sky-800">
+                    {activeStateKey}
+                  </code>
+                  <select
+                    value={stateTabMeta.behavior}
+                    onChange={(e) => {
+                      const nextBeh = e.target.value as AgentStateBehavior;
+                      const behMeta =
+                        STATE_BEHAVIOR_OPTIONS.find((b) => b.value === nextBeh) ??
+                        STATE_BEHAVIOR_OPTIONS[0];
+                      updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                        ...r,
+                        behavior: nextBeh,
+                        maxDisplaySeconds: r.maxDisplaySeconds ?? behMeta.defaultMaxSec,
+                        staleTimeoutSeconds: r.staleTimeoutSeconds ?? behMeta.defaultTimeoutSec,
+                      }));
+                    }}
+                    title="决定该状态在多任务仲裁中的优先级、计时与退出策略"
+                    className="mica-btn rounded-[7px] px-2 py-0.5 text-[11.5px] text-slate-700 outline-none"
+                  >
+                    {STATE_BEHAVIOR_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        行为：{opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11.5px] text-slate-600">
+                      {currentStateEnabled ? '接收此状态' : '已屏蔽此状态'}
+                    </span>
+                    <ToggleSwitch
+                      checked={currentStateEnabled}
+                      ariaLabel={`启用状态 ${activeStateKey}`}
+                      onChange={(val) =>
+                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                          ...r,
+                          enabled: val,
+                        }))
+                      }
+                    />
+                  </div>
+                  {!stateTabMeta.isBuiltin && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCustomState(activeStateKey)}
+                      className="mica-btn-danger inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2 py-0.5 text-[11px] font-medium"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      删除状态
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* 参数三列均匀网格：最长显示 / 超时时长 / 状态提示音 */}
             {(() => {
               const customPresets = config.alerts.customPresets ?? [];
@@ -3344,15 +3680,148 @@ export function AgentSettingsPanel({
               )}
             </div>
           </div>
+
+          {/* 外部来源专属：极简本地上报接入指引、AI 提示词导出与一键联调测试 */}
+          {isExternalSelected && (
+            <div className="flex flex-col gap-2.5 rounded-[11px] border border-sky-200/80 bg-sky-50/40 px-3.5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setExternalGuideOpen((v) => !v)}
+                  className="flex cursor-pointer items-center gap-2 text-left"
+                >
+                  <Plug className="h-3.5 w-3.5 text-sky-600" />
+                  <span className="text-[12.5px] font-semibold text-slate-800">
+                    外部接入指引与测试
+                  </span>
+                  <span className="font-mono-num text-[11px] text-slate-500">
+                    http://127.0.0.1:{summary.bridgePort || 17307}/v1/agent/report
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                      externalGuideOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prompt = buildExternalAiIntegrationPrompt(
+                        effectiveSelectedId,
+                        selectedProfile,
+                        summary.bridgePort || 17307,
+                      );
+                      void copyTextSafe(
+                        prompt,
+                        '已复制 AI 接入提示词（含本来源 ID 与已启用状态列表），可直接粘贴给目标平台 AI',
+                      );
+                    }}
+                    className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    复制 AI 接入提示词
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd = buildExternalPowerShellExample(
+                        effectiveSelectedId,
+                        activeStateKey,
+                        summary.bridgePort || 17307,
+                      );
+                      void copyTextSafe(cmd, '已复制 PowerShell 测试命令');
+                    }}
+                    className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
+                  >
+                    <Terminal className="h-3 w-3" />
+                    复制测试命令
+                  </button>
+                </div>
+              </div>
+
+              {externalGuideHint && (
+                <div className="rounded-[8px] bg-emerald-50/90 px-2.5 py-1.5 text-[11.5px] text-emerald-700">
+                  {externalGuideHint}
+                </div>
+              )}
+
+              {externalGuideOpen && (
+                <div className="flex flex-col gap-2 border-t border-sky-200/60 pt-2 text-[11.5px] text-slate-600">
+                  <div className="leading-relaxed">
+                    将「AI 接入提示词」发送给目标平台（如 DeepSeek Harness、Cursor、OpenCode、自研脚本等）的 AI，让它自动读取宿主原生 Hook 并将状态 POST 到本机固定端口；最少仅需{' '}
+                    <code className="rounded bg-white/80 px-1 py-0.2 font-mono-num text-[11px] text-slate-800">
+                      {`{"agent":"${effectiveSelectedId}","state":"${activeStateKey}"}`}
+                    </code>{' '}
+                    即可触发显示。
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[11px] text-slate-500">
+                      快速验证：不依赖外部脚本，直接走完整上报 → 裁决 → 副屏/蜂鸣链路
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={externalSimBusy || !selectedProfileEnabled || !currentStateEnabled}
+                        onClick={async () => {
+                          setExternalSimBusy(true);
+                          try {
+                            const res = await simulateExternalAgentReport({
+                              agentId: effectiveSelectedId,
+                              stateKey: activeStateKey,
+                            });
+                            if (res.accepted) {
+                              flashExternalHint(
+                                `模拟上报成功：${res.stateLabel ?? res.state}（已送入裁决与副屏队列）`,
+                              );
+                            } else {
+                              flashExternalHint(
+                                `未生效：${res.hint ?? res.reason ?? '请检查配置'}`,
+                              );
+                            }
+                            const snap = await getAgentIngressStatus().catch(() => null);
+                            if (snap) setIngress(snap);
+                          } finally {
+                            setExternalSimBusy(false);
+                          }
+                        }}
+                        className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-sky-700 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <Play className="h-3 w-3 fill-current" />
+                        模拟上报「{displayStateTitle}」
+                      </button>
+                      <button
+                        type="button"
+                        disabled={externalSimBusy}
+                        onClick={async () => {
+                          setExternalSimBusy(true);
+                          try {
+                            await clearExternalAgentSession(effectiveSelectedId);
+                            flashExternalHint('已清空该来源测试会话并退回时钟');
+                            const snap = await getAgentIngressStatus().catch(() => null);
+                            if (snap) setIngress(snap);
+                          } finally {
+                            setExternalSimBusy(false);
+                          }
+                        }}
+                        className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] text-slate-600 disabled:opacity-45"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        退回时钟
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
       {/* 4. 全局显示与多任务策略（统一收纳跨 Agent 全局设置，默认折叠保持页面清爽） */}
-      <section
-        className={`mica-card flex flex-col rounded-[14px] transition-opacity ${
-          !config.agentRuntime.enabled ? 'opacity-60' : ''
-        }`}
-      >
+      <section className="mica-card flex flex-col rounded-[14px] transition-opacity">
         <button
           type="button"
           aria-expanded={globalDisplayOpen}

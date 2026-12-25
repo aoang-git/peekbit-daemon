@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
@@ -75,6 +76,7 @@ pub struct AppState {
     config_path: PathBuf,
     config: RwLock<DaemonConfig>,
     summary: RwLock<DaemonRuntimeSummary>,
+    bridge_listening: AtomicBool,
     pub device: Arc<DeviceManager>,
     pub collector: Arc<TagCollectorEngine>,
     pub scripts: Arc<ScriptTagScheduler>,
@@ -99,6 +101,7 @@ impl AppState {
             config_path,
             config: RwLock::new(cfg),
             summary: RwLock::new(DaemonRuntimeSummary::default()),
+            bridge_listening: AtomicBool::new(false),
             device: DeviceManager::new(),
             collector: Arc::new(TagCollectorEngine::new(Arc::clone(&scripts))),
             scripts,
@@ -116,7 +119,12 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    pub fn update_config(&self, next: DaemonConfig) -> Result<DaemonConfig, ConfigError> {
+    pub fn set_bridge_listening(&self, listening: bool) {
+        self.bridge_listening.store(listening, Ordering::SeqCst);
+    }
+
+    pub fn update_config(&self, mut next: DaemonConfig) -> Result<DaemonConfig, ConfigError> {
+        next.normalize_profiles();
         save_atomic(&self.config_path, &next)?;
         let fonts_changed = self
             .config
@@ -157,6 +165,8 @@ impl AppState {
         let ingress_snap = self.ingress.snapshot();
         s.agent_runtime_connected = ingress_snap.status == "connected";
         s.agent_runtime_epoch = ingress_snap.epoch;
+        s.bridge_listening = self.bridge_listening.load(Ordering::SeqCst);
+        s.bridge_port = cfg.bridge.port;
         s.workspace_sessions = self.pipeline.workspace_sessions(&cfg);
         if let Some(active) = self.pipeline.active_display_summary() {
             s.active_agent_label = Some(active.label);

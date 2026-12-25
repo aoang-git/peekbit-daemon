@@ -2,9 +2,14 @@
 
 > 本文件保持精简（不超过 80 行）；已完成的历史阶段归档至 `docs/archive/`。
 
-## 当前状态（2026-12-06）
+## 当前状态（2026-12-26）
 
-- **所处阶段**：M1/M2 已完成；M3 适配器与联动已落地；v0.1.4 已通过完整自动更新链路发布，并在上位机完成 0.1.2 → 0.1.4 实机安装验证。
+- **所处阶段**：M1/M2/M3 已落地；外部 Agent 自主上报闭环（ADR-016）已实现并完成前后端自动化验证。
+- **外部 Agent 自主上报（2026-12-26，ADR-016）**：
+  - 将「管理来源」拆分为「本地自动监测（`local`）」与「外部自主上报（`external`）」，卡片详情取消 4 段模式切换，改为独立启停开关；
+  - 「全局配置」明确仅接管本地监测来源；外部来源默认预置 5 种基础状态，支持自由启停与扩展自定义状态（绑定 `active` / `attention` / `terminal` / `terminal_error` 行为角色），独立于本地监控服务开关与连接状态；
+  - `127.0.0.1:17307` 新增 `POST /v1/agent/report`、`POST /v1/agent/clear`、`GET /v1/agent/sources`（拒绝非空 `Origin` 防止网页跨站）；UI 内置「复制 AI 接入提示词」、测试命令与一键模拟上报/退场；
+  - 同步修复 Runtime `tool_activity` 状态映射与顶层 `origin` 通道过滤，兼容无感迁移旧 `config.json` 与 `workspace_history.json`。
 - **技术栈（ADR-013）**：`Rust + Tauri v2`（纯 Rust 后台常驻 `<= 20 MB` + 关闭即销毁 WebView2 的 Win11 Mica 浅色极简设置窗），接入 `Agent_Status_Runtime` v0.3 SSE 与外部 PC 监控（LHM / AIDA64 / 通用 JSON HTTP），纯净 `.ufs2`，对齐固件 Agent Group v2（`features=0x00003FFF`、`40 B GET_CAPS`、`0x60` TLV `0x01..0x05`、`Domain 0 schema 13`）。
 - **自动更新**：`tauri-plugin-updater` 主源 `https://peekbit.aoangen.top/updates/daemon/latest.json`；tag `v*` 触发 GitHub Actions（Windows Runner）完成测试、NSIS 构建、minisign 签名、GitHub Release 与服务器分发；客户端启动时检查一次，托盘/设置窗可手动触发。
 - **发布状态**：v0.1.4 已上线；`latest.json` 60 秒缓存；`releases/*` 为 1 年 immutable，同版本号禁止重发。

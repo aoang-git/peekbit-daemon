@@ -120,7 +120,7 @@ pub struct DeviceConfig {
     pub preferred_uid: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentSourceMode {
     Off,
@@ -129,9 +129,42 @@ pub enum AgentSourceMode {
     Hybrid,
 }
 
+fn default_agent_source_mode() -> AgentSourceMode {
+    AgentSourceMode::File
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentSourceType {
+    Local,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStateBehavior {
+    Active,
+    Attention,
+    Terminal,
+    TerminalError,
+}
+
+pub fn is_builtin_local_agent_id(agent_id: &str) -> bool {
+    matches!(
+        agent_id.trim().to_ascii_lowercase().as_str(),
+        "codex" | "claude" | "antigravity" | "deepseek" | "pi"
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStateOverride {
+    /// 该状态是否启用（缺省视为 true；外部来源可独立开关基础状态或扩展自定义状态）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// 状态行为角色（标准 5 态自动推导，外部扩展自定义状态用于决定仲裁优先级与超时/退场策略）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<AgentStateBehavior>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub face_ids: Option<Vec<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,7 +191,15 @@ pub struct AgentStateOverride {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProfileConfig {
+    /// 兼容旧配置字段（已拆分为 sourceType + enabled；保存时保持同步以便向后兼容）
+    #[serde(default = "default_agent_source_mode")]
     pub mode: AgentSourceMode,
+    /// 来源类型：local（本地监控服务） | external（外部 HTTP 自主上报）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_type: Option<AgentSourceType>,
+    /// 是否启用该来源（缺省时由历史 mode 推断）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     pub label: String,
     pub dot_color: String,
     /// 胶囊圆点是否自动对齐当前状态条颜色（默认开启）
@@ -178,6 +219,45 @@ pub struct AgentProfileConfig {
     pub parallel_chip_fg_color: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub states: BTreeMap<String, AgentStateOverride>,
+}
+
+impl AgentProfileConfig {
+    pub fn resolved_source_type(&self, agent_id: &str) -> AgentSourceType {
+        if let Some(st) = self.source_type {
+            return st;
+        }
+        match self.mode {
+            AgentSourceMode::Plugin => AgentSourceType::External,
+            AgentSourceMode::File | AgentSourceMode::Hybrid => AgentSourceType::Local,
+            AgentSourceMode::Off => {
+                if is_builtin_local_agent_id(agent_id) {
+                    AgentSourceType::Local
+                } else {
+                    AgentSourceType::External
+                }
+            }
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(self.mode != AgentSourceMode::Off)
+    }
+
+    /// 规范化 source_type / enabled 与历史 mode 字段，保证新旧配置一致
+    pub fn normalize_in_place(&mut self, agent_id: &str) {
+        let st = self.resolved_source_type(agent_id);
+        let en = self.is_enabled();
+        self.source_type = Some(st);
+        self.enabled = Some(en);
+        self.mode = if !en {
+            AgentSourceMode::Off
+        } else {
+            match st {
+                AgentSourceType::Local => AgentSourceMode::File,
+                AgentSourceType::External => AgentSourceMode::Plugin,
+            }
+        };
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -239,6 +319,8 @@ impl Default for AgentGlobalOverrideConfig {
         states.insert(
             "working".to_string(),
             AgentStateOverride {
+                enabled: Some(true),
+                behavior: Some(AgentStateBehavior::Active),
                 face_ids: Some(vec![0]),
                 bar_color: Some("#38BDF8".to_string()),
                 text_top_color: None,
@@ -253,6 +335,8 @@ impl Default for AgentGlobalOverrideConfig {
         states.insert(
             "waiting_confirmation".to_string(),
             AgentStateOverride {
+                enabled: Some(true),
+                behavior: Some(AgentStateBehavior::Attention),
                 // 内置图标 0x02000002
                 face_ids: Some(vec![0x0200_0002]),
                 bar_color: Some("#F5A524".to_string()),
@@ -268,6 +352,8 @@ impl Default for AgentGlobalOverrideConfig {
         states.insert(
             "completed".to_string(),
             AgentStateOverride {
+                enabled: Some(true),
+                behavior: Some(AgentStateBehavior::Terminal),
                 // 内置表情 0x01000020
                 face_ids: Some(vec![0x0100_0020]),
                 bar_color: Some("#2FBF71".to_string()),
@@ -283,6 +369,8 @@ impl Default for AgentGlobalOverrideConfig {
         states.insert(
             "failed".to_string(),
             AgentStateOverride {
+                enabled: Some(true),
+                behavior: Some(AgentStateBehavior::TerminalError),
                 // 内置表情 0x0100000E
                 face_ids: Some(vec![0x0100_000E]),
                 bar_color: Some("#EF4444".to_string()),
@@ -298,6 +386,8 @@ impl Default for AgentGlobalOverrideConfig {
         states.insert(
             "interrupted".to_string(),
             AgentStateOverride {
+                enabled: Some(true),
+                behavior: Some(AgentStateBehavior::Terminal),
                 // 内置表情 0x0100001A
                 face_ids: Some(vec![0x0100_001A]),
                 bar_color: Some("#A855F7".to_string()),
@@ -633,10 +723,17 @@ fn default_agent_profile(
     chip_bg: &str,
     chip_fg: &str,
 ) -> AgentProfileConfig {
+    let source_type = match mode {
+        AgentSourceMode::Plugin => AgentSourceType::External,
+        _ => AgentSourceType::Local,
+    };
+    let enabled = mode != AgentSourceMode::Off;
     let mut states = BTreeMap::new();
     states.insert(
         "working".to_string(),
         AgentStateOverride {
+            enabled: Some(true),
+            behavior: Some(AgentStateBehavior::Active),
             face_ids: Some(vec![0]),
             bar_color: Some("#38BDF8".to_string()),
             text_top_color: None,
@@ -651,6 +748,8 @@ fn default_agent_profile(
     states.insert(
         "waiting_confirmation".to_string(),
         AgentStateOverride {
+            enabled: Some(true),
+            behavior: Some(AgentStateBehavior::Attention),
             face_ids: Some(vec![0]),
             bar_color: Some("#F5A524".to_string()),
             text_top_color: None,
@@ -665,6 +764,8 @@ fn default_agent_profile(
     states.insert(
         "completed".to_string(),
         AgentStateOverride {
+            enabled: Some(true),
+            behavior: Some(AgentStateBehavior::Terminal),
             face_ids: Some(vec![0]),
             bar_color: Some("#2FBF71".to_string()),
             text_top_color: None,
@@ -679,6 +780,8 @@ fn default_agent_profile(
     states.insert(
         "failed".to_string(),
         AgentStateOverride {
+            enabled: Some(true),
+            behavior: Some(AgentStateBehavior::TerminalError),
             face_ids: Some(vec![0]),
             bar_color: Some("#EF4444".to_string()),
             text_top_color: None,
@@ -693,6 +796,8 @@ fn default_agent_profile(
     states.insert(
         "interrupted".to_string(),
         AgentStateOverride {
+            enabled: Some(true),
+            behavior: Some(AgentStateBehavior::Terminal),
             face_ids: Some(vec![0]),
             bar_color: Some("#A855F7".to_string()),
             text_top_color: None,
@@ -707,6 +812,8 @@ fn default_agent_profile(
 
     AgentProfileConfig {
         mode,
+        source_type: Some(source_type),
+        enabled: Some(enabled),
         label: label.to_string(),
         dot_color: dot_color.to_string(),
         dot_follow_bar_color: true,
@@ -885,6 +992,12 @@ fn is_valid_ascii_affix(value: &str) -> bool {
 }
 
 impl DaemonConfig {
+    pub fn normalize_profiles(&mut self) {
+        for (agent_id, profile) in &mut self.agent_runtime.agent_profiles {
+            profile.normalize_in_place(agent_id);
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.schema_version != 1 {
             return Err(ConfigError::Validation(format!(
@@ -973,6 +1086,17 @@ impl DaemonConfig {
                 }
             }
             for (state_key, rule) in &profile.states {
+                let valid_key = !state_key.is_empty()
+                    && state_key.len() <= 48
+                    && state_key != "idle"
+                    && state_key
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+                if !valid_key {
+                    return Err(ConfigError::Validation(format!(
+                        "Agent [{agent_id}] 的状态标识 [{state_key}] 无效（仅支持 1..48 位小写字母、数字、下划线或连字符，且不能为 idle）"
+                    )));
+                }
                 if let Some(faces) = &rule.face_ids {
                     if faces.len() > 16
                         || faces
@@ -1196,17 +1320,20 @@ pub fn load_or_create(path: &Path) -> Result<DaemonConfig, ConfigError> {
     if cfg.agent_runtime.agent_profiles.is_empty() {
         cfg.agent_runtime.agent_profiles = default_agent_profiles();
     }
+    cfg.normalize_profiles();
     cfg.validate()?;
     Ok(cfg)
 }
 
 pub fn save_atomic(path: &Path, cfg: &DaemonConfig) -> Result<(), ConfigError> {
-    cfg.validate()?;
+    let mut normalized = cfg.clone();
+    normalized.normalize_profiles();
+    normalized.validate()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(cfg)?;
+    let json = serde_json::to_string_pretty(&normalized)?;
     fs::write(&tmp, json)?;
     fs::rename(&tmp, path)?;
     Ok(())

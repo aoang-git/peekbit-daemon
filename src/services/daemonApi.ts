@@ -10,6 +10,7 @@ import type {
   DaemonUpdateInfo,
   DaemonUpdateProgressEvent,
   DeviceFontCharsetInfo,
+  ExternalReportOutcome,
   HardwareDisplaySettings,
   HardwareFaceResources,
   HardwareFontResources,
@@ -38,22 +39,49 @@ function makeDefaultProfile(
 ): AgentProfileConfig {
   return {
     mode,
+    sourceType: mode === 'plugin' ? 'external' : 'local',
+    enabled: mode !== 'off',
     label,
     dotColor,
     dotFollowBarColor: true,
     chipBgColor,
     chipFgColor,
     states: {
-      working: { faceIds: [0], barColor: '#38BDF8', maxDisplaySeconds: 0, staleTimeoutSeconds: 300 },
+      working: {
+        enabled: true,
+        behavior: 'active',
+        faceIds: [0],
+        barColor: '#38BDF8',
+        maxDisplaySeconds: 0,
+        staleTimeoutSeconds: 300,
+      },
       waiting_confirmation: {
+        enabled: true,
+        behavior: 'attention',
         faceIds: [0],
         barColor: '#F5A524',
         maxDisplaySeconds: 0,
         staleTimeoutSeconds: 1800,
       },
-      completed: { faceIds: [0], barColor: '#2FBF71', maxDisplaySeconds: 10, staleTimeoutSeconds: 0 },
-      failed: { faceIds: [0], barColor: '#EF4444', maxDisplaySeconds: 15, staleTimeoutSeconds: 0 },
+      completed: {
+        enabled: true,
+        behavior: 'terminal',
+        faceIds: [0],
+        barColor: '#2FBF71',
+        maxDisplaySeconds: 10,
+        staleTimeoutSeconds: 0,
+      },
+      failed: {
+        enabled: true,
+        behavior: 'terminal_error',
+        faceIds: [0],
+        barColor: '#EF4444',
+        maxDisplaySeconds: 15,
+        staleTimeoutSeconds: 0,
+      },
       interrupted: {
+        enabled: true,
+        behavior: 'terminal',
         faceIds: [0],
         barColor: '#A855F7',
         maxDisplaySeconds: 10,
@@ -460,6 +488,42 @@ export async function getAgentIngressStatus(): Promise<AgentIngressSnapshot> {
   return invoke<AgentIngressSnapshot>('get_agent_ingress_status');
 }
 
+export async function simulateExternalAgentReport(params: {
+  agentId: string;
+  stateKey: string;
+  sessionId?: string;
+  title?: string;
+}): Promise<ExternalReportOutcome> {
+  if (!isTauri()) {
+    return {
+      accepted: true,
+      agent: params.agentId,
+      sessionId: params.sessionId ?? 'ui-test',
+      state: params.stateKey,
+      stateLabel: params.title ?? params.stateKey,
+      behavior: 'active',
+      activeSessions: 1,
+    };
+  }
+  return invoke<ExternalReportOutcome>('simulate_external_agent_report', {
+    agentId: params.agentId,
+    stateKey: params.stateKey,
+    sessionId: params.sessionId ?? null,
+    title: params.title ?? null,
+  });
+}
+
+export async function clearExternalAgentSession(
+  agentId: string,
+  sessionId?: string,
+): Promise<number> {
+  if (!isTauri()) return 1;
+  return invoke<number>('clear_external_agent_session', {
+    agentId,
+    sessionId: sessionId ?? null,
+  });
+}
+
 export async function reconnectAgentRuntime(): Promise<AgentIngressSnapshot> {
   if (!isTauri()) return structuredClone(mockIngressSnapshot);
   return invoke<AgentIngressSnapshot>('reconnect_agent_runtime');
@@ -622,6 +686,7 @@ const MOCK_FONT_CHARSET: DeviceFontCharsetInfo = {
 
 export interface PreviewAgentStatusRequest {
   stateKey: string;
+  behavior?: string;
   title: string;
   sourceLabel: string;
   sourceChipText: string;
