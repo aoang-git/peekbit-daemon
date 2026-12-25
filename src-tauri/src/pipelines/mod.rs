@@ -6,7 +6,7 @@
 //! 3. 同级多并行采用防抖驻留 + 慢速轮播（waiting_confirmation 6s / working 10s），多任务并行时在来源名后自动追加 " [N]"（严守 1..16 B ASCII 上限）。
 //! 4. 长稳防僵尸：working 静默 5 分钟自动退场，waiting_confirmation 静默 30 分钟自动退场。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ use crate::protocol::ufw1::{
 const WORKING_STALE_TIMEOUT: Duration = Duration::from_secs(300);
 const APPROVAL_STALE_TIMEOUT: Duration = Duration::from_secs(1800);
 const ASSISTANT_SILENCE_COMPLETE_DELAY: Duration = Duration::from_secs(3);
+/// 同会话同级 active 子状态切换的最小驻留防抖（不拦截 attention/终态零延迟抢占）
+const ACTIVE_SUBSTATE_MIN_DWELL: Duration = Duration::from_millis(1000);
 
 pub const STANDARD_STATE_KEYS: [&str; 5] = [
     "working",
@@ -347,7 +349,11 @@ struct PipelineInner {
     current_winner_since: Option<Instant>,
     last_pushed_sig: Option<String>,
     last_pushed_elapsed_label: Option<String>,
+    last_pushed_target: Option<(String, String, StateBehavior)>,
+    last_active_substate_push_at: Option<Instant>,
     last_buzzer_state: Option<(String, String, String)>,
+    /// 记录同会话当前轮次内已触发过蜂鸣器的 active 子状态，防止高频切态连响
+    buzzed_active_turn_states: BTreeMap<(String, String), (u64, BTreeSet<String>)>,
     last_push_at: Option<Instant>,
     source_epoch: u32,
     status_instance_id: u32,
@@ -365,7 +371,10 @@ impl PipelineInner {
             current_winner_since: None,
             last_pushed_sig: None,
             last_pushed_elapsed_label: None,
+            last_pushed_target: None,
+            last_active_substate_push_at: None,
             last_buzzer_state: None,
+            buzzed_active_turn_states: BTreeMap::new(),
             last_push_at: None,
             source_epoch: 1,
             status_instance_id: 0,
@@ -1038,6 +1047,8 @@ impl AgentArbitratorPipeline {
             if let Ok(mut inner) = self.inner.write() {
                 inner.device_has_active_status = false;
                 inner.last_pushed_sig = None;
+                inner.last_pushed_target = None;
+                inner.last_active_substate_push_at = None;
             }
             return;
         };
@@ -1116,6 +1127,10 @@ impl AgentArbitratorPipeline {
 
                     if !changed && !chip_tick_due && !renew_due {
                         (false, false, inner.source_epoch, inner.status_instance_id)
+                    } else if changed && !renew_due && should_hold_active_substate_push(&inner, &win, now)
+                    {
+                        // 同会话同级 active 子状态高频切换（如 thinking <-> tool_running 或标题连跳）合并防闪屏
+                        (false, false, inner.source_epoch, inner.status_instance_id)
                     } else {
                         if changed {
                             inner.status_instance_id = inner.status_instance_id.wrapping_add(1).max(1);
@@ -1144,21 +1159,21 @@ impl AgentArbitratorPipeline {
                         let should_beep = if let Ok(mut inner) = self.inner.write() {
                             inner.last_pushed_sig = Some(win.signature.clone());
                             inner.last_pushed_elapsed_label = Some(chips_sig);
-                            inner.last_push_at = Some(now);
-                            inner.device_has_active_status = true;
-                            let state_tuple = (
+                            inner.last_pushed_target = Some((
                                 win.agent_id.clone(),
                                 win.session_id.clone(),
-                                win.state_key.clone(),
-                            );
-                            if is_meaningful_change
-                                && inner.last_buzzer_state.as_ref() != Some(&state_tuple)
-                            {
-                                inner.last_buzzer_state = Some(state_tuple);
-                                true
-                            } else {
-                                false
+                                win.behavior,
+                            ));
+                            if is_meaningful_change {
+                                if win.behavior == StateBehavior::Active {
+                                    inner.last_active_substate_push_at = Some(now);
+                                } else {
+                                    inner.last_active_substate_push_at = None;
+                                }
                             }
+                            inner.last_push_at = Some(now);
+                            inner.device_has_active_status = true;
+                            should_trigger_buzzer(&mut inner, &win, is_meaningful_change)
                         } else {
                             false
                         };
@@ -1275,11 +1290,16 @@ impl AgentArbitratorPipeline {
                     if inner.device_has_active_status {
                         inner.device_has_active_status = false;
                         inner.last_pushed_sig = None;
+                        inner.last_pushed_target = None;
+                        inner.last_active_substate_push_at = None;
                         inner.last_buzzer_state = None;
+                        inner.buzzed_active_turn_states.clear();
                         inner.last_push_at = None;
                         Some((inner.source_epoch, inner.status_instance_id))
                     } else {
                         inner.last_buzzer_state = None;
+                        inner.last_pushed_target = None;
+                        inner.last_active_substate_push_at = None;
                         None
                     }
                 };
@@ -1312,6 +1332,7 @@ impl AgentArbitratorPipeline {
 }
 
 struct ArbitrationWinner {
+    turn_id: u64,
     agent_id: String,
     session_id: String,
     state_key: String,
@@ -1331,6 +1352,68 @@ struct ArbitrationWinner {
     profile: AgentProfileConfig,
     reason: String,
     signature: String,
+}
+
+/// 判断本次状态推送是否应触发蜂鸣器：
+/// - `active` 持续活跃态在同一轮次（turn_id）内同一 state_key 最多响一次，防止 thinking <-> tool_running 反复横跳连响；
+/// - `attention`（授权/方案确认/提问）与终态（完成/失败/中断）每次新进入均正常触发。
+fn should_trigger_buzzer(
+    inner: &mut PipelineInner,
+    win: &ArbitrationWinner,
+    is_meaningful_change: bool,
+) -> bool {
+    if !is_meaningful_change {
+        return false;
+    }
+    let state_tuple = (
+        win.agent_id.clone(),
+        win.session_id.clone(),
+        win.state_key.clone(),
+    );
+    if inner.last_buzzer_state.as_ref() == Some(&state_tuple) {
+        return false;
+    }
+    inner.last_buzzer_state = Some(state_tuple);
+
+    if win.behavior == StateBehavior::Active {
+        let session_key = (win.agent_id.clone(), win.session_id.clone());
+        let entry = inner
+            .buzzed_active_turn_states
+            .entry(session_key)
+            .or_insert_with(|| (win.turn_id, BTreeSet::new()));
+        if entry.0 != win.turn_id {
+            entry.0 = win.turn_id;
+            entry.1.clear();
+        }
+        return entry.1.insert(win.state_key.clone());
+    }
+
+    true
+}
+
+/// 同会话同级 active 子状态切换在极短时间窗口内合并推送，防止副屏抽风闪屏；
+/// 高优 attention（授权/方案/提问）、终态、或跨会话切换永远零延迟立即推送。
+fn should_hold_active_substate_push(
+    inner: &PipelineInner,
+    win: &ArbitrationWinner,
+    now: Instant,
+) -> bool {
+    if win.behavior != StateBehavior::Active {
+        return false;
+    }
+    let Some((ref prev_agent, ref prev_sid, prev_behavior)) = inner.last_pushed_target else {
+        return false;
+    };
+    if prev_behavior != StateBehavior::Active
+        || prev_agent != &win.agent_id
+        || prev_sid != &win.session_id
+    {
+        return false;
+    }
+    inner
+        .last_active_substate_push_at
+        .map(|t| now.saturating_duration_since(t) < ACTIVE_SUBSTATE_MIN_DWELL)
+        .unwrap_or(false)
 }
 
 /// 列出外部来源当前启用的全部状态标识（基础 5 态 + 自定义扩展态）
@@ -1928,6 +2011,7 @@ fn arbitrate_winner(
     );
 
     Some(ArbitrationWinner {
+        turn_id: chosen_rec.turn_id,
         agent_id: chosen_rec.agent_id.clone(),
         session_id: chosen_rec.session_id.clone(),
         state_key: chosen_rec.state_key.clone(),
@@ -2639,5 +2723,104 @@ mod tests {
         assert_eq!(win.action_steps, 2);
         // 未被 global_override 的 #FF0000 覆盖
         assert_eq!(win.profile.dot_color, "#00FFAA");
+    }
+
+    fn make_test_winner(
+        turn_id: u64,
+        agent_id: &str,
+        session_id: &str,
+        state_key: &str,
+        behavior: StateBehavior,
+    ) -> ArbitrationWinner {
+        let cfg = DaemonConfig::default();
+        let profile = cfg.agent_runtime.agent_profiles.get("codex").unwrap().clone();
+        ArbitrationWinner {
+            turn_id,
+            agent_id: agent_id.to_string(),
+            session_id: session_id.to_string(),
+            state_key: state_key.to_string(),
+            behavior,
+            display_title: state_key.to_string(),
+            formatted_label: "DSH".to_string(),
+            elapsed_sec: 1,
+            action_steps: 1,
+            show_action_steps: true,
+            action_steps_prefix: " [".to_string(),
+            action_steps_suffix: "]".to_string(),
+            show_parallel_count: true,
+            show_parallel_when_single: false,
+            parallel_count_prefix: "#".to_string(),
+            parallel_count_suffix: "".to_string(),
+            parallel_active_count: 1,
+            profile,
+            reason: "test".to_string(),
+            signature: format!("{agent_id}:{session_id}:{state_key}"),
+        }
+    }
+
+    #[test]
+    fn active_state_buzzer_dedups_within_same_turn_but_attention_always_buzzes() {
+        let mut inner = PipelineInner::new();
+
+        let thinking_t1 = make_test_winner(10, "dsh-plugin", "s1", "thinking", StateBehavior::Active);
+        let tool_t1 = make_test_winner(10, "dsh-plugin", "s1", "tool_running", StateBehavior::Active);
+        let approval_t1 = make_test_winner(10, "dsh-plugin", "s1", "waiting_confirmation", StateBehavior::Attention);
+        let plan_t1 = make_test_winner(10, "dsh-plugin", "s1", "plan_review", StateBehavior::Attention);
+
+        // 第 10 轮首次进入 thinking 与 tool_running 各允许响 1 次
+        assert!(should_trigger_buzzer(&mut inner, &thinking_t1, true));
+        assert!(should_trigger_buzzer(&mut inner, &tool_t1, true));
+        // 同一轮次内在 thinking <-> tool_running 间再次来回切态，不得重复响
+        assert!(!should_trigger_buzzer(&mut inner, &thinking_t1, true));
+        assert!(!should_trigger_buzzer(&mut inner, &tool_t1, true));
+
+        // 切入 attention（授权 / 方案审查）必须立即响，且每次重新进入都响
+        assert!(should_trigger_buzzer(&mut inner, &approval_t1, true));
+        assert!(should_trigger_buzzer(&mut inner, &plan_t1, true));
+        assert!(should_trigger_buzzer(&mut inner, &approval_t1, true));
+
+        // 开启新轮次（turn_id = 11）后，active 状态重新允许首次响铃
+        let thinking_t2 = make_test_winner(11, "dsh-plugin", "s1", "thinking", StateBehavior::Active);
+        assert!(should_trigger_buzzer(&mut inner, &thinking_t2, true));
+    }
+
+    #[test]
+    fn active_substate_anti_flicker_holds_briefly_without_blocking_attention_or_terminal() {
+        let mut inner = PipelineInner::new();
+        let t0 = Instant::now();
+
+        let thinking = make_test_winner(1, "dsh-plugin", "s1", "thinking", StateBehavior::Active);
+        let tool = make_test_winner(1, "dsh-plugin", "s1", "tool_running", StateBehavior::Active);
+        let approval = make_test_winner(1, "dsh-plugin", "s1", "waiting_confirmation", StateBehavior::Attention);
+        let completed = make_test_winner(1, "dsh-plugin", "s1", "completed", StateBehavior::Terminal);
+
+        // 首次推送不延迟
+        assert!(!should_hold_active_substate_push(&inner, &thinking, t0));
+        inner.last_pushed_target = Some(("dsh-plugin".to_string(), "s1".to_string(), StateBehavior::Active));
+        inner.last_active_substate_push_at = Some(t0);
+
+        // 300ms 内同会话 active -> active 切换应合并暂缓
+        assert!(should_hold_active_substate_push(
+            &inner,
+            &tool,
+            t0 + Duration::from_millis(300)
+        ));
+        // 超过 1s 窗口后放行
+        assert!(!should_hold_active_substate_push(
+            &inner,
+            &tool,
+            t0 + Duration::from_millis(1050)
+        ));
+        // 高优 attention 与终态在 300ms 内也必须零延迟放行
+        assert!(!should_hold_active_substate_push(
+            &inner,
+            &approval,
+            t0 + Duration::from_millis(300)
+        ));
+        assert!(!should_hold_active_substate_push(
+            &inner,
+            &completed,
+            t0 + Duration::from_millis(300)
+        ));
     }
 }
