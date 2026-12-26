@@ -7,6 +7,8 @@ import type {
   DiscoveredAgentState,
 } from '../types/daemon';
 
+export const PEEKBIT_CONNECT_REPO_URL = 'https://github.com/aoang-git/peekbit-connect';
+
 export const BUILTIN_LOCAL_AGENT_IDS = new Set([
   'codex',
   'claude',
@@ -362,6 +364,74 @@ export function buildExternalPowerShellExample(
   return `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${port}/v1/agent/report" -ContentType "application/json" -Body '{"agent":"${agentId}","state":"${stateKey}","sessionId":"demo-1","step":true}'`;
 }
 
+export function buildGenericExternalAiIntegrationPrompt(port = 17307): string {
+  const recommendedBlock = RECOMMENDED_EXTENDED_STATES.map((item) => {
+    const behLabel =
+      STATE_BEHAVIOR_OPTIONS.find((b) => b.value === item.behavior)?.label ?? '持续活跃';
+    return `- \`${item.key}\`（${item.label} · ${behLabel}）：${item.desc}`;
+  }).join('\n');
+
+  return `请为当前平台/AI 工具编写一个 PeekBit 桌面副屏状态上报插件（或原生 Hook 脚本）。
+
+## 1. 官方参考仓库（强烈建议先查阅协议与参考实现）
+- 仓库地址：${PEEKBIT_CONNECT_REPO_URL}
+- 包含完整本地协议规范（\`docs/EXTERNAL_REPORT_PROTOCOL.md\`）、标准 AI 接入 Skill（\`skills/peekbit-agent-integration/SKILL.md\`）以及 DeepSeek Harness 参考插件（\`plugins/dsh-peekbit-status/\`）。
+
+## 2. 本地 HTTP 接口（无需提前在上位机建卡，支持自动发现）
+- 能力注册：\`POST http://127.0.0.1:${port}/v1/agent/register\`（启动时发送一次，声明来源 ID、显示名及支持的扩展状态；PeekBit 上位机「管理来源」会自动发现并提示一键收编）
+- 状态上报：\`POST http://127.0.0.1:${port}/v1/agent/report\`（Content-Type: application/json，**不要携带 Origin 头**）
+- 清除会话：\`POST http://127.0.0.1:${port}/v1/agent/clear\`（请求体 \`{"agent":"<你的来源ID>","sessionId":"..."}\`）
+- 来源自检：\`GET http://127.0.0.1:${port}/v1/agent/sources\`
+
+## 3. 来源 ID 与状态映射
+- 请为当前宿主选择一个简短小写 \`agent\` ID（仅小写字母/数字/\`_\`/\`-\`，例如 \`cursor-plugin\`、\`opencode-plugin\`、\`dsh-plugin\`）与简短副屏显示名 \`label\`。
+- **5 种基础状态**（默认全部支持，建议同时作为扩展状态的 \`fallback\`）：
+  - \`working\`（工作中 · 持续活跃）
+  - \`waiting_confirmation\`（等待确认 · 高优等待）
+  - \`completed\`（已完成 · 瞬时完成）
+  - \`failed\`（失败 · 瞬时异常）
+  - \`interrupted\`（中断 · 瞬时完成）
+  - \`idle\`（可选，用于会话关闭或显式退回主时钟）
+- **可选扩展状态**（如宿主原生事件支持更细粒度阶段，可通过 \`/v1/agent/register\` 声明并在 \`/v1/agent/report\` 中配合 \`fallback\` 上报）：
+${recommendedBlock}
+
+## 4. 请求 JSON 示例
+启动注册（\`POST /v1/agent/register\`）：
+\`\`\`json
+{
+  "agent": "my-agent-plugin",
+  "label": "MyAgent",
+  "states": [
+    { "key": "thinking", "label": "思考中", "behavior": "active", "barColor": "#38BDF8" },
+    { "key": "tool_running", "label": "执行工具", "behavior": "active", "barColor": "#6366F1" }
+  ]
+}
+\`\`\`
+
+实时上报（\`POST /v1/agent/report\`）：
+\`\`\`json
+{
+  "agent": "my-agent-plugin",
+  "label": "MyAgent",
+  "state": "tool_running",
+  "fallback": "working",
+  "stateLabel": "执行工具",
+  "behavior": "active",
+  "sessionId": "当前会话或窗口唯一ID",
+  "step": true,
+  "event": "原生事件名（可选，便于日志排查）"
+}
+\`\`\`
+
+## 5. 必须遵守的开发与避坑守则
+1. **先核对当前工具/IDE 版本的官方原生插件或 Hook 生命周期接口**，优先使用确定性原生回调，绝不依赖模型在对话里“记得执行命令”。
+2. **避免误判终态**：单次工具调用失败（模型可能继续重试）不要报 \`failed\`；中间回复结束（仍有后续步骤）不要报 \`completed\`。
+3. **不伪造进展**：只在真实阶段变化或工具/步骤推进时传 \`"step": true\`；如需对超长单步保活请传 \`"step": false\`。
+4. **严格非阻塞（best-effort）**：HTTP 超时控制在 \`<= 1000 ms\`，PeekBit 未启动或网络异常时静默吞错，绝不可卡死或中断宿主工作。
+5. **隐私红线**：严禁上报用户 Prompt、代码片段、本地路径、工具入参/输出正文或任何密钥。
+6. **自测验证**：写完后请先向 \`/v1/agent/register\` 与 \`/v1/agent/report\` 各发一次请求；插件上报到位后，用户即可在 PeekBit 上位机「管理来源」看到自动发现的新来源并一键收编。`;
+}
+
 export function buildExternalAiIntegrationPrompt(
   agentId: string,
   profile: AgentProfileConfig,
@@ -388,7 +458,8 @@ export function buildExternalAiIntegrationPrompt(
 
   return `请为当前平台/AI 工具编写一个 PeekBit 桌面副屏状态上报插件（或原生 Hook 脚本）。
 
-## 1. 上报目标与身份（已在 PeekBit 上位机中建好来源对象）
+## 1. 上报目标与参考仓库
+- 官方示例与协议参考：${PEEKBIT_CONNECT_REPO_URL}
 - 能力声明：\`POST http://127.0.0.1:${port}/v1/agent/register\`（启动时发送一次，声明来源显示名与支持的扩展状态，供上位机一键添加）
 - 上报接口：\`POST http://127.0.0.1:${port}/v1/agent/report\`（Content-Type: application/json，**不要携带 Origin 头**）
 - 清除接口：\`POST http://127.0.0.1:${port}/v1/agent/clear\`（请求体 \`{"agent":"${agentId}","sessionId":"..."}\`）

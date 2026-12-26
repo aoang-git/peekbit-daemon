@@ -7,6 +7,7 @@ import {
   CloudDownload,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   HelpCircle,
   Image as ImageIcon,
@@ -63,6 +64,7 @@ import {
   installOrUpdateRuntime,
   onRuntimeManageProgress,
   openAgentRuntimeDir,
+  openConnectRepoUrl,
   playBuzzerPreset,
   previewAgentStatus,
   previewHardwareFace,
@@ -74,12 +76,14 @@ import {
   uninstallRuntime,
 } from '../services/daemonApi';
 import {
+  PEEKBIT_CONNECT_REPO_URL,
   RECOMMENDED_EXTENDED_STATES,
   STANDARD_STATE_TABS,
   STATE_BEHAVIOR_OPTIONS,
   buildDefaultAgentStates,
   buildExternalAiIntegrationPrompt,
   buildExternalPowerShellExample,
+  buildGenericExternalAiIntegrationPrompt,
   buildStateOverrideFromSpec,
   listOrderedStateKeys,
   resolveProfileEnabled,
@@ -134,6 +138,8 @@ function VerticalSlidersIcon({ className = 'h-4 w-4' }: { className?: string }) 
 }
 
 const GLOBAL_CARD_ID = '__global__';
+const SELECTED_SOURCE_STORAGE_KEY = 'peekbit.agentPanel.selectedSourceId';
+let lastSelectedSourceId: string | null = null;
 
 const DEFAULT_GLOBAL_OVERRIDE: AgentGlobalOverrideConfig = {
   enabled: false,
@@ -211,9 +217,24 @@ export function AgentSettingsPanel({
       .sort(),
   ];
 
-  const [selectedId, setSelectedId] = useState<string>(() => sortedIds[0] ?? GLOBAL_CARD_ID);
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    const candidates: Array<string | null> = [lastSelectedSourceId];
+    try {
+      candidates.push(window.localStorage.getItem(SELECTED_SOURCE_STORAGE_KEY));
+    } catch {
+      // ignore storage errors
+    }
+    for (const saved of candidates) {
+      if (saved === GLOBAL_CARD_ID || (saved && saved in profiles)) {
+        return saved;
+      }
+    }
+    return sortedIds[0] ?? GLOBAL_CARD_ID;
+  });
   const [cardsExpanded, setCardsExpanded] = useState(false);
   const cardsRowRef = useRef<HTMLDivElement | null>(null);
+  const soundRowRef = useRef<HTMLDivElement | null>(null);
+  const hasAlignedCardRowRef = useRef(false);
   const [cardDragFrom, setCardDragFrom] = useState<string | null>(null);
   const [cardDragOver, setCardDragOver] = useState<string | null>(null);
   const suppressCardClickRef = useRef(false);
@@ -228,7 +249,8 @@ export function AgentSettingsPanel({
   const [newStateBehavior, setNewStateBehavior] = useState<AgentStateBehavior>('active');
   const [newStateError, setNewStateError] = useState<string | null>(null);
   const [newAgentError, setNewAgentError] = useState<string | null>(null);
-  const [externalGuideOpen, setExternalGuideOpen] = useState(true);
+  const [externalGuideOpen, setExternalGuideOpen] = useState(false);
+  const [guideExternalId, setGuideExternalId] = useState<string>('');
   const [externalGuideHint, setExternalGuideHint] = useState<string | null>(null);
   const [externalSimBusy, setExternalSimBusy] = useState(false);
 
@@ -258,6 +280,22 @@ export function AgentSettingsPanel({
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
   }, [cardsExpanded]);
+
+  useEffect(() => {
+    const el = soundRowRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      // 仅在音效标签超出单行宽度（存在自定义音效）时转为横向滚动，平时不拦截页面纵滚
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (e.deltaY !== 0 || e.deltaX !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        el.scrollLeft += Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [selectedId]);
   const [activeColorPopover, setActiveColorPopover] = useState<
     'status_text' | 'status_bar' | 'source_chip' | 'timer_chip' | 'parallel_chip' | null
   >(null);
@@ -638,6 +676,59 @@ export function AgentSettingsPanel({
     : selectedId in profiles
       ? selectedId
       : (sortedIds[0] ?? GLOBAL_CARD_ID);
+
+  useEffect(() => {
+    lastSelectedSourceId = effectiveSelectedId;
+    try {
+      window.localStorage.setItem(SELECTED_SOURCE_STORAGE_KEY, effectiveSelectedId);
+    } catch {
+      // ignore storage errors
+    }
+  }, [effectiveSelectedId]);
+
+  useEffect(() => {
+    if (cardsExpanded) {
+      hasAlignedCardRowRef.current = false;
+      return;
+    }
+    const container = cardsRowRef.current;
+    if (!container) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const escaped =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(effectiveSelectedId)
+          : effectiveSelectedId.replace(/["\\]/g, '\\$&');
+      const card = container.querySelector<HTMLElement>(`[data-source-card-id="${escaped}"]`);
+      if (!card) {
+        hasAlignedCardRowRef.current = true;
+        return;
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      if (containerRect.width > 0 && cardRect.width > 0) {
+        const pad = 2;
+        const alreadyVisible =
+          cardRect.left >= containerRect.left - pad &&
+          cardRect.right <= containerRect.right + pad;
+        if (!alreadyVisible) {
+          const cardLeftInContent = cardRect.left - containerRect.left + container.scrollLeft;
+          const targetLeft = Math.max(
+            0,
+            cardLeftInContent - (container.clientWidth - cardRect.width) / 2,
+          );
+          container.scrollTo({
+            left: targetLeft,
+            behavior: hasAlignedCardRowRef.current ? 'smooth' : 'auto',
+          });
+        }
+      }
+      hasAlignedCardRowRef.current = true;
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [effectiveSelectedId, cardsExpanded, sortedIds.length]);
   const selectedProfile: AgentProfileConfig | undefined = isGlobalSelected
     ? {
         mode: 'hybrid',
@@ -1403,9 +1494,41 @@ export function AgentSettingsPanel({
     if (!orderedStateKeys.includes(activeStateKey)) {
       setActiveStateKey(orderedStateKeys[0] ?? 'working');
     }
+  }, [orderedStateKeys, activeStateKey]);
+
+  useEffect(() => {
     setAddingCustomState(false);
     setNewStateError(null);
-  }, [effectiveSelectedId, orderedStateKeys]);
+  }, [effectiveSelectedId]);
+
+  const externalSourceIds = useMemo(
+    () =>
+      sortedIds.filter(
+        (id) => resolveProfileSourceType(id, profiles[id]) === 'external',
+      ),
+    [sortedIds, profiles],
+  );
+  const targetExternalId = isExternalSelected
+    ? effectiveSelectedId
+    : guideExternalId && externalSourceIds.includes(guideExternalId)
+      ? guideExternalId
+      : '';
+  const targetExternalProfile = targetExternalId ? profiles[targetExternalId] : undefined;
+  const targetExternalStateKey = isExternalSelected ? activeStateKey : 'working';
+  const targetExternalRule: AgentStateOverride =
+    targetExternalProfile?.states?.[targetExternalStateKey] ?? {};
+  const targetExternalStateMeta = resolveStateDefaultMeta(
+    targetExternalStateKey,
+    targetExternalRule,
+  );
+  const targetExternalStateTitle =
+    targetExternalRule.customTitle?.trim() || targetExternalStateMeta.label;
+  const targetExternalEnabled = targetExternalProfile
+    ? resolveProfileEnabled(targetExternalProfile)
+    : false;
+  const targetExternalStateEnabled = targetExternalRule.enabled ?? true;
+  const isLocalOverriddenByGlobal =
+    !isGlobalSelected && !isExternalSelected && globalOverride.enabled;
 
   const currentStateRule: AgentStateOverride = selectedProfile?.states?.[activeStateKey] ?? {};
   const stateTabMeta = resolveStateDefaultMeta(activeStateKey, currentStateRule);
@@ -1611,21 +1734,30 @@ export function AgentSettingsPanel({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* 1. 全局设置卡片：Agent_Status_Runtime 连接状态 + 配置诊断抽屉 + 多 Agent 并行切换 */}
+      {/* 1. 顶部本地监控服务状态栏（明确仅影响本地自动监测，外部插件独立运行） */}
       <section className="mica-card flex flex-col rounded-[14px]">
         {/* 顶部 Runtime 连接状态行 */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900">
-              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${headerDotClass}`} />
-              <span className="truncate">
-                Agent 监控服务 {effectiveStatusLabel}
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${headerDotClass}`} />
+              <span className="truncate">本地监控服务</span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                  isConnected
+                    ? 'bg-emerald-500/12 text-emerald-700'
+                    : isDisabled
+                      ? 'bg-slate-200/80 text-slate-500'
+                      : 'bg-amber-500/15 text-amber-800'
+                }`}
+              >
+                {effectiveStatusLabel}
               </span>
             </div>
             <p className="mt-0.5 truncate font-mono-num text-[11px] text-slate-500">
               {isConnected
-                ? `${ingress?.runtimeVersion ? `v${ingress.runtimeVersion} · ` : ''}已接收 ${ingress?.factCount ?? 0} 条状态事件`
-                : '点击右侧按钮安装、启动或诊断监控服务'}
+                ? `仅用于本地自动监测（外部插件不受影响） · ${ingress?.runtimeVersion ? `v${ingress.runtimeVersion} · ` : ''}已接收 ${ingress?.factCount ?? 0} 条事件`
+                : '仅用于本地自动监测，外部插件不受此开关影响 · 点击右侧按钮安装或诊断'}
             </p>
           </div>
 
@@ -1960,29 +2092,30 @@ export function AgentSettingsPanel({
         )}
       </section>
 
-      {/* 2. 上方单选卡片（默认单行横向滚动；点击「管理来源」时自动展开并支持卡片拖拽排序与角标删除） */}
-      <section className="flex items-start gap-2 transition-opacity">
+      {/* 2. 上方来源单选区（浅凹底板 + 实体描边阴影卡片，清晰区分全局/本地/外部来源） */}
+      <section className="flex items-start gap-2 rounded-[14px] border border-slate-900/[0.06] bg-slate-900/[0.03] p-1.5 transition-opacity">
         <div
           ref={cardsRowRef}
           className={
             cardsExpanded
-              ? 'grid min-w-0 flex-1 grid-cols-3 gap-2.5'
-              : 'flex min-w-0 flex-1 flex-nowrap gap-2.5 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+              ? 'grid min-w-0 flex-1 grid-cols-3 gap-2'
+              : 'flex min-w-0 flex-1 flex-nowrap gap-2 overflow-x-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
           }
         >
           {/* 第一位：全局配置卡片（锁定首位，不可拖动、不可删除，仅接管本地监测来源） */}
           <button
             type="button"
+            data-source-card-id={GLOBAL_CARD_ID}
             onClick={() => setSelectedId(GLOBAL_CARD_ID)}
-            className={`flex h-[60px] cursor-pointer flex-col justify-between rounded-[12px] border px-3.5 py-2 text-left transition-colors ${
-              cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+            className={`flex h-[60px] cursor-pointer flex-col justify-between rounded-[11px] border px-3.5 py-2 text-left transition-all ${
+              cardsExpanded ? '' : 'w-[calc((100%-16px)/3)] shrink-0'
             } ${
               isGlobalSelected
-                ? 'border-[#ff5b1c] bg-white/95 shadow-sm ring-2 ring-[#ff5b1c]/15'
+                ? 'border-[#ff5b1c] bg-white shadow-[0_3px_10px_rgba(255,91,28,0.16)] ring-2 ring-[#ff5b1c]/18'
                 : globalOverride.enabled
-                  ? 'border-[#ff5b1c]/40 bg-[#ff5b1c]/[0.05] hover:border-[#ff5b1c]/70 hover:bg-white/80'
-                  : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
-            } !border-l-4 !border-l-[#ff5b1c]`}
+                  ? 'border-[#ff5b1c]/40 bg-gradient-to-br from-[#fff7f3] to-white shadow-[0_1px_3px_rgba(255,91,28,0.08)] hover:border-[#ff5b1c]/70 hover:shadow-[0_3px_8px_rgba(255,91,28,0.12)]'
+                  : 'border-slate-900/[0.09] bg-white/92 shadow-[0_1px_2px_rgba(15,23,42,0.05)] hover:border-slate-900/20 hover:bg-white hover:shadow-[0_3px_8px_rgba(15,23,42,0.08)]'
+            } !border-l-[3.5px] !border-l-[#ff5b1c]`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
@@ -1996,21 +2129,19 @@ export function AgentSettingsPanel({
                 </span>
               </div>
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                   globalOverride.enabled
                     ? 'bg-[#ff5b1c] text-white'
-                    : 'bg-slate-200/80 text-slate-500'
+                    : 'bg-slate-200/90 text-slate-500'
                 }`}
               >
-                {globalOverride.enabled ? '本地统一' : '未启用'}
+                {globalOverride.enabled ? '生效中' : '未启动'}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
               <span className="truncate">
-                {globalOverride.enabled
-                  ? '已统一接管本地监测来源样式与规则'
-                  : '开启后统一接管本地监测来源（外部来源独立）'}
+                {globalOverride.enabled ? '接管全部本地来源' : '仅管本地，外部独立'}
               </span>
             </div>
           </button>
@@ -2019,11 +2150,12 @@ export function AgentSettingsPanel({
             const profile = profiles[agentId];
             const isSelected = agentId === effectiveSelectedId;
             const sourceType = resolveProfileSourceType(agentId, profile);
+            const isExternal = sourceType === 'external';
             const enabled = resolveProfileEnabled(profile);
-            const badgeText = !enabled ? '已关闭' : sourceType === 'external' ? '外部' : '本地';
+            const badgeText = !enabled ? '已关闭' : isExternal ? '外部' : '本地';
             const badgeClass = !enabled
               ? 'bg-slate-200/80 text-slate-500'
-              : sourceType === 'external'
+              : isExternal
                 ? 'bg-sky-500/12 text-sky-700'
                 : 'bg-[#ff5b1c]/12 text-[#d94a12]';
             const status = getStatusInfo(agentId, profile);
@@ -2034,8 +2166,9 @@ export function AgentSettingsPanel({
               <div
                 key={agentId}
                 data-agent-card-id={agentId}
+                data-source-card-id={agentId}
                 onPointerDown={(e) => handleCardPointerDown(e, agentId)}
-                className={`relative h-[60px] select-none ${cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'} ${
+                className={`relative h-[60px] select-none ${cardsExpanded ? '' : 'w-[calc((100%-16px)/3)] shrink-0'} ${
                   isDragging ? 'opacity-45 scale-[0.98]' : ''
                 }`}
               >
@@ -2045,14 +2178,18 @@ export function AgentSettingsPanel({
                     if (suppressCardClickRef.current) return;
                     setSelectedId(agentId);
                   }}
-                  className={`flex h-full w-full flex-col justify-between rounded-[12px] border px-3.5 py-2 text-left transition-colors ${
+                  className={`flex h-full w-full flex-col justify-between rounded-[11px] border px-3.5 py-2 text-left transition-all ${
                     addingCustom ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                   } ${
                     isDragTarget
                       ? 'border-[#ff5b1c] bg-[#ff5b1c]/[0.08] ring-2 ring-[#ff5b1c]/30'
                       : isSelected
-                        ? 'border-[#ff5b1c] bg-white/92 shadow-sm ring-2 ring-[#ff5b1c]/15'
-                        : 'border-white/75 bg-white/55 hover:border-slate-300/80 hover:bg-white/75'
+                        ? isExternal
+                          ? 'border-sky-500 bg-white shadow-[0_3px_10px_rgba(14,165,233,0.16)] ring-2 ring-sky-500/18'
+                          : 'border-[#ff5b1c] bg-white shadow-[0_3px_10px_rgba(255,91,28,0.16)] ring-2 ring-[#ff5b1c]/18'
+                        : 'border-slate-900/[0.09] bg-white/92 shadow-[0_1px_2px_rgba(15,23,42,0.05)] hover:border-slate-900/20 hover:bg-white hover:shadow-[0_3px_8px_rgba(15,23,42,0.08)]'
+                  } ${
+                    !isSelected && enabled && isExternal ? '!border-l-[3px] !border-l-sky-500/75' : ''
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -2117,12 +2254,12 @@ export function AgentSettingsPanel({
               setAddingCustom(next);
               if (next) setCardsExpanded(true);
             }}
-            className={`relative flex h-[60px] cursor-pointer items-center justify-center gap-1.5 rounded-[12px] border border-dashed px-3 py-2 text-[12.5px] font-medium transition-colors ${
-              cardsExpanded ? '' : 'w-[calc((100%-20px)/3)] shrink-0'
+            className={`relative flex h-[60px] cursor-pointer items-center justify-center gap-1.5 rounded-[11px] border border-dashed px-3 py-2 text-[12.5px] font-medium transition-all ${
+              cardsExpanded ? '' : 'w-[calc((100%-16px)/3)] shrink-0'
             } ${
               addingCustom
-                ? 'border-[#ff5b1c] bg-[#ff5b1c]/[0.06] text-[#ff5b1c]'
-                : 'border-slate-300/90 bg-white/35 text-slate-600 hover:border-[#ff5b1c]/60 hover:bg-white/65 hover:text-[#ff5b1c]'
+                ? 'border-[#ff5b1c] bg-[#ff5b1c]/[0.07] text-[#ff5b1c]'
+                : 'border-slate-400/55 bg-white/60 text-slate-600 hover:border-[#ff5b1c]/70 hover:bg-white hover:text-[#ff5b1c]'
             }`}
           >
             <Plus className={`h-4 w-4 transition-transform ${addingCustom ? 'rotate-45' : ''}`} />
@@ -2141,7 +2278,7 @@ export function AgentSettingsPanel({
           onClick={() => setCardsExpanded((v) => !v)}
           title={cardsExpanded ? '收起为单行' : '展开全部 Agent 卡片'}
           aria-label={cardsExpanded ? '收起为单行' : '展开全部 Agent 卡片'}
-          className="flex h-[60px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-[12px] border border-white/75 bg-white/55 text-slate-500 transition hover:border-[#ff5b1c]/50 hover:bg-white/85 hover:text-[#ff5b1c]"
+          className="flex h-[60px] w-7 shrink-0 cursor-pointer items-center justify-center rounded-[11px] border border-slate-900/[0.09] bg-white/88 text-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.05)] transition hover:border-[#ff5b1c]/50 hover:bg-white hover:text-[#ff5b1c]"
         >
           <svg
             viewBox="0 0 12 12"
@@ -2418,7 +2555,7 @@ export function AgentSettingsPanel({
         <section className="mica-card flex flex-col gap-3.5 rounded-[14px] p-4">
           {/* 头部：全局配置开关 或 选中来源标题 + 来源类型标签 + 独立启停开关 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {isGlobalSelected ? (
                 <Sparkles className="h-4 w-4 text-[#ff5b1c]" />
               ) : (
@@ -2444,37 +2581,37 @@ export function AgentSettingsPanel({
                   >
                     {isExternalSelected ? '外部 HTTP 上报' : '本地监测'}
                   </span>
+                  {isLocalOverriddenByGlobal && (
+                    <button
+                      type="button"
+                      title="全局配置已接管此来源的样式、时长、提示音与播放列表（仅开关与来源显示名独立生效）；点击前往全局配置"
+                      onClick={() => setSelectedId(GLOBAL_CARD_ID)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#ff5b1c]/25 bg-[#ff5b1c]/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-[#c2410c] transition hover:border-[#ff5b1c]/45 hover:bg-[#ff5b1c]/[0.14]"
+                    >
+                      <Sparkles className="h-2.5 w-2.5" />
+                      全局配置生效中
+                    </button>
+                  )}
                 </>
               )}
             </div>
 
             {isGlobalSelected ? (
               <div className="flex items-center gap-2.5">
-                <span className="text-[12px] font-medium text-slate-700">
-                  {globalOverride.enabled ? '已开启本地统一接管' : '开启本地统一接管'}
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="开启本地统一接管"
-                  className="flex gap-[3px] rounded-[7.5px] bg-black/5 p-[3px]"
+                <span
+                  className={`text-[12px] font-medium ${
+                    globalOverride.enabled ? 'text-[#d94a12]' : 'text-slate-500'
+                  }`}
                 >
-                  {([true, false] as const).map((val) => (
-                    <button
-                      key={String(val)}
-                      type="button"
-                      onClick={() =>
-                        updateGlobalOverride((cur) => ({ ...cur, enabled: val }))
-                      }
-                      className={`cursor-pointer rounded-[5.5px] px-[11px] py-[3px] text-[12px] font-medium transition-all ${
-                        globalOverride.enabled === val
-                          ? 'bg-white text-[#ff5b1c] shadow-xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {val ? '开启' : '关闭'}
-                    </button>
-                  ))}
-                </div>
+                  {globalOverride.enabled ? '生效中' : '未启动'}
+                </span>
+                <ToggleSwitch
+                  checked={globalOverride.enabled}
+                  ariaLabel="启用全局配置（本地统一接管）"
+                  onChange={(val) =>
+                    updateGlobalOverride((cur) => ({ ...cur, enabled: val }))
+                  }
+                />
               </div>
             ) : (
               <div className="flex items-center gap-2.5">
@@ -2500,21 +2637,6 @@ export function AgentSettingsPanel({
           {isGlobalSelected && (
             <div className="rounded-[10px] border border-black/[0.06] bg-white/60 px-3.5 py-2 text-[11.5px] text-slate-600">
               开启后，所有「本地监测」来源将统一使用本页的样式、时长、提示音与播放列表（各来源显示名与开关仍独立生效）；「外部上报」来源完全独立，不受此覆盖影响。
-            </div>
-          )}
-
-          {!isGlobalSelected && !isExternalSelected && globalOverride.enabled && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-amber-300/80 bg-amber-50/90 px-3.5 py-2 text-[11.5px] text-amber-900">
-              <span>
-                当前已开启「全局配置」统一接管本地监测来源：下方颜色样式、时长、提示音与播放列表将被忽略（仅开关与「来源显示名」仍独立生效）。
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedId(GLOBAL_CARD_ID)}
-                className="shrink-0 cursor-pointer rounded-[7px] bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
-              >
-                前往全局配置
-              </button>
             </div>
           )}
 
@@ -2627,6 +2749,8 @@ export function AgentSettingsPanel({
               {isExternalSelected && (
                 <button
                   type="button"
+                  aria-expanded={addingCustomState}
+                  title={addingCustomState ? '收起扩展状态面板' : '展开扩展状态管理'}
                   onClick={() => {
                     setAddingCustomState((v) => !v);
                     setNewStateError(null);
@@ -2648,70 +2772,82 @@ export function AgentSettingsPanel({
               )}
             </div>
 
-            <span className="inline-flex items-center gap-1 pb-1 text-[11px] text-slate-400">
-              <Palette className="h-3 w-3 text-slate-400" />
-              点击下方画面元素可调色
-            </span>
-          </div>
-
-          {/* 外部来源：插件自动发现的未添加扩展状态（支持单选或全部一键添加） */}
-          {isExternalSelected && pendingDiscoveredStates.length > 0 && (
-            <div className="flex flex-col gap-1.5 rounded-[10px] border border-sky-300/70 bg-sky-50/70 px-3 py-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-sky-900">
-                  <Sparkles className="h-3.5 w-3.5 text-sky-600" />
-                  <span>
-                    插件提供 {pendingDiscoveredStates.length} 个可一键添加的扩展状态
-                  </span>
-                  <span className="text-[10.5px] font-normal text-sky-700/80">
-                    （未添加前自动按基础状态显示，添加后可独立定制表情、配色与提示音）
-                  </span>
-                </div>
+            {isLocalOverriddenByGlobal ? (
+              <span className="inline-flex items-center gap-1.5 pb-1 text-[11px] text-slate-500">
+                <span>下方样式与规则当前由全局配置接管</span>
                 <button
                   type="button"
-                  onClick={() => handleQuickAddExternalStates(pendingDiscoveredStates, false)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                  onClick={() => setSelectedId(GLOBAL_CARD_ID)}
+                  className="cursor-pointer font-medium text-[#d94a12] hover:underline"
                 >
-                  <Plus className="h-3 w-3" />
-                  全部一键添加 ({pendingDiscoveredStates.length})
+                  前往修改 →
                 </button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {pendingDiscoveredStates.map((st) => {
-                  const isAttention = st.behavior === 'attention';
-                  return (
-                    <button
-                      key={st.key}
-                      type="button"
-                      title={`点击一键添加 ${st.key}（行为：${
-                        STATE_BEHAVIOR_OPTIONS.find((b) => b.value === st.behavior)?.label ??
-                        st.behavior
-                      }）`}
-                      onClick={() => handleQuickAddExternalStates([st], true)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border border-sky-300/80 bg-white px-2 py-1 text-[11.5px] font-medium text-slate-800 transition hover:border-sky-500 hover:text-sky-700"
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: st.barColor || (isAttention ? '#F5A524' : '#38BDF8') }}
-                      />
-                      <Plus className="h-3 w-3 text-sky-600" />
-                      <span>{st.label || st.key}</span>
-                      <span className="font-mono-num text-[10px] text-slate-400">{st.key}</span>
-                      {isAttention && (
-                        <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-700">
-                          高优
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 pb-1 text-[11px] text-slate-400">
+                <Palette className="h-3 w-3 text-slate-400" />
+                点击下方画面元素可调色
+              </span>
+            )}
+          </div>
 
-          {/* 外部来源：新增自定义状态内联条（含常用扩展态快捷一键添加 + 手动新增） */}
+          {/* 外部来源：扩展状态展开面板（仅点击「扩展状态」时展开/收起，含插件自动发现 + 常用预设 + 手动新增） */}
           {isExternalSelected && addingCustomState && (
             <div className="flex flex-col gap-2.5 rounded-[10px] border border-sky-200/80 bg-sky-50/60 px-3 py-2.5">
+              {pendingDiscoveredStates.length > 0 && (
+                <div className="flex flex-col gap-1.5 border-b border-sky-200/60 pb-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] font-semibold text-sky-900">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                      <span>
+                        插件提供 {pendingDiscoveredStates.length} 个可一键添加的扩展状态
+                      </span>
+                      <span className="text-[10.5px] font-normal text-sky-700/80">
+                        （未添加前自动按基础状态显示，添加后可独立定制表情、配色与提示音）
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAddExternalStates(pendingDiscoveredStates, false)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                    >
+                      <Plus className="h-3 w-3" />
+                      全部一键添加 ({pendingDiscoveredStates.length})
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {pendingDiscoveredStates.map((st) => {
+                      const isAttention = st.behavior === 'attention';
+                      return (
+                        <button
+                          key={st.key}
+                          type="button"
+                          title={`点击一键添加 ${st.key}（行为：${
+                            STATE_BEHAVIOR_OPTIONS.find((b) => b.value === st.behavior)?.label ??
+                            st.behavior
+                          }）`}
+                          onClick={() => handleQuickAddExternalStates([st], true)}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border border-sky-300/80 bg-white px-2 py-1 text-[11.5px] font-medium text-slate-800 transition hover:border-sky-500 hover:text-sky-700"
+                        >
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: st.barColor || (isAttention ? '#F5A524' : '#38BDF8') }}
+                          />
+                          <Plus className="h-3 w-3 text-sky-600" />
+                          <span>{st.label || st.key}</span>
+                          <span className="font-mono-num text-[10px] text-slate-400">{st.key}</span>
+                          {isAttention && (
+                            <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-700">
+                              高优
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {availablePresetStates.length > 0 && (
                 <div className="flex flex-col gap-1.5 border-b border-sky-200/60 pb-2">
                   <div className="flex items-center justify-between gap-2">
@@ -3355,8 +3491,12 @@ export function AgentSettingsPanel({
             )}
           </div>
 
-          {/* 按状态独立配置区（无嵌套边框，采用均匀三列网格 + 单行播放列表顶栏） */}
-          <div className="flex flex-col gap-3.5 rounded-[11px] bg-black/[0.025] p-3.5">
+          {/* 按状态独立配置区（紧凑两行参数布局 + 播放列表；全局接管时轻降对比提示） */}
+          <div
+            className={`flex flex-col gap-3.5 rounded-[11px] bg-black/[0.025] p-3.5 transition-opacity ${
+              isLocalOverriddenByGlobal ? 'opacity-80 hover:opacity-100' : ''
+            }`}
+          >
             {/* 外部来源专属：当前状态的启停开关、上报标识、行为角色与自定义状态删除 */}
             {isExternalSelected && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-2.5">
@@ -3420,7 +3560,7 @@ export function AgentSettingsPanel({
               </div>
             )}
 
-            {/* 参数三列均匀网格：最长显示 / 超时时长 / 状态提示音 */}
+            {/* 参数紧凑两行布局：首行「状态显示名 + 最长显示 + 超时时长」，次行「状态提示音 + 重复 + 试听」 */}
             {(() => {
               const customPresets = config.alerts.customPresets ?? [];
               const stRule = selectedProfile.states?.[activeStateKey];
@@ -3437,67 +3577,66 @@ export function AgentSettingsPanel({
               const pad2 = (n: number) => String(n).padStart(2, '0');
 
               return (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {/* 格 1：状态显示名（归位到状态 Tab 下） */}
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-medium text-slate-700">状态显示名</span>
-                      <span className="text-[10.5px] text-slate-400">
-                        {supportsUtf8Charset ? `留空默认「${stateTabMeta.label}」` : '需新版固件'}
-                      </span>
+                <div className="flex flex-col gap-3">
+                  {/* 首行：状态显示名（6 列）+ 最长显示（3 列）+ 超时时长（3 列） */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                    <div className="flex flex-col gap-1.5 sm:col-span-6">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-slate-700">状态显示名</span>
+                        <span className="text-[10.5px] text-slate-400">
+                          {supportsUtf8Charset ? `留空默认「${stateTabMeta.label}」` : '需新版固件'}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        disabled={!supportsUtf8Charset}
+                        value={titleDraft}
+                        onCompositionStart={() => {
+                          titleComposingRef.current = true;
+                        }}
+                        onCompositionEnd={(e) => {
+                          titleComposingRef.current = false;
+                          const { value, blocked } = filterTextByFontCharset(
+                            e.currentTarget.value,
+                            fontCharset?.statusFont ?? null,
+                            supportsUtf8Charset,
+                            24,
+                            supportsBottomCanvas,
+                          );
+                          notifyBlockedChars('状态显示名', blocked);
+                          setTitleDraft(value);
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            customTitle: value.trim().length > 0 ? value : undefined,
+                          }));
+                        }}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (titleComposingRef.current) {
+                            setTitleDraft(raw);
+                            return;
+                          }
+                          const { value, blocked } = filterTextByFontCharset(
+                            raw,
+                            fontCharset?.statusFont ?? null,
+                            supportsUtf8Charset,
+                            24,
+                            supportsBottomCanvas,
+                          );
+                          notifyBlockedChars('状态显示名', blocked);
+                          setTitleDraft(value);
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            customTitle: value.trim().length > 0 ? value : undefined,
+                          }));
+                        }}
+                        placeholder={stateTabMeta.label}
+                        className="mica-btn select-text w-full rounded-[8px] px-2.5 py-1.5 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
+                      />
                     </div>
-                    <input
-                      type="text"
-                      disabled={!supportsUtf8Charset}
-                      value={titleDraft}
-                      onCompositionStart={() => {
-                        titleComposingRef.current = true;
-                      }}
-                      onCompositionEnd={(e) => {
-                        titleComposingRef.current = false;
-                        const { value, blocked } = filterTextByFontCharset(
-                          e.currentTarget.value,
-                          fontCharset?.statusFont ?? null,
-                          supportsUtf8Charset,
-                          24,
-                          supportsBottomCanvas,
-                        );
-                        notifyBlockedChars('状态显示名', blocked);
-                        setTitleDraft(value);
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          customTitle: value.trim().length > 0 ? value : undefined,
-                        }));
-                      }}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (titleComposingRef.current) {
-                          setTitleDraft(raw);
-                          return;
-                        }
-                        const { value, blocked } = filterTextByFontCharset(
-                          raw,
-                          fontCharset?.statusFont ?? null,
-                          supportsUtf8Charset,
-                          24,
-                          supportsBottomCanvas,
-                        );
-                        notifyBlockedChars('状态显示名', blocked);
-                        setTitleDraft(value);
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          customTitle: value.trim().length > 0 ? value : undefined,
-                        }));
-                      }}
-                      placeholder={stateTabMeta.label}
-                      className="mica-btn select-text w-full rounded-[8px] px-2.5 py-1.5 text-[12.5px] text-slate-900 outline-none disabled:cursor-not-allowed disabled:opacity-55"
-                    />
-                  </div>
 
-                  {/* 格 2：最长显示 + 超时时长（合并紧凑布局） */}
-                  <div className="grid grid-cols-2 gap-2">
                     <div
-                      className="flex flex-col gap-1.5"
+                      className="flex flex-col gap-1.5 sm:col-span-3"
                       title="从进入该状态起算，最长显示 N 秒（0 不限）"
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -3529,7 +3668,7 @@ export function AgentSettingsPanel({
                     </div>
 
                     <div
-                      className="flex flex-col gap-1.5"
+                      className="flex flex-col gap-1.5 sm:col-span-3"
                       title="从最后一次收到事件起算，无新事件持续 M 秒后超时退出（0 不判断超时）"
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -3561,123 +3700,174 @@ export function AgentSettingsPanel({
                     </div>
                   </div>
 
-                  {/* 格 3：原超时时长位置（暂空预留） */}
-                  <div className="hidden sm:block" aria-hidden="true" />
-
-                  {/* 列 3：状态提示音 */}
+                  {/* 次行：状态提示音轻量单选标签（默认单行完整展示；含自定义音效时支持行内横向滑动） */}
                   <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-700">
+                    <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
                         <Volume2
                           className={`h-3.5 w-3.5 ${
                             currentSoundId ? 'text-[#ff5b1c]' : 'text-slate-400'
                           }`}
                         />
-                        状态提示音
-                      </span>
-                      {!config.alerts.enabled && currentSoundId && (
-                        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
-                          总开关已关
-                        </span>
-                      )}
-                      {config.alerts.enabled && inQuietNow && currentSoundId && (
-                        <span
-                          title={`当前处于夜间静音时段 (${pad2(qStart)}:00–${pad2(qEnd)}:00)，可在「硬件设置 → 夜间控制」调整`}
-                          className="rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800"
-                        >
-                          夜间静音中
-                        </span>
+                        <span className="text-[12px] font-medium text-slate-700">状态提示音</span>
+                        {!config.alerts.enabled && currentSoundId && (
+                          <span className="rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800">
+                            总开关已关
+                          </span>
+                        )}
+                        {config.alerts.enabled && inQuietNow && currentSoundId && (
+                          <span
+                            title={`当前处于夜间静音时段 (${pad2(qStart)}:00–${pad2(qEnd)}:00)，可在「硬件设置 → 夜间控制」调整`}
+                            className="rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-medium text-amber-800"
+                          >
+                            夜间静音中
+                          </span>
+                        )}
+                      </div>
+
+                      {currentSoundId && (
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className="flex items-center gap-1 text-[11px] text-slate-600">
+                            <span>重复</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={5}
+                              value={currentSoundRepeat}
+                              onChange={(e) => {
+                                const rep = Math.max(
+                                  1,
+                                  Math.min(5, Number(e.target.value) || 1),
+                                );
+                                updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                                  ...r,
+                                  soundRepeat: rep,
+                                }));
+                              }}
+                              className="mica-btn w-11 rounded-[6px] px-1.5 py-0.5 text-center font-mono-num text-[11px] outline-none"
+                            />
+                            <span>次</span>
+                          </div>
+                          <button
+                            type="button"
+                            title={summary.deviceConnected ? '实机试播' : '电脑试听'}
+                            onClick={() => {
+                              if (summary.deviceConnected && summary.capabilities.supportsBuzzer) {
+                                void playBuzzerPreset(currentSoundId, currentSoundRepeat).catch(
+                                  () => {
+                                    const resolved = resolveSoundForBrowser(
+                                      currentSoundId,
+                                      customPresets,
+                                      currentSoundRepeat,
+                                    );
+                                    if (resolved) {
+                                      previewBuzzerInBrowser(resolved.repeat, resolved.steps);
+                                    }
+                                  },
+                                );
+                              } else {
+                                const resolved = resolveSoundForBrowser(
+                                  currentSoundId,
+                                  customPresets,
+                                  currentSoundRepeat,
+                                );
+                                if (resolved) {
+                                  previewBuzzerInBrowser(resolved.repeat, resolved.steps);
+                                }
+                              }
+                            }}
+                            className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            试听
+                          </button>
+                        </div>
                       )}
                     </div>
 
-                    <select
-                      value={currentSoundId}
-                      onChange={(e) => {
-                        const nextVal = e.target.value || undefined;
-                        updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
-                          ...r,
-                          soundId: nextVal,
-                        }));
-                      }}
-                      className="mica-btn w-full rounded-[8px] px-2.5 py-1.5 text-[12px] text-slate-800 outline-none"
+                    <div
+                      ref={soundRowRef}
+                      role="radiogroup"
+                      aria-label="选择状态提示音"
+                      className="flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-contain py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                     >
-                      <option value="">关闭（无提示音）</option>
-                      <optgroup label="预置音效">
-                        {BUILTIN_BUZZER_PRESETS.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                      {customPresets.length > 0 && (
-                        <optgroup label="自定义保存音效">
-                          {customPresets.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              ★ {p.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!currentSoundId}
+                        onClick={() =>
+                          updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                            ...r,
+                            soundId: undefined,
+                          }))
+                        }
+                        className={`shrink-0 cursor-pointer rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
+                          !currentSoundId
+                            ? 'border-slate-400/70 bg-slate-200/90 font-semibold text-slate-800 shadow-2xs'
+                            : 'border-slate-900/[0.08] bg-white/85 text-slate-600 hover:border-slate-900/20 hover:bg-white hover:text-slate-900'
+                        }`}
+                      >
+                        关闭
+                      </button>
 
-                    {currentSoundId && (
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <div className="flex items-center gap-1 text-[11px] text-slate-600">
-                          <span>重复</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={5}
-                            value={currentSoundRepeat}
-                            onChange={(e) => {
-                              const rep = Math.max(
-                                1,
-                                Math.min(5, Number(e.target.value) || 1),
-                              );
+                      {BUILTIN_BUZZER_PRESETS.map((p) => {
+                        const selected = currentSoundId === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() =>
                               updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
                                 ...r,
-                                soundRepeat: rep,
-                              }));
-                            }}
-                            className="mica-btn w-11 rounded-[6px] px-1.5 py-0.5 text-center font-mono-num text-[11px] outline-none"
-                          />
-                          <span>次</span>
-                        </div>
-                        <button
-                          type="button"
-                          title={summary.deviceConnected ? '实机试播' : '电脑试听'}
-                          onClick={() => {
-                            if (summary.deviceConnected && summary.capabilities.supportsBuzzer) {
-                              void playBuzzerPreset(currentSoundId, currentSoundRepeat).catch(
-                                () => {
-                                  const resolved = resolveSoundForBrowser(
-                                    currentSoundId,
-                                    customPresets,
-                                    currentSoundRepeat,
-                                  );
-                                  if (resolved) {
-                                    previewBuzzerInBrowser(resolved.repeat, resolved.steps);
-                                  }
-                                },
-                              );
-                            } else {
-                              const resolved = resolveSoundForBrowser(
-                                currentSoundId,
-                                customPresets,
-                                currentSoundRepeat,
-                              );
-                              if (resolved) {
-                                previewBuzzerInBrowser(resolved.repeat, resolved.steps);
-                              }
+                                soundId: p.id,
+                              }))
                             }
-                          }}
-                          className="mica-btn inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] text-slate-700"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          试听
-                        </button>
-                      </div>
-                    )}
+                            className={`shrink-0 cursor-pointer rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
+                              selected
+                                ? 'border-[#ff5b1c] bg-[#ff5b1c]/12 font-semibold text-[#d94a12] shadow-2xs'
+                                : 'border-slate-900/[0.08] bg-white/85 text-slate-600 hover:border-slate-900/20 hover:bg-white hover:text-slate-900'
+                            }`}
+                          >
+                            {p.name}
+                          </button>
+                        );
+                      })}
+
+                      {customPresets.length > 0 && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="mx-0.5 h-4 w-px shrink-0 bg-slate-900/12"
+                          />
+                          {customPresets.map((p) => {
+                            const selected = currentSoundId === p.id;
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                onClick={() =>
+                                  updateStateRule(effectiveSelectedId, activeStateKey, (r) => ({
+                                    ...r,
+                                    soundId: p.id,
+                                  }))
+                                }
+                                className={`shrink-0 cursor-pointer rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
+                                  selected
+                                    ? 'border-[#ff5b1c] bg-[#ff5b1c]/12 font-semibold text-[#d94a12] shadow-2xs'
+                                    : 'border-slate-900/[0.08] bg-white/85 text-slate-600 hover:border-slate-900/20 hover:bg-white hover:text-slate-900'
+                                }`}
+                              >
+                                ★ {p.name}
+                              </button>
+                            );
+                          })}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -3917,143 +4107,6 @@ export function AgentSettingsPanel({
               )}
             </div>
           </div>
-
-          {/* 外部来源专属：极简本地上报接入指引、AI 提示词导出与一键联调测试 */}
-          {isExternalSelected && (
-            <div className="flex flex-col gap-2.5 rounded-[11px] border border-sky-200/80 bg-sky-50/40 px-3.5 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setExternalGuideOpen((v) => !v)}
-                  className="flex cursor-pointer items-center gap-2 text-left"
-                >
-                  <Plug className="h-3.5 w-3.5 text-sky-600" />
-                  <span className="text-[12.5px] font-semibold text-slate-800">
-                    外部接入指引与测试
-                  </span>
-                  <span className="font-mono-num text-[11px] text-slate-500">
-                    http://127.0.0.1:{summary.bridgePort || 17307}/v1/agent/report
-                  </span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
-                      externalGuideOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const prompt = buildExternalAiIntegrationPrompt(
-                        effectiveSelectedId,
-                        selectedProfile,
-                        summary.bridgePort || 17307,
-                      );
-                      void copyTextSafe(
-                        prompt,
-                        '已复制 AI 接入提示词（含本来源 ID 与已启用状态列表），可直接粘贴给目标平台 AI',
-                      );
-                    }}
-                    className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14]"
-                  >
-                    <Copy className="h-3 w-3" />
-                    复制 AI 接入提示词
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cmd = buildExternalPowerShellExample(
-                        effectiveSelectedId,
-                        activeStateKey,
-                        summary.bridgePort || 17307,
-                      );
-                      void copyTextSafe(cmd, '已复制 PowerShell 测试命令');
-                    }}
-                    className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
-                  >
-                    <Terminal className="h-3 w-3" />
-                    复制测试命令
-                  </button>
-                </div>
-              </div>
-
-              {externalGuideHint && (
-                <div className="rounded-[8px] bg-emerald-50/90 px-2.5 py-1.5 text-[11.5px] text-emerald-700">
-                  {externalGuideHint}
-                </div>
-              )}
-
-              {externalGuideOpen && (
-                <div className="flex flex-col gap-2 border-t border-sky-200/60 pt-2 text-[11.5px] text-slate-600">
-                  <div className="leading-relaxed">
-                    将「AI 接入提示词」发送给目标平台（如 DeepSeek Harness、Cursor、OpenCode、自研脚本等）的 AI，让它自动读取宿主原生 Hook 并将状态 POST 到本机固定端口；最少仅需{' '}
-                    <code className="rounded bg-white/80 px-1 py-0.2 font-mono-num text-[11px] text-slate-800">
-                      {`{"agent":"${effectiveSelectedId}","state":"${activeStateKey}"}`}
-                    </code>{' '}
-                    即可触发显示。
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[11px] text-slate-500">
-                      快速验证：不依赖外部脚本，直接走完整上报 → 裁决 → 副屏/蜂鸣链路
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={externalSimBusy || !selectedProfileEnabled || !currentStateEnabled}
-                        onClick={async () => {
-                          setExternalSimBusy(true);
-                          try {
-                            const res = await simulateExternalAgentReport({
-                              agentId: effectiveSelectedId,
-                              stateKey: activeStateKey,
-                            });
-                            if (res.accepted) {
-                              flashExternalHint(
-                                `模拟上报成功：${res.stateLabel ?? res.state}（已送入裁决与副屏队列）`,
-                              );
-                            } else {
-                              flashExternalHint(
-                                `未生效：${res.hint ?? res.reason ?? '请检查配置'}`,
-                              );
-                            }
-                            const snap = await getAgentIngressStatus().catch(() => null);
-                            if (snap) setIngress(snap);
-                          } finally {
-                            setExternalSimBusy(false);
-                          }
-                        }}
-                        className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-sky-700 disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        <Play className="h-3 w-3 fill-current" />
-                        模拟上报「{displayStateTitle}」
-                      </button>
-                      <button
-                        type="button"
-                        disabled={externalSimBusy}
-                        onClick={async () => {
-                          setExternalSimBusy(true);
-                          try {
-                            await clearExternalAgentSession(effectiveSelectedId);
-                            flashExternalHint('已清空该来源测试会话并退回时钟');
-                            const snap = await getAgentIngressStatus().catch(() => null);
-                            if (snap) setIngress(snap);
-                          } finally {
-                            setExternalSimBusy(false);
-                          }
-                        }}
-                        className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] text-slate-600 disabled:opacity-45"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                        退回时钟
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
         </section>
       )}
 
@@ -4444,7 +4497,239 @@ export function AgentSettingsPanel({
         )}
       </section>
 
-      {/* 5. 底部状态日志（默认折叠，减少主配置页视觉干扰） */}
+      {/* 5. 外部插件接入指引和测试（与全局显示策略同级，默认收起） */}
+      <section className="mica-card flex flex-col rounded-[14px]">
+        <button
+          type="button"
+          aria-expanded={externalGuideOpen}
+          onClick={() => setExternalGuideOpen((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-black/[0.015]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Plug className="h-4 w-4 shrink-0 text-sky-600" />
+            <span className="shrink-0 text-[13px] font-semibold text-slate-800">
+              外部插件接入指引和测试
+            </span>
+            {!externalGuideOpen && (
+              <span className="ml-1 truncate font-mono-num text-[11.5px] text-slate-400">
+                http://127.0.0.1:{summary.bridgePort || 17307}/v1/agent/report
+                {targetExternalProfile ? ` · ${targetExternalProfile.label}` : ''}
+              </span>
+            )}
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-slate-500">
+            {externalGuideOpen ? '收起' : '展开'}
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${externalGuideOpen ? 'rotate-180' : ''}`}
+            />
+          </span>
+        </button>
+
+        {externalGuideOpen && (
+          <div className="flex flex-col gap-3 border-t border-black/[0.06] px-4 pb-4 pt-3 text-[11.5px] text-slate-600">
+            {/* 3 步极简接入流程说明（无需先建外部来源，插件就位即可自动发现） */}
+            <div className="flex flex-col gap-1.5 rounded-[10px] border border-sky-200/75 bg-sky-50/45 px-3 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-slate-800">
+                  3 步接入任意 AI 工具 / 插件（支持自动发现）
+                </span>
+                <span className="font-mono-num text-[10.5px] text-slate-500">
+                  POST http://127.0.0.1:{summary.bridgePort || 17307}/v1/agent/report
+                </span>
+              </div>
+              <ol className="list-decimal space-y-1 pl-4 text-[11.5px] leading-relaxed text-slate-600">
+                <li>
+                  点击下方「复制 AI 接入提示词」发送给目标平台（如 DeepSeek Harness、Cursor、OpenCode、自研脚本等）的 AI，或参考示例仓库安装/编写插件。
+                </li>
+                <li>
+                  插件启动时调用{' '}
+                  <code className="rounded bg-white/85 px-1 py-0.2 font-mono-num text-[10.5px] text-slate-800">
+                    /v1/agent/register
+                  </code>{' '}
+                  声明能力，运行中向{' '}
+                  <code className="rounded bg-white/85 px-1 py-0.2 font-mono-num text-[10.5px] text-slate-800">
+                    /v1/agent/report
+                  </code>{' '}
+                  发送状态 JSON（最少仅需{' '}
+                  <code className="rounded bg-white/85 px-1 py-0.2 font-mono-num text-[10.5px] text-slate-800">
+                    {`{"agent":"${targetExternalId || 'my-agent-plugin'}","state":"${targetExternalStateKey}"}`}
+                  </code>
+                  ）。
+                </li>
+                <li>
+                  插件上报到位后，上方「管理来源」会自动发现新来源并亮起角标，点击「一键收编」即可独立定制表情、配色与提示音。
+                </li>
+              </ol>
+            </div>
+
+            {/* 提示词导出、示例仓库与测试命令操作栏（始终可用） */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (targetExternalProfile) {
+                      const prompt = buildExternalAiIntegrationPrompt(
+                        targetExternalId,
+                        targetExternalProfile,
+                        summary.bridgePort || 17307,
+                      );
+                      void copyTextSafe(
+                        prompt,
+                        `已复制针对「${targetExternalProfile.label}」的 AI 接入提示词（含参考仓库与已启用状态）`,
+                      );
+                    } else {
+                      const prompt = buildGenericExternalAiIntegrationPrompt(
+                        summary.bridgePort || 17307,
+                      );
+                      void copyTextSafe(
+                        prompt,
+                        '已复制通用 AI 接入提示词（含自动注册协议与示例仓库），直接粘贴给目标平台 AI 即可',
+                      );
+                    }
+                  }}
+                  className="flex cursor-pointer items-center gap-1 rounded-[7px] bg-[#ff5b1c] px-2.5 py-1 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#e84f14]"
+                >
+                  <Copy className="h-3 w-3" />
+                  {targetExternalProfile
+                    ? `复制接入提示词（${targetExternalProfile.label}）`
+                    : '复制 AI 接入提示词'}
+                </button>
+                <button
+                  type="button"
+                  title={PEEKBIT_CONNECT_REPO_URL}
+                  onClick={() => void openConnectRepoUrl()}
+                  className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-sky-700"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  示例仓库 peekbit-connect
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cmd = buildExternalPowerShellExample(
+                      targetExternalId || 'my-agent-plugin',
+                      targetExternalStateKey,
+                      summary.bridgePort || 17307,
+                    );
+                    void copyTextSafe(cmd, '已复制 PowerShell 测试命令');
+                  }}
+                  className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-slate-700"
+                >
+                  <Terminal className="h-3 w-3" />
+                  复制测试命令
+                </button>
+              </div>
+
+              {externalSourceIds.length > 0 && !isExternalSelected && (
+                <select
+                  value={targetExternalId}
+                  onChange={(e) => setGuideExternalId(e.target.value)}
+                  aria-label="选择提示词与测试目标"
+                  className="mica-btn rounded-[7px] px-2 py-1 text-[11.5px] text-slate-700 outline-none"
+                >
+                  <option value="">模式：通用新插件（自动发现）</option>
+                  {externalSourceIds.map((id) => (
+                    <option key={id} value={id}>
+                      已有来源：{profiles[id].label} ({id})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {externalGuideHint && (
+              <div className="rounded-[8px] bg-emerald-50/90 px-2.5 py-1.5 text-[11.5px] text-emerald-700">
+                {externalGuideHint}
+              </div>
+            )}
+
+            {/* 快速联调测试区 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-2.5">
+              {targetExternalProfile ? (
+                <>
+                  <span className="text-[11px] text-slate-500">
+                    快速验证（{targetExternalProfile.label}）：直接走完整上报 → 裁决 → 副屏/蜂鸣链路
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={
+                        externalSimBusy || !targetExternalEnabled || !targetExternalStateEnabled
+                      }
+                      onClick={async () => {
+                        setExternalSimBusy(true);
+                        try {
+                          const res = await simulateExternalAgentReport({
+                            agentId: targetExternalId,
+                            stateKey: targetExternalStateKey,
+                          });
+                          if (res.accepted) {
+                            flashExternalHint(
+                              `模拟上报成功：${res.stateLabel ?? res.state}（已送入裁决与副屏队列）`,
+                            );
+                          } else {
+                            flashExternalHint(
+                              `未生效：${res.hint ?? res.reason ?? '请检查配置'}`,
+                            );
+                          }
+                          const snap = await getAgentIngressStatus().catch(() => null);
+                          if (snap) setIngress(snap);
+                        } finally {
+                          setExternalSimBusy(false);
+                        }
+                      }}
+                      className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-sky-700 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      模拟上报「{targetExternalStateTitle}」
+                    </button>
+                    <button
+                      type="button"
+                      disabled={externalSimBusy}
+                      onClick={async () => {
+                        setExternalSimBusy(true);
+                        try {
+                          await clearExternalAgentSession(targetExternalId);
+                          flashExternalHint('已清空该来源测试会话并退回时钟');
+                          const snap = await getAgentIngressStatus().catch(() => null);
+                          if (snap) setIngress(snap);
+                        } finally {
+                          setExternalSimBusy(false);
+                        }
+                      }}
+                      className="mica-btn flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 text-[11.5px] text-slate-600 disabled:opacity-45"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-current" />
+                      退回时钟
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="text-[11px] text-slate-500">
+                    {externalSourceIds.length > 0
+                      ? '如需在界面内一键模拟上报，可在上方下拉框选择已有外部来源，或直接点击该来源卡片。'
+                      : '插件完成上报后会自动出现在上方「管理来源」中，支持一键收编与联调测试。'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingCustom(true);
+                      setCardsExpanded(true);
+                    }}
+                    className="mica-btn shrink-0 cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium text-sky-700"
+                  >
+                    打开管理来源
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 6. 底部状态日志（默认折叠，减少主配置页视觉干扰） */}
       <section className="mica-card flex flex-col rounded-[14px]">
         <button
           type="button"

@@ -804,9 +804,16 @@ fn open_agent_runtime_dir(state: State<'_, Arc<AppState>>) -> Result<(), String>
     Err("未找到可打开的上级目录".to_string())
 }
 
+const CONNECT_REPO_URL: &str = "https://github.com/aoang-git/peekbit-connect";
+
 #[tauri::command]
 fn open_studio_url() -> Result<(), String> {
     open::that(STUDIO_URL).map_err(|e| format!("无法打开浏览器: {e}"))
+}
+
+#[tauri::command]
+fn open_connect_repo_url() -> Result<(), String> {
+    open::that(CONNECT_REPO_URL).map_err(|e| format!("无法打开浏览器: {e}"))
 }
 
 #[tauri::command]
@@ -1065,6 +1072,7 @@ pub fn run() {
             install_or_update_runtime,
             uninstall_runtime,
             open_studio_url,
+            open_connect_repo_url,
             open_studio_upgrade_url,
             list_system_fonts,
             preview_home_canvas_image,

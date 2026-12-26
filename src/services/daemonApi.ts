@@ -651,6 +651,14 @@ export async function openStudioUrl(): Promise<void> {
   await invoke('open_studio_url');
 }
 
+export async function openConnectRepoUrl(): Promise<void> {
+  if (!isTauri()) {
+    window.open('https://github.com/aoang-git/peekbit-connect', '_blank', 'noopener,noreferrer');
+    return;
+  }
+  await invoke('open_connect_repo_url');
+}
+
 export async function openStudioUpgradeUrl(): Promise<void> {
   if (!isTauri()) {
     window.open(
