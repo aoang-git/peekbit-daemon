@@ -4,6 +4,7 @@ import type {
   AgentStateBehavior,
   AgentStateOverride,
   AgentVisualStateKey,
+  DiscoveredAgentState,
 } from '../types/daemon';
 
 export const BUILTIN_LOCAL_AGENT_IDS = new Set([
@@ -73,6 +74,122 @@ export const STANDARD_STATE_TABS: readonly StandardStateMeta[] = [
 ];
 
 export const STANDARD_STATE_KEY_SET = new Set<string>(STANDARD_STATE_TABS.map((t) => t.key));
+
+export interface RecommendedExtendedStateMeta {
+  key: string;
+  label: string;
+  behavior: AgentStateBehavior;
+  barColor: string;
+  desc: string;
+}
+
+export const RECOMMENDED_EXTENDED_STATES: readonly RecommendedExtendedStateMeta[] = [
+  {
+    key: 'thinking',
+    label: '思考中',
+    behavior: 'active',
+    barColor: '#38BDF8',
+    desc: '推理模型思考/思维链阶段',
+  },
+  {
+    key: 'responding',
+    label: '输出回复',
+    behavior: 'active',
+    barColor: '#22D3EE',
+    desc: '模型开始流式输出正文回复',
+  },
+  {
+    key: 'tool_running',
+    label: '执行工具',
+    behavior: 'active',
+    barColor: '#6366F1',
+    desc: '调用终端命令、编辑文件或检索工具',
+  },
+  {
+    key: 'plan_review',
+    label: '待审方案',
+    behavior: 'attention',
+    barColor: '#F5A524',
+    desc: 'Plan Mode 提交方案等待人工审批',
+  },
+  {
+    key: 'asking',
+    label: '等待回复',
+    behavior: 'attention',
+    barColor: '#EC4899',
+    desc: '模型向用户提问暂停等待人工回答',
+  },
+  {
+    key: 'retrying',
+    label: '重试中',
+    behavior: 'active',
+    barColor: '#FB923C',
+    desc: '限流或临时波动进入自动退避重试',
+  },
+  {
+    key: 'compacting',
+    label: '整理上下文',
+    behavior: 'active',
+    barColor: '#94A3B8',
+    desc: '上下文摘要压缩整理期间',
+  },
+];
+
+const RECOMMENDED_STATE_ORDER = new Map<string, number>(
+  RECOMMENDED_EXTENDED_STATES.map((item, idx) => [item.key, idx]),
+);
+
+export function normalizeAgentStateBehavior(raw?: string | null): AgentStateBehavior {
+  if (
+    raw === 'active' ||
+    raw === 'attention' ||
+    raw === 'terminal' ||
+    raw === 'terminal_error'
+  ) {
+    return raw;
+  }
+  return 'active';
+}
+
+export function sortDiscoveredStates(
+  items: DiscoveredAgentState[],
+): DiscoveredAgentState[] {
+  return [...items].sort((a, b) => {
+    const oa = RECOMMENDED_STATE_ORDER.get(a.key);
+    const ob = RECOMMENDED_STATE_ORDER.get(b.key);
+    if (oa !== undefined && ob !== undefined) return oa - ob;
+    if (oa !== undefined) return -1;
+    if (ob !== undefined) return 1;
+    return a.key.localeCompare(b.key);
+  });
+}
+
+export function buildStateOverrideFromSpec(spec: {
+  key: string;
+  label?: string;
+  behavior?: string;
+  barColor?: string;
+  maxDisplaySeconds?: number;
+  staleTimeoutSeconds?: number;
+}): AgentStateOverride {
+  const recommended = RECOMMENDED_EXTENDED_STATES.find((r) => r.key === spec.key);
+  const behavior = normalizeAgentStateBehavior(spec.behavior ?? recommended?.behavior);
+  const behMeta =
+    STATE_BEHAVIOR_OPTIONS.find((b) => b.value === behavior) ?? STATE_BEHAVIOR_OPTIONS[0];
+  const barColor =
+    spec.barColor && /^#[0-9a-fA-F]{6}$/.test(spec.barColor.trim())
+      ? spec.barColor.trim().toUpperCase()
+      : (recommended?.barColor ?? behMeta.defaultBar);
+  return {
+    enabled: true,
+    behavior,
+    faceIds: [0],
+    barColor,
+    maxDisplaySeconds: spec.maxDisplaySeconds ?? behMeta.defaultMaxSec,
+    staleTimeoutSeconds: spec.staleTimeoutSeconds ?? behMeta.defaultTimeoutSec,
+    customTitle: spec.label?.trim() || recommended?.label || spec.key,
+  };
+}
 
 export const STATE_BEHAVIOR_OPTIONS: ReadonlyArray<{
   value: AgentStateBehavior;
@@ -272,6 +389,7 @@ export function buildExternalAiIntegrationPrompt(
   return `请为当前平台/AI 工具编写一个 PeekBit 桌面副屏状态上报插件（或原生 Hook 脚本）。
 
 ## 1. 上报目标与身份（已在 PeekBit 上位机中建好来源对象）
+- 能力声明：\`POST http://127.0.0.1:${port}/v1/agent/register\`（启动时发送一次，声明来源显示名与支持的扩展状态，供上位机一键添加）
 - 上报接口：\`POST http://127.0.0.1:${port}/v1/agent/report\`（Content-Type: application/json，**不要携带 Origin 头**）
 - 清除接口：\`POST http://127.0.0.1:${port}/v1/agent/clear\`（请求体 \`{"agent":"${agentId}","sessionId":"..."}\`）
 - 来源自检：\`GET http://127.0.0.1:${port}/v1/agent/sources\`
@@ -285,7 +403,10 @@ ${statesBlock}
 \`\`\`json
 {
   "agent": "${agentId}",
-  "state": "working",
+  "state": "tool_running",
+  "fallback": "working",
+  "stateLabel": "执行工具",
+  "behavior": "active",
   "sessionId": "当前会话或窗口唯一ID",
   "step": true,
   "event": "原生事件名（可选，便于日志排查）",

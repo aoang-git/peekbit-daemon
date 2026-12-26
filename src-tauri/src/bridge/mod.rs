@@ -10,6 +10,10 @@ use serde_json::json;
 use tracing::{info, warn};
 
 use crate::config::AgentSourceType;
+use crate::ingress::{
+    is_valid_extended_state_key, known_extended_state_defaults, normalize_behavior_str,
+    sanitize_hex_color, DiscoveredAgentState, MAX_DISCOVERED_STATES_PER_AGENT,
+};
 use crate::pipelines::{
     default_behavior_for_key, enabled_states_for_profile, resolve_state_label,
     ExternalReportRequest,
@@ -43,6 +47,34 @@ struct AgentReportBody {
     title: Option<String>,
     event: Option<String>,
     label: Option<String>,
+    fallback: Option<String>,
+    behavior: Option<String>,
+    #[serde(alias = "state_label")]
+    state_label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRegisterStateItem {
+    key: String,
+    label: Option<String>,
+    behavior: Option<String>,
+    #[serde(alias = "bar_color")]
+    bar_color: Option<String>,
+    #[serde(alias = "max_display_seconds")]
+    max_display_seconds: Option<u32>,
+    #[serde(alias = "stale_timeout_seconds")]
+    stale_timeout_seconds: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRegisterBody {
+    agent: String,
+    label: Option<String>,
+    version: Option<String>,
+    #[serde(default)]
+    states: Vec<AgentRegisterStateItem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -367,11 +399,143 @@ fn handle_agent_endpoint(
             }
             let payload = json!({
                 "ok": true,
+                "registerUrl": format!("http://127.0.0.1:{}/v1/agent/register", cfg.bridge.port),
                 "reportUrl": format!("http://127.0.0.1:{}/v1/agent/report", cfg.bridge.port),
                 "clearUrl": format!("http://127.0.0.1:{}/v1/agent/clear", cfg.bridge.port),
                 "sources": sources,
             });
             write_json_response(stream, "200 OK", "", &payload.to_string());
+        }
+        ("POST", "/v1/agent/register") => {
+            let parsed: AgentRegisterBody = match serde_json::from_str(body) {
+                Ok(v) => v,
+                Err(e) => {
+                    write_json_response(
+                        stream,
+                        "400 Bad Request",
+                        "",
+                        &json!({
+                            "ok": false,
+                            "error": "invalid_json",
+                            "message": format!("JSON 解析失败（需包含 agent 字段）: {e}")
+                        })
+                        .to_string(),
+                    );
+                    return;
+                }
+            };
+            let clean_agent = parsed.agent.trim().to_ascii_lowercase();
+            let valid_agent = !clean_agent.is_empty()
+                && clean_agent.len() <= 64
+                && clean_agent.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
+            if !valid_agent {
+                write_json_response(
+                    stream,
+                    "400 Bad Request",
+                    "",
+                    &json!({
+                        "ok": false,
+                        "error": "invalid_agent",
+                        "message": "agent 需为 1..64 位小写字母/数字/_/-"
+                    })
+                    .to_string(),
+                );
+                return;
+            }
+
+            let cfg = state.get_config();
+            if let Some(profile) = cfg.agent_runtime.agent_profiles.get(&clean_agent) {
+                if profile.resolved_source_type(&clean_agent) == AgentSourceType::Local {
+                    write_json_response(
+                        stream,
+                        "200 OK",
+                        "",
+                        &json!({
+                            "ok": true,
+                            "agent": clean_agent,
+                            "configured": true,
+                            "enabled": profile.is_enabled(),
+                            "isLocal": true,
+                            "registeredStates": 0,
+                            "hint": "该 ID 当前属于本地监测来源，外部插件请使用独立的外部来源 ID"
+                        })
+                        .to_string(),
+                    );
+                    return;
+                }
+            }
+
+            let mut normalized_states: Vec<DiscoveredAgentState> = Vec::new();
+            for item in parsed.states.into_iter().take(MAX_DISCOVERED_STATES_PER_AGENT) {
+                let key = item.key.trim().to_ascii_lowercase();
+                if !is_valid_extended_state_key(&key) {
+                    continue;
+                }
+                let defaults = known_extended_state_defaults(&key);
+                let label = item
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(24).collect::<String>())
+                    .or_else(|| defaults.map(|(l, _, _)| l.to_string()));
+                let behavior = normalize_behavior_str(item.behavior.as_deref(), &key);
+                let bar_color = sanitize_hex_color(item.bar_color.as_deref())
+                    .or_else(|| defaults.map(|(_, _, c)| c.to_string()));
+                let max_display_seconds = item.max_display_seconds.map(|v| v.min(600));
+                let stale_timeout_seconds = item.stale_timeout_seconds.map(|v| v.min(86400));
+                normalized_states.push(DiscoveredAgentState {
+                    key,
+                    label,
+                    behavior,
+                    bar_color,
+                    max_display_seconds,
+                    stale_timeout_seconds,
+                    origin: "register".to_string(),
+                    last_seen_at_ms: 0,
+                });
+            }
+
+            let declared_keys: Vec<String> =
+                normalized_states.iter().map(|s| s.key.clone()).collect();
+            let clean_ver = parsed
+                .version
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(32).collect::<String>());
+            let registered_count = state.ingress.record_external_register(
+                &clean_agent,
+                parsed.label.as_deref(),
+                normalized_states,
+                clean_ver.as_deref(),
+            );
+
+            let (configured, enabled, allowed_states, missing_states) =
+                if let Some(profile) = cfg.agent_runtime.agent_profiles.get(&clean_agent) {
+                    let allowed = enabled_states_for_profile(profile);
+                    let missing: Vec<String> = declared_keys
+                        .iter()
+                        .filter(|k| !profile.states.contains_key(*k))
+                        .cloned()
+                        .collect();
+                    (true, profile.is_enabled(), allowed, missing)
+                } else {
+                    (false, false, Vec::new(), declared_keys)
+                };
+
+            let resp = json!({
+                "ok": true,
+                "agent": clean_agent,
+                "configured": configured,
+                "enabled": enabled,
+                "registeredStates": registered_count,
+                "allowedStates": allowed_states,
+                "missingStates": missing_states,
+            });
+            write_json_response(stream, "200 OK", "", &resp.to_string());
         }
         ("POST", "/v1/agent/report") => {
             let parsed: AgentReportBody = match serde_json::from_str(body) {
@@ -422,6 +586,9 @@ fn handle_agent_endpoint(
                 title: parsed.title,
                 event: parsed.event,
                 label: parsed.label,
+                fallback: parsed.fallback,
+                behavior: parsed.behavior,
+                state_label: parsed.state_label,
             };
             let outcome = state.pipeline.ingest_external_report(&cfg, &req);
             let event_tag = req
@@ -437,13 +604,22 @@ fn handle_agent_endpoint(
                     .state_label
                     .as_deref()
                     .unwrap_or(outcome.state.as_str());
+                let state_desc = if outcome.fallback_used {
+                    format!(
+                        "{} -> {}",
+                        outcome.requested_state.as_deref().unwrap_or(&req.state),
+                        outcome.state
+                    )
+                } else {
+                    outcome.state.clone()
+                };
                 if outcome.active_sessions > 0 {
                     format!(
                         "外部上报 -> {} [{}]（活跃会话 {}）",
-                        lbl, outcome.state, outcome.active_sessions
+                        lbl, state_desc, outcome.active_sessions
                     )
                 } else {
-                    format!("外部上报 -> {} [{}]", lbl, outcome.state)
+                    format!("外部上报 -> {} [{}]", lbl, state_desc)
                 }
             } else {
                 format!(
@@ -456,11 +632,40 @@ fn handle_agent_endpoint(
                 json!({
                     "sessionId": outcome.session_id,
                     "state": outcome.state,
+                    "requestedState": outcome.requested_state,
+                    "fallbackUsed": outcome.fallback_used,
                     "accepted": outcome.accepted,
                     "reason": outcome.reason,
                 })
                 .to_string(),
             );
+            // 若本次上报了非基础扩展状态，顺带记入该来源的被动发现清单（供上位机一键添加）
+            let discovered_state = if outcome.reason.as_deref() != Some("source_is_local")
+                && is_valid_extended_state_key(&req.state)
+            {
+                let defaults = known_extended_state_defaults(&req.state);
+                let ds_label = req
+                    .state_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(24).collect::<String>())
+                    .or_else(|| defaults.map(|(l, _, _)| l.to_string()));
+                let ds_behavior = normalize_behavior_str(req.behavior.as_deref(), &req.state);
+                let ds_color = defaults.map(|(_, _, c)| c.to_string());
+                Some(DiscoveredAgentState {
+                    key: req.state.clone(),
+                    label: ds_label,
+                    behavior: ds_behavior,
+                    bar_color: ds_color,
+                    max_display_seconds: None,
+                    stale_timeout_seconds: None,
+                    origin: "report".to_string(),
+                    last_seen_at_ms: 0,
+                })
+            } else {
+                None
+            };
             state.ingress.record_external_report(
                 &outcome.agent,
                 &outcome.state,
@@ -470,6 +675,7 @@ fn handle_agent_endpoint(
                 summary,
                 preview,
                 req.label.as_deref(),
+                discovered_state,
             );
 
             let resp = json!({
@@ -478,6 +684,8 @@ fn handle_agent_endpoint(
                 "agent": outcome.agent,
                 "sessionId": outcome.session_id,
                 "state": outcome.state,
+                "requestedState": outcome.requested_state,
+                "fallbackUsed": outcome.fallback_used,
                 "stateLabel": outcome.state_label,
                 "behavior": outcome.behavior,
                 "activeSessions": outcome.active_sessions,

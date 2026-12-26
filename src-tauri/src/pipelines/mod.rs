@@ -188,6 +188,9 @@ pub struct ExternalReportRequest {
     pub title: Option<String>,
     pub event: Option<String>,
     pub label: Option<String>,
+    pub fallback: Option<String>,
+    pub behavior: Option<String>,
+    pub state_label: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -197,6 +200,10 @@ pub struct ExternalReportOutcome {
     pub agent: String,
     pub session_id: String,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_state: Option<String>,
+    #[serde(default)]
+    pub fallback_used: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -653,13 +660,15 @@ impl AgentArbitratorPipeline {
                 agent,
                 session_id: sid,
                 state: raw_state,
+                requested_state: None,
+                fallback_used: false,
                 state_label: None,
                 behavior: None,
                 active_sessions: 0,
                 reason: Some("agent_not_configured".to_string()),
                 allowed_states: None,
                 hint: Some(
-                    "PeekBit 上位机中尚未创建该外部来源，请在「Agent → 管理来源」新增后生效"
+                    "PeekBit 上位机中尚未创建该外部来源，请在「AI状态 → 管理来源」新增后生效"
                         .to_string(),
                 ),
             };
@@ -671,6 +680,8 @@ impl AgentArbitratorPipeline {
                 agent,
                 session_id: sid,
                 state: raw_state,
+                requested_state: None,
+                fallback_used: false,
                 state_label: None,
                 behavior: None,
                 active_sessions: 0,
@@ -689,6 +700,8 @@ impl AgentArbitratorPipeline {
                 agent,
                 session_id: sid,
                 state: raw_state,
+                requested_state: None,
+                fallback_used: false,
                 state_label: None,
                 behavior: None,
                 active_sessions: 0,
@@ -700,11 +713,45 @@ impl AgentArbitratorPipeline {
 
         let allowed_states = enabled_states_for_profile(profile);
 
-        let (resolved_key, resolved_behavior) =
+        let explicitly_configured = profile.states.contains_key(&raw_state);
+        let fallback_clean = req
+            .fallback
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .filter(|s| !s.is_empty());
+
+        let (resolved_key, resolved_behavior, fallback_used, requested_state) =
             if matches!(raw_state.as_str(), "idle" | "standby" | "clear" | "ready") {
-                ("idle".to_string(), StateBehavior::Idle)
+                ("idle".to_string(), StateBehavior::Idle, false, None)
             } else if let Some((k, b)) = resolve_external_state(profile, &raw_state) {
-                (k, b)
+                (k, b, false, None)
+            } else if !explicitly_configured {
+                if let Some(fb_resolved) = fallback_clean
+                    .as_deref()
+                    .and_then(|fb| resolve_external_state(profile, fb))
+                {
+                    (fb_resolved.0, fb_resolved.1, true, Some(raw_state.clone()))
+                } else {
+                    let active_sessions = self.active_session_count_for(&agent);
+                    return ExternalReportOutcome {
+                        accepted: false,
+                        agent,
+                        session_id: sid,
+                        state: raw_state,
+                        requested_state: None,
+                        fallback_used: false,
+                        state_label: None,
+                        behavior: None,
+                        active_sessions,
+                        reason: Some("state_not_configured".to_string()),
+                        allowed_states: Some(allowed_states),
+                        hint: Some(
+                            "该状态未在该来源配置中启用或定义，请对照 allowedStates 或在上位机一键添加该扩展状态"
+                                .to_string(),
+                        ),
+                    };
+                }
             } else {
                 let active_sessions = self.active_session_count_for(&agent);
                 return ExternalReportOutcome {
@@ -712,22 +759,40 @@ impl AgentArbitratorPipeline {
                     agent,
                     session_id: sid,
                     state: raw_state,
+                    requested_state: None,
+                    fallback_used: false,
                     state_label: None,
                     behavior: None,
                     active_sessions,
                     reason: Some("state_not_configured".to_string()),
                     allowed_states: Some(allowed_states),
                     hint: Some(
-                        "该状态未在该来源配置中启用或定义，请对照 allowedStates 或在上位机新增该自定义状态"
-                            .to_string(),
+                        "该状态已在上位机中被禁用，请重新启用后再上报".to_string(),
                     ),
                 };
             };
 
+        // 发生 fallback 降级且未显式传入本次动态 title 时，优先用 stateLabel 或内置中文名保留语义区分（如 asking -> 等待回复）
+        let effective_temp_title = if temp_title.is_some() {
+            temp_title.clone()
+        } else if fallback_used {
+            req.state_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(24).collect::<String>())
+                .or_else(|| {
+                    crate::ingress::known_extended_state_defaults(&raw_state)
+                        .map(|(lbl, _, _)| lbl.to_string())
+                })
+        } else {
+            None
+        };
+
         let state_label = resolve_state_label(
             Some(profile),
             &resolved_key,
-            temp_title.as_deref(),
+            effective_temp_title.as_deref(),
         );
         let increment_step = req.step.unwrap_or(true);
 
@@ -744,7 +809,7 @@ impl AgentArbitratorPipeline {
                     let prev_key = rec.state_key.clone();
                     rec.last_activity_at = now;
                     rec.source_channel = Some("plugin".to_string());
-                    rec.temp_title_override = temp_title.clone();
+                    rec.temp_title_override = effective_temp_title.clone();
                     rec.in_flight_tools = 0;
                     rec.pending_assistant_silence_at = None;
 
@@ -809,7 +874,7 @@ impl AgentArbitratorPipeline {
                             source_channel: Some("plugin".to_string()),
                             state_key: resolved_key.clone(),
                             behavior: resolved_behavior,
-                            temp_title_override: temp_title.clone(),
+                            temp_title_override: effective_temp_title.clone(),
                             turn_started_at: now,
                             state_entered_at: now,
                             last_activity_at: now,
@@ -858,6 +923,8 @@ impl AgentArbitratorPipeline {
             agent,
             session_id: sid,
             state: resolved_key,
+            requested_state,
+            fallback_used,
             state_label: Some(state_label),
             behavior: Some(resolved_behavior.as_str().to_string()),
             active_sessions,
@@ -2673,6 +2740,9 @@ mod tests {
                 title: None,
                 event: None,
                 label: None,
+                fallback: None,
+                behavior: None,
+                state_label: None,
             },
         );
         assert!(!rejected.accepted);
@@ -2682,6 +2752,48 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains(&"building".to_string()));
+
+        // 已显式禁用的状态即使携带 fallback 也不得绕过用户关闭开关
+        let disabled_with_fb = pipe.ingest_external_report(
+            &cfg,
+            &ExternalReportRequest {
+                agent: "dsh-ext".to_string(),
+                state: "interrupted".to_string(),
+                session_id: Some("s1".to_string()),
+                step: Some(true),
+                title: None,
+                event: None,
+                label: None,
+                fallback: Some("completed".to_string()),
+                behavior: None,
+                state_label: None,
+            },
+        );
+        assert!(!disabled_with_fb.accepted);
+
+        // 未定义的扩展状态 asking 携带 fallback=waiting_confirmation 应无缝降级上屏并保留中文语义
+        let fallback_ok = pipe.ingest_external_report(
+            &cfg,
+            &ExternalReportRequest {
+                agent: "dsh-ext".to_string(),
+                state: "asking".to_string(),
+                session_id: Some("s-fb".to_string()),
+                step: Some(true),
+                title: None,
+                event: Some("tool/ask_user".to_string()),
+                label: Some("DSH".to_string()),
+                fallback: Some("waiting_confirmation".to_string()),
+                behavior: Some("attention".to_string()),
+                state_label: Some("等待回复".to_string()),
+            },
+        );
+        assert!(fallback_ok.accepted);
+        assert!(fallback_ok.fallback_used);
+        assert_eq!(fallback_ok.requested_state.as_deref(), Some("asking"));
+        assert_eq!(fallback_ok.state, "waiting_confirmation");
+        assert_eq!(fallback_ok.state_label.as_deref(), Some("等待回复"));
+        assert_eq!(fallback_ok.behavior.as_deref(), Some("attention"));
+        let _ = pipe.clear_external_session("dsh-ext", Some("s-fb"));
 
         // 上报自定义活跃状态 building -> 应独立生效且不受全局覆盖颜色影响
         let accepted = pipe.ingest_external_report(
@@ -2694,9 +2806,13 @@ mod tests {
                 title: None,
                 event: Some("tool/call".to_string()),
                 label: None,
+                fallback: Some("working".to_string()),
+                behavior: None,
+                state_label: None,
             },
         );
         assert!(accepted.accepted);
+        assert!(!accepted.fallback_used);
         assert_eq!(accepted.state, "building");
         assert_eq!(accepted.state_label.as_deref(), Some("编译中"));
 
@@ -2711,6 +2827,9 @@ mod tests {
                 title: None,
                 event: None,
                 label: None,
+                fallback: None,
+                behavior: None,
+                state_label: None,
             },
         );
         assert!(step2.accepted);

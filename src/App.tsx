@@ -76,11 +76,11 @@ const SHOW_FIRMWARE_PROFILE_SELECTOR = false;
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Monitor }> = [
   { id: 'device', label: '设备', icon: Monitor },
-  { id: 'agent', label: 'Agent', icon: Bot },
+  { id: 'agent', label: 'AI状态', icon: Bot },
   { id: 'monitor', label: '标签', icon: Tag },
+  { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'display', label: '硬件设置', icon: SlidersHorizontal },
   { id: 'software', label: '软件设置', icon: Settings },
-  { id: 'alerts', label: '提醒', icon: Bell },
   { id: 'fonts', label: '字库查询', icon: Type },
 ];
 
@@ -534,7 +534,7 @@ export default function App() {
       case 'device':
         return { title: '设备', desc: '' };
       case 'agent':
-        return { title: 'Agent', desc: '管理 AI 助手的状态来源与多会话显示规则。' };
+        return { title: 'AI状态', desc: '管理 AI 助手的状态来源与多会话显示规则。' };
       case 'monitor':
         return isHwMonitor
           ? { title: '性能监控', desc: '配置电脑硬件监控数据源。' }

@@ -74,15 +74,18 @@ import {
   uninstallRuntime,
 } from '../services/daemonApi';
 import {
+  RECOMMENDED_EXTENDED_STATES,
   STANDARD_STATE_TABS,
   STATE_BEHAVIOR_OPTIONS,
   buildDefaultAgentStates,
   buildExternalAiIntegrationPrompt,
   buildExternalPowerShellExample,
+  buildStateOverrideFromSpec,
   listOrderedStateKeys,
   resolveProfileEnabled,
   resolveProfileSourceType,
   resolveStateDefaultMeta,
+  sortDiscoveredStates,
 } from '../lib/externalAgentPrompt';
 import type {
   AgentGlobalOverrideConfig,
@@ -96,6 +99,7 @@ import type {
   DaemonConfig,
   DaemonRuntimeSummary,
   DeviceFontCharsetInfo,
+  DiscoveredAgentState,
   HardwareFaceCatalogItemView,
   HardwareFaceResources,
   HardwareMediaSlotView,
@@ -902,10 +906,17 @@ export function AgentSettingsPanel({
   }, [ingress?.agents, ingress?.capabilities, profiles]);
 
   const discoveredExternalItems = useMemo(() => {
-    const out: Array<{ id: string; suggestedLabel?: string }> = [];
+    const out: Array<{
+      id: string;
+      suggestedLabel?: string;
+      discoveredStates: DiscoveredAgentState[];
+    }> = [];
     for (const [id, live] of Object.entries(ingress?.agents ?? {})) {
       if (!(id in profiles) && live.sourceOrigin === 'external') {
-        out.push({ id, suggestedLabel: live.suggestedLabel });
+        const discoveredStates = sortDiscoveredStates(
+          Object.values(live.discoveredStates ?? {}),
+        );
+        out.push({ id, suggestedLabel: live.suggestedLabel, discoveredStates });
       }
     }
     return out.sort((a, b) => a.id.localeCompare(b.id));
@@ -986,6 +997,7 @@ export function AgentSettingsPanel({
     dotColor?: string;
     chipBgColor?: string;
     chipFgColor?: string;
+    extraStates?: Record<string, AgentStateOverride>;
   }): string | null => {
     const cleanId = spec.id
       .trim()
@@ -1008,6 +1020,10 @@ export function AgentSettingsPanel({
     if (!cleanLabel) return '副屏显示名不能为空';
 
     const mode = spec.sourceType === 'local' ? 'file' : 'plugin';
+    const initialStates: Record<string, AgentStateOverride> = {
+      ...buildDefaultAgentStates(),
+      ...(spec.extraStates ?? {}),
+    };
 
     onUpdateConfig((c) => {
       const prevOrder = c.agentRuntime.agentOrder ?? sortedIds;
@@ -1028,7 +1044,7 @@ export function AgentSettingsPanel({
               dotFollowBarColor: true,
               chipBgColor: spec.chipBgColor ?? '#132433',
               chipFgColor: spec.chipFgColor ?? '#BAE6FD',
-              states: buildDefaultAgentStates(),
+              states: initialStates,
             },
           },
         },
@@ -1418,6 +1434,60 @@ export function AgentSettingsPanel({
       document.body.removeChild(ta);
       flashExternalHint(okMsg);
     }
+  };
+
+  const pendingDiscoveredStates = useMemo(() => {
+    if (!isExternalSelected || !effectiveSelectedId) return [];
+    const live = ingress?.agents?.[effectiveSelectedId];
+    if (!live?.discoveredStates) return [];
+    const existingSet = new Set(orderedStateKeys);
+    return sortDiscoveredStates(
+      Object.values(live.discoveredStates).filter((item) => !existingSet.has(item.key)),
+    );
+  }, [isExternalSelected, effectiveSelectedId, ingress?.agents, orderedStateKeys]);
+
+  const availablePresetStates = useMemo(() => {
+    if (!isExternalSelected) return [];
+    const existingSet = new Set(orderedStateKeys);
+    const discoveredKeys = new Set(pendingDiscoveredStates.map((d) => d.key));
+    return RECOMMENDED_EXTENDED_STATES.filter(
+      (item) => !existingSet.has(item.key) && !discoveredKeys.has(item.key),
+    );
+  }, [isExternalSelected, orderedStateKeys, pendingDiscoveredStates]);
+
+  const handleQuickAddExternalStates = (
+    items: Array<{
+      key: string;
+      label?: string;
+      behavior?: string;
+      barColor?: string;
+      maxDisplaySeconds?: number;
+      staleTimeoutSeconds?: number;
+    }>,
+    selectAdded = true,
+  ) => {
+    if (!isExternalSelected || !selectedProfile || items.length === 0) return;
+    const addedKeys: string[] = [];
+    updateProfile(effectiveSelectedId, (p) => {
+      const nextStates: Record<string, AgentStateOverride> = { ...(p.states ?? {}) };
+      for (const item of items) {
+        const cleanKey = item.key
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, '');
+        if (!cleanKey || cleanKey === 'idle' || cleanKey in nextStates) continue;
+        nextStates[cleanKey] = buildStateOverrideFromSpec({
+          ...item,
+          key: cleanKey,
+        });
+        addedKeys.push(cleanKey);
+      }
+      return { ...p, states: nextStates };
+    });
+    if (selectAdded && addedKeys.length > 0) {
+      setActiveStateKey(addedKeys[0]);
+    }
+    setNewStateError(null);
   };
 
   const handleAddExternalState = () => {
@@ -2195,32 +2265,101 @@ export function AgentSettingsPanel({
             </div>
 
             {discoveredExternalItems.length > 0 && (
-              <div className="flex flex-col gap-1.5 rounded-[9px] border border-sky-300/70 bg-white/80 p-2">
+              <div className="flex flex-col gap-2 rounded-[9px] border border-sky-300/70 bg-white/80 p-2.5">
                 <div className="text-[11px] font-semibold text-sky-800">
-                  收到 {discoveredExternalItems.length} 个未建卡的外部上报来源（点击一键收编）
+                  发现 {discoveredExternalItems.length} 个未建卡的外部插件/上报来源（点击一键收编）
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {discoveredExternalItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        const err = addAgentProfile({
-                          id: item.id,
-                          label:
-                            item.suggestedLabel ||
-                            item.id.slice(0, 1).toUpperCase() + item.id.slice(1),
-                          sourceType: 'external',
-                        });
-                        if (err) setNewAgentError(err);
-                      }}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-sky-400/50 bg-white px-2.5 py-1 text-[11.5px] font-medium text-slate-800 hover:border-sky-600 hover:text-sky-700"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-sky-600" />
-                      <span>{item.suggestedLabel || item.id}</span>
-                      <span className="font-mono-num text-[10.5px] text-slate-400">{item.id}</span>
-                    </button>
-                  ))}
+                <div className="flex flex-col gap-1.5">
+                  {discoveredExternalItems.map((item) => {
+                    const displayName =
+                      item.suggestedLabel ||
+                      item.id.slice(0, 1).toUpperCase() + item.id.slice(1);
+                    const hasExtra = item.discoveredStates.length > 0;
+                    const extraPreview = item.discoveredStates
+                      .slice(0, 5)
+                      .map((s) => s.label || s.key)
+                      .join(' · ');
+                    const buildExtraMap = () => {
+                      const map: Record<string, AgentStateOverride> = {};
+                      for (const st of item.discoveredStates) {
+                        map[st.key] = buildStateOverrideFromSpec(st);
+                      }
+                      return map;
+                    };
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-sky-200/80 bg-sky-50/40 px-2.5 py-1.5"
+                      >
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-slate-800">
+                            <span>{displayName}</span>
+                            <span className="font-mono-num text-[10.5px] font-normal text-slate-400">
+                              {item.id}
+                            </span>
+                          </div>
+                          {hasExtra && (
+                            <span className="text-[10.5px] text-sky-700">
+                              插件声明 {item.discoveredStates.length} 个扩展态：{extraPreview}
+                              {item.discoveredStates.length > 5 ? ' …' : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {hasExtra ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const err = addAgentProfile({
+                                    id: item.id,
+                                    label: displayName,
+                                    sourceType: 'external',
+                                    extraStates: buildExtraMap(),
+                                  });
+                                  if (err) setNewAgentError(err);
+                                }}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                              >
+                                <Plus className="h-3 w-3" />
+                                一键收编（含 {item.discoveredStates.length} 个扩展态）
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const err = addAgentProfile({
+                                    id: item.id,
+                                    label: displayName,
+                                    sourceType: 'external',
+                                  });
+                                  if (err) setNewAgentError(err);
+                                }}
+                                className="cursor-pointer rounded-[7px] border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                              >
+                                仅 5 基础态
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const err = addAgentProfile({
+                                  id: item.id,
+                                  label: displayName,
+                                  sourceType: 'external',
+                                });
+                                if (err) setNewAgentError(err);
+                              }}
+                              className="flex cursor-pointer items-center gap-1 rounded-[7px] border border-sky-400/60 bg-white px-2.5 py-1 text-[11.5px] font-medium text-sky-700 hover:border-sky-600 hover:bg-sky-50"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-sky-600" />
+                              一键收编
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2500,6 +2639,11 @@ export function AgentSettingsPanel({
                 >
                   <Plus className={`h-3 w-3 transition-transform ${addingCustomState ? 'rotate-45' : ''}`} />
                   扩展状态
+                  {pendingDiscoveredStates.length > 0 && !addingCustomState && (
+                    <span className="rounded-full bg-sky-600 px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                      +{pendingDiscoveredStates.length}
+                    </span>
+                  )}
                 </button>
               )}
             </div>
@@ -2510,9 +2654,102 @@ export function AgentSettingsPanel({
             </span>
           </div>
 
-          {/* 外部来源：新增自定义状态内联条 */}
+          {/* 外部来源：插件自动发现的未添加扩展状态（支持单选或全部一键添加） */}
+          {isExternalSelected && pendingDiscoveredStates.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-[10px] border border-sky-300/70 bg-sky-50/70 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-sky-900">
+                  <Sparkles className="h-3.5 w-3.5 text-sky-600" />
+                  <span>
+                    插件提供 {pendingDiscoveredStates.length} 个可一键添加的扩展状态
+                  </span>
+                  <span className="text-[10.5px] font-normal text-sky-700/80">
+                    （未添加前自动按基础状态显示，添加后可独立定制表情、配色与提示音）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleQuickAddExternalStates(pendingDiscoveredStates, false)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                >
+                  <Plus className="h-3 w-3" />
+                  全部一键添加 ({pendingDiscoveredStates.length})
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {pendingDiscoveredStates.map((st) => {
+                  const isAttention = st.behavior === 'attention';
+                  return (
+                    <button
+                      key={st.key}
+                      type="button"
+                      title={`点击一键添加 ${st.key}（行为：${
+                        STATE_BEHAVIOR_OPTIONS.find((b) => b.value === st.behavior)?.label ??
+                        st.behavior
+                      }）`}
+                      onClick={() => handleQuickAddExternalStates([st], true)}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border border-sky-300/80 bg-white px-2 py-1 text-[11.5px] font-medium text-slate-800 transition hover:border-sky-500 hover:text-sky-700"
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: st.barColor || (isAttention ? '#F5A524' : '#38BDF8') }}
+                      />
+                      <Plus className="h-3 w-3 text-sky-600" />
+                      <span>{st.label || st.key}</span>
+                      <span className="font-mono-num text-[10px] text-slate-400">{st.key}</span>
+                      {isAttention && (
+                        <span className="rounded bg-amber-500/15 px-1 text-[9.5px] font-semibold text-amber-700">
+                          高优
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 外部来源：新增自定义状态内联条（含常用扩展态快捷一键添加 + 手动新增） */}
           {isExternalSelected && addingCustomState && (
-            <div className="flex flex-col gap-2 rounded-[10px] border border-sky-200/80 bg-sky-50/60 px-3 py-2.5">
+            <div className="flex flex-col gap-2.5 rounded-[10px] border border-sky-200/80 bg-sky-50/60 px-3 py-2.5">
+              {availablePresetStates.length > 0 && (
+                <div className="flex flex-col gap-1.5 border-b border-sky-200/60 pb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-700">
+                      常用插件扩展状态（点击直接添加）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAddExternalStates([...availablePresetStates], false)}
+                      className="cursor-pointer text-[11px] font-medium text-sky-700 hover:underline"
+                    >
+                      全部添加 ({availablePresetStates.length})
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availablePresetStates.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        title={`${preset.desc}（${preset.key}）`}
+                        onClick={() => handleQuickAddExternalStates([preset], true)}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[7px] border border-slate-200/90 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:border-sky-400 hover:text-sky-700"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: preset.barColor }}
+                        />
+                        <Plus className="h-3 w-3 text-sky-600" />
+                        <span>{preset.label}</span>
+                        <span className="font-mono-num text-[10px] text-slate-400">
+                          {preset.key}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -2521,14 +2758,14 @@ export function AgentSettingsPanel({
                     setNewStateKey(e.target.value);
                     if (newStateError) setNewStateError(null);
                   }}
-                  placeholder="上报 state 标识（如 thinking / tool_running）"
-                  className="mica-btn w-56 rounded-[7px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
+                  placeholder="自定义 state 标识（如 building）"
+                  className="mica-btn w-52 rounded-[7px] px-2.5 py-1 font-mono-num text-[12px] outline-none"
                 />
                 <input
                   type="text"
                   value={newStateLabel}
                   onChange={(e) => setNewStateLabel(e.target.value)}
-                  placeholder="屏幕显示名（如 思考中）"
+                  placeholder="屏幕显示名（如 编译中）"
                   className="mica-btn w-36 rounded-[7px] px-2.5 py-1 text-[12px] outline-none"
                 />
                 <select

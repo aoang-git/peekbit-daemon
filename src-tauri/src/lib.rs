@@ -675,6 +675,9 @@ fn simulate_external_agent_report(
         title,
         event: Some("ui.test".to_string()),
         label: None,
+        fallback: None,
+        behavior: None,
+        state_label: None,
     };
     let outcome = state.pipeline.ingest_external_report(&cfg, &req);
     let summary = if outcome.accepted {
@@ -700,6 +703,7 @@ fn simulate_external_agent_report(
         outcome.active_sessions,
         "ui.test",
         summary,
+        None,
         None,
         None,
     );

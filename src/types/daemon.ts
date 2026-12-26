@@ -417,6 +417,17 @@ export interface SerialPortInfo {
   modeHint: 'app' | 'boot' | 'other' | string;
 }
 
+export interface DiscoveredAgentState {
+  key: string;
+  label?: string;
+  behavior: AgentStateBehavior | string;
+  barColor?: string;
+  maxDisplaySeconds?: number;
+  staleTimeoutSeconds?: number;
+  origin: 'register' | 'report' | string;
+  lastSeenAtMs: number;
+}
+
 export interface AgentLiveStatus {
   agentId: string;
   liveState:
@@ -435,6 +446,7 @@ export interface AgentLiveStatus {
   lastUpdatedAtMs?: number;
   sourceOrigin?: 'local' | 'external' | string;
   suggestedLabel?: string;
+  discoveredStates?: Record<string, DiscoveredAgentState>;
 }
 
 export interface ExternalReportOutcome {
@@ -442,6 +454,8 @@ export interface ExternalReportOutcome {
   agent: string;
   sessionId: string;
   state: string;
+  requestedState?: string;
+  fallbackUsed?: boolean;
   stateLabel?: string;
   behavior?: string;
   activeSessions: number;

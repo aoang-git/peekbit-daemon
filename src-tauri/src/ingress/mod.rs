@@ -50,6 +50,91 @@ pub struct AgentStatusLogEntry {
     pub data_preview: Option<String>,
 }
 
+pub const MAX_DISCOVERED_STATES_PER_AGENT: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredAgentState {
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// "active" | "attention" | "terminal" | "terminal_error"
+    pub behavior: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_display_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_timeout_seconds: Option<u32>,
+    /// "register"（插件主动声明） | "report"（上报时被动发现）
+    pub origin: String,
+    pub last_seen_at_ms: u64,
+}
+
+/// 常见推荐扩展状态的内置语义词典：(建议中文显示名, 默认行为角色, 建议色条)
+pub fn known_extended_state_defaults(key: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match key {
+        "thinking" => Some(("思考中", "active", "#38BDF8")),
+        "responding" => Some(("输出回复", "active", "#22D3EE")),
+        "tool_running" => Some(("执行工具", "active", "#6366F1")),
+        "plan_review" => Some(("待审方案", "attention", "#F5A524")),
+        "asking" => Some(("等待回复", "attention", "#EC4899")),
+        "retrying" => Some(("重试中", "active", "#FB923C")),
+        "compacting" => Some(("整理上下文", "active", "#94A3B8")),
+        _ => None,
+    }
+}
+
+/// 校验并判断某个 state key 是否为可自动发现的外部扩展状态（排除 5 基础态与 idle 别名）
+pub fn is_valid_extended_state_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 48 {
+        return false;
+    }
+    if !key
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return false;
+    }
+    !matches!(
+        key,
+        "working"
+            | "waiting_confirmation"
+            | "completed"
+            | "failed"
+            | "interrupted"
+            | "idle"
+            | "standby"
+            | "clear"
+            | "ready"
+    )
+}
+
+/// 规范化行为角色字符串，缺失或非法时回落到内置词典或 "active"
+pub fn normalize_behavior_str(raw: Option<&str>, key: &str) -> String {
+    if let Some(b) = raw.map(str::trim).map(str::to_ascii_lowercase) {
+        if matches!(
+            b.as_str(),
+            "active" | "attention" | "terminal" | "terminal_error"
+        ) {
+            return b;
+        }
+    }
+    known_extended_state_defaults(key)
+        .map(|(_, b, _)| b.to_string())
+        .unwrap_or_else(|| "active".to_string())
+}
+
+/// 严格校验 #RRGGBB 颜色串
+pub fn sanitize_hex_color(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(s.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLiveStatus {
@@ -71,6 +156,9 @@ pub struct AgentLiveStatus {
     /// 外部上报携带的建议显示名（供未建卡片时的自动发现一键添加使用）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggested_label: Option<String>,
+    /// 外部插件通过 /v1/agent/register 主动声明或上报期间被动发现的扩展状态清单
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub discovered_states: BTreeMap<String, DiscoveredAgentState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +361,78 @@ impl AgentIngressManager {
         });
     }
 
+    /// 记录来自 POST /v1/agent/register 的插件能力与扩展状态声明（不改写用户已保存配置）
+    pub fn record_external_register(
+        &self,
+        agent_id: &str,
+        suggested_label: Option<&str>,
+        states: Vec<DiscoveredAgentState>,
+        plugin_version: Option<&str>,
+    ) -> usize {
+        let now = now_ms();
+        let clean_id = agent_id.trim().to_ascii_lowercase();
+        let clean_suggested = suggested_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(24).collect::<String>());
+        let mut stored_count = 0usize;
+
+        self.update_snapshot(|s| {
+            s.last_event_at_ms = Some(now);
+            let entry = s
+                .agents
+                .entry(clean_id.clone())
+                .or_insert_with(|| AgentLiveStatus {
+                    agent_id: clean_id.clone(),
+                    live_state: "idle".to_string(),
+                    health: "healthy".to_string(),
+                    health_detail: None,
+                    active_sessions: 0,
+                    last_fact_kind: Some("http.register".to_string()),
+                    last_updated_at_ms: Some(now),
+                    source_origin: Some("external".to_string()),
+                    suggested_label: clean_suggested.clone(),
+                    discovered_states: BTreeMap::new(),
+                });
+            entry.health = "healthy".to_string();
+            entry.last_fact_kind = Some("http.register".to_string());
+            entry.last_updated_at_ms = Some(now);
+            entry.source_origin = Some("external".to_string());
+            if clean_suggested.is_some() {
+                entry.suggested_label = clean_suggested;
+            }
+            for mut item in states {
+                if !is_valid_extended_state_key(&item.key) {
+                    continue;
+                }
+                if !entry.discovered_states.contains_key(&item.key)
+                    && entry.discovered_states.len() >= MAX_DISCOVERED_STATES_PER_AGENT
+                {
+                    break;
+                }
+                item.origin = "register".to_string();
+                item.last_seen_at_ms = now;
+                entry.discovered_states.insert(item.key.clone(), item);
+                stored_count += 1;
+            }
+        });
+
+        let ver_part = plugin_version
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+        self.push_log(
+            "ingress",
+            "info",
+            Some(clean_id),
+            "http.register",
+            format!("外部插件能力注册{ver_part}（声明 {stored_count} 个扩展状态）"),
+            None,
+        );
+        stored_count
+    }
+
     /// 记录来自 127.0.0.1:17307 外部 HTTP 接口的状态上报（独立于本地 Runtime 连接状态）
     #[allow(clippy::too_many_arguments)]
     pub fn record_external_report(
@@ -285,6 +445,7 @@ impl AgentIngressManager {
         summary: String,
         data_preview: Option<String>,
         suggested_label: Option<&str>,
+        discovered_state: Option<DiscoveredAgentState>,
     ) {
         let now = now_ms();
         let clean_id = agent_id.trim().to_ascii_lowercase();
@@ -309,6 +470,7 @@ impl AgentIngressManager {
                     last_updated_at_ms: Some(now),
                     source_origin: Some("external".to_string()),
                     suggested_label: clean_suggested.clone(),
+                    discovered_states: BTreeMap::new(),
                 });
             if accepted {
                 entry.live_state = state_key.to_string();
@@ -320,6 +482,34 @@ impl AgentIngressManager {
             entry.source_origin = Some("external".to_string());
             if clean_suggested.is_some() {
                 entry.suggested_label = clean_suggested;
+            }
+            if let Some(mut ds) = discovered_state {
+                if is_valid_extended_state_key(&ds.key) {
+                    ds.last_seen_at_ms = now;
+                    match entry.discovered_states.get_mut(&ds.key) {
+                        Some(existing) if existing.origin == "register" => {
+                            // 保留插件主动 register 提供的完整元数据，仅刷新最近活跃时间
+                            existing.last_seen_at_ms = now;
+                        }
+                        Some(existing) => {
+                            existing.last_seen_at_ms = now;
+                            if existing.label.is_none() && ds.label.is_some() {
+                                existing.label = ds.label;
+                            }
+                            if existing.bar_color.is_none() && ds.bar_color.is_some() {
+                                existing.bar_color = ds.bar_color;
+                            }
+                            if ds.behavior != "active" && existing.behavior == "active" {
+                                existing.behavior = ds.behavior;
+                            }
+                        }
+                        None => {
+                            if entry.discovered_states.len() < MAX_DISCOVERED_STATES_PER_AGENT {
+                                entry.discovered_states.insert(ds.key.clone(), ds);
+                            }
+                        }
+                    }
+                }
             }
         });
 
@@ -786,6 +976,7 @@ impl AgentIngressManager {
                         },
                     ),
                     suggested_label: None,
+                    discovered_states: BTreeMap::new(),
                 });
 
             entry.last_fact_kind = Some(kind.clone());
@@ -1630,6 +1821,7 @@ fn seed_agents_from_value(sources: &Value, agents: &mut BTreeMap<String, AgentLi
                             last_updated_at_ms: Some(now),
                             source_origin: Some("local".to_string()),
                             suggested_label: None,
+                            discovered_states: BTreeMap::new(),
                         });
                 }
             }
@@ -1666,6 +1858,7 @@ fn seed_agents_from_value(sources: &Value, agents: &mut BTreeMap<String, AgentLi
                         last_updated_at_ms: Some(now),
                         source_origin: Some("local".to_string()),
                         suggested_label: None,
+                        discovered_states: BTreeMap::new(),
                     });
             }
         }
@@ -2060,5 +2253,94 @@ mod tests {
         assert!(preview.contains("working"));
         assert!(!preview.contains("secret prompt"));
         assert!(!preview.contains("rm -rf"));
+    }
+
+    #[test]
+    fn external_register_and_passive_report_discovery_work_together() {
+        let mgr = AgentIngressManager::new();
+        let count = mgr.record_external_register(
+            "dsh-plugin",
+            Some("DSH"),
+            vec![
+                DiscoveredAgentState {
+                    key: "working".to_string(), // 基础态应被忽略
+                    label: Some("工作中".to_string()),
+                    behavior: "active".to_string(),
+                    bar_color: None,
+                    max_display_seconds: None,
+                    stale_timeout_seconds: None,
+                    origin: "register".to_string(),
+                    last_seen_at_ms: 0,
+                },
+                DiscoveredAgentState {
+                    key: "asking".to_string(),
+                    label: Some("等待回复".to_string()),
+                    behavior: "attention".to_string(),
+                    bar_color: Some("#EC4899".to_string()),
+                    max_display_seconds: None,
+                    stale_timeout_seconds: None,
+                    origin: "register".to_string(),
+                    last_seen_at_ms: 0,
+                },
+            ],
+            Some("0.3.0"),
+        );
+        assert_eq!(count, 1);
+
+        // 上报相同 key 时不应覆盖 register 提供的完整元数据，上报新 key 应被动发现
+        mgr.record_external_report(
+            "dsh-plugin",
+            "waiting_confirmation",
+            true,
+            1,
+            "http:tool/ask_user",
+            "fallback".to_string(),
+            None,
+            Some("DSH"),
+            Some(DiscoveredAgentState {
+                key: "asking".to_string(),
+                label: None,
+                behavior: "active".to_string(),
+                bar_color: None,
+                max_display_seconds: None,
+                stale_timeout_seconds: None,
+                origin: "report".to_string(),
+                last_seen_at_ms: 0,
+            }),
+        );
+        mgr.record_external_report(
+            "dsh-plugin",
+            "working",
+            true,
+            1,
+            "http:tool/call",
+            "fallback".to_string(),
+            None,
+            Some("DSH"),
+            Some(DiscoveredAgentState {
+                key: "tool_running".to_string(),
+                label: Some("执行工具".to_string()),
+                behavior: "active".to_string(),
+                bar_color: Some("#6366F1".to_string()),
+                max_display_seconds: None,
+                stale_timeout_seconds: None,
+                origin: "report".to_string(),
+                last_seen_at_ms: 0,
+            }),
+        );
+
+        let snap = mgr.snapshot();
+        let dsh = snap.agents.get("dsh-plugin").expect("dsh-plugin should exist");
+        assert_eq!(dsh.suggested_label.as_deref(), Some("DSH"));
+        let asking = dsh.discovered_states.get("asking").expect("asking discovered");
+        assert_eq!(asking.origin, "register");
+        assert_eq!(asking.behavior, "attention");
+        assert_eq!(asking.bar_color.as_deref(), Some("#EC4899"));
+        let tool = dsh
+            .discovered_states
+            .get("tool_running")
+            .expect("tool_running discovered");
+        assert_eq!(tool.origin, "report");
+        assert_eq!(tool.label.as_deref(), Some("执行工具"));
     }
 }
